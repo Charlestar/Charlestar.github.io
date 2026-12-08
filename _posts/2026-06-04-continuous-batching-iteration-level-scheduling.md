@@ -3,7 +3,7 @@ layout: post
 title: "Continuous Batching：为什么 Batch 可以动态变化"
 subtitle: "从请求粒度到 Iteration-Level Scheduling，理解生成式推理的批次重组"
 date: 2026-06-04 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -47,7 +47,7 @@ prompt + “KV Cache”     -> “ 是”
 prompt + “KV Cache 是”  -> ...
 ```
 
-设请求 $i$ 最终产生 $O_i$ 个输出 token。本文采用普通单 token 自回归生成的计数方式：完整 prefill 的最后一个位置给出第一个输出 token 的 logits，随后还需 $D_i=\max(O_i-1,0)$ 次 decode 前向。因而输出 1 个 token 时，无需再执行一次 decode；$O_i=0$ 也没有 decode 工作，是否执行 prefill 由该请求接口决定。这里不计推测解码、多步执行、抢占重算等额外机制；若终止 EOS 实际被采样，也应计入生成步数，即使展示文本将它隐藏。[NVIDIA 对两个阶段的说明](https://developer.nvidia.com/blog/streamlining-ai-inference-performance-and-deployment-with-nvidia-tensorrt-llm-chunked-prefill/)同样把首 token 放在 prefill 之后。不同请求的 $O_i$ 由停止条件、模型输出和用户参数共同决定，在执行前并不能准确知道。
+设请求 $i$ 最终产生 $O_i$ 个输出 token。在常规单 token 自回归生成中，完整 prefill 的最后一个位置就会直接给出第一个输出 token 的 logits，随后还需执行 $D_i = \max(O_i - 1, 0)$ 轮 decode 前向（[NVIDIA 对两个阶段的说明](https://developer.nvidia.com/blog/streamlining-ai-inference-performance-and-deployment-with-nvidia-tensorrt-llm-chunked-prefill/)同样采用这一划分）。因此只输出 1 个 token 时无需额外 decode；$O_i = 0$ 时同样没有 decode 工作（是否做 prefill 取决于接口语义）。这里先不计推测解码、多步执行或抢占重算，若终止符 EOS 实际被采样出来，也应计入生成步数（哪怕前端展示时将其隐藏）。由于 $O_i$ 受模型采样、停止条件与用户参数共同决定，调度器在执行前无法提前知道每条请求的真实长度。
 
 现在同时到达三个请求：
 
@@ -59,15 +59,15 @@ prompt + “KV Cache 是”  -> ...
 
 若执行引擎接收整个 batch 后，一直运行到三条序列全部结束才把控制权交回服务端，那么 A 在第 7 次 decode 后已经完成，却还要等 B 再运行 56 轮。第 10 次 decode 时到达的请求 D，也必须等 B 完成后才有机会进入 GPU。
 
-这就是固定批次的 **head-of-line blocking**：batch 的生命周期被最长请求决定，提前完成与中途到达都无法改变当前批次。
+这就是固定批次的**队头阻塞（head-of-line blocking）**：batch 的生命周期被最长请求决定，提前完成与中途到达都无法改变当前批次。
 
 可以把固定批次的占用时间粗略写成：
 
 $$
-T_{static}\approx T_{prefill}+\max_i\bigl(\max(O_i-1,0)\bigr)\cdot T_{decode}
+T_{\text{static}} \approx T_{\text{prefill}} + \max_i\bigl(\max(O_i - 1, 0)\bigr) \cdot T_{\text{decode}}
 $$
 
-这里的 $T_{decode}$ 会随 batch size 和上下文长度变化，因此不是常数；公式只强调一个事实：其他请求是否已经完成，不会缩短这个 batch 的生命周期。
+这里的 $T_{\text{decode}}$ 会随 batch size 和上下文长度变化，因此不是常数；公式只强调一个事实：其他请求是否已经完成，不会缩短这个 batch 的生命周期。
 
 ## “动态批处理”为什么还不是答案
 
@@ -140,7 +140,7 @@ C: 已有 127 个历史 token
 
 线性层可以把不同请求当前的 token 沿 batch 维拼在一起，共享一次权重读取和矩阵乘法；attention 却要让每个 query 读取各自不同长度的历史 K/V，直接填充到最长长度会浪费大量计算。
 
-Orca 的方案叫 **selective batching**：对 QKV projection、MLP 等适合的算子做批处理，而对论文狭义定义下的 attention 分别处理不同请求。论文指出，attention 本身不包含模型参数，因此拆开它不会失去跨请求复用权重读取的主要收益。
+Orca 的方案叫 **selective batching（选择性批处理）**：对 QKV projection、MLP 等线性算子做批处理，而对论文狭义定义下的 attention 分别处理不同请求。原因非常直观：decode 阶段线性层的主要开销是把庞大的权重矩阵从显存（HBM）搬进计算单元，批处理能让多个请求分摊这一次权重读取；而纯注意力计算本身不包含模型参数权重，各请求只需读取各自的历史 KV，因此拆开计算并不会损失跨请求复用权重读取的核心收益。
 
 现代运行时更多使用 paged attention、variable-length attention 与 packed input，在 kernel 层直接表达不同序列长度。实现方式已经演进，但问题没有消失：Continuous Batching 形成的是一个逻辑 batch，运行时仍要为不同请求携带 slot mapping、sequence length 与 KV block table，才能避免把所有序列填充到同一长度。
 
@@ -150,11 +150,11 @@ Orca 的方案叫 **selective batching**：对 QKV projection、MLP 等适合的
 
 ### Prefill：把 prompt 变成状态
 
-Prefill 并行处理输入 token，生成每一层的 K/V，并得到第一个采样位置所需的 logits。若 prompt 长度为 $L_p$，这一步会处理约 $L_p$ 个新 token，矩阵乘法规模较大，通常更偏计算密集。
+Prefill 并行处理输入 token，生成每一层的 K/V，并得到第一个采样位置所需的 logits。若 prompt 长度为 $L_p$，这一步会处理约 $L_p$ 个新 token，矩阵乘法规模较大，通常更偏**计算密集（compute-bound）**。
 
 ### Decode：利用状态逐步生成
 
-Decode 每轮通常只给每个请求增加一个 token，但 attention 要读取此前累积的 KV Cache。随着上下文变长，读取量持续增加，单轮工作往往更偏内存带宽受限。
+Decode 每轮通常只给每个请求增加一个 token，但 attention 要读取此前累积的 KV Cache。随着上下文变长，显存读取量持续增加，单轮工作往往更偏**显存带宽受限（memory-bandwidth-bound）**。
 
 因此，“把一个新请求补进 batch”并不总是只增加一行 decode。新请求首先要完成 prefill，可能一次带来数千甚至数万 token 的工作。如果调度器把完整长 prompt 直接塞进正在 decode 的 batch，已有请求的下一 token 会被长时间推迟。
 
@@ -268,7 +268,7 @@ def schedule(running, waiting, token_budget, max_seqs):
     return batch
 ```
 
-这里假设每个 request 只有一条序列，两个候选集合不重叠，`reserve` 成功后立即更新本轮资源账本；多分支请求应按实际占用序列数扣减。序列预算与 token 预算必须同时消耗，不能每次只检查未变化的 `max_seqs`。真实调度器还要考虑 prefix cache、encoder input、LoRA、推测 token、pipeline parallel、优先级和抢占，但约束可以归纳为三种。
+这里假设每个 request 只有一条序列、两个候选集合不重叠，且 `reserve` 成功后立即更新本轮资源账本；每一项工作入选后都会同步扣减剩余的 `token_budget` 与 `seq_budget`（若请求包含多条采样分支，则按实际序列数扣减）。真实调度器还会在运行请求 KV 不足时触发抢占，并兼顾 prefix cache、encoder input、LoRA、推测 token、pipeline parallel 与优先级，但最基本的容量约束都可以归纳为以下三种。
 
 ### 序列数量约束
 
@@ -294,7 +294,7 @@ def schedule(running, waiting, token_budget, max_seqs):
 | 2 | D 到达 | A B C | D 在 waiting |
 | 3 | A 遇到 EOS | A B C | A 完成并释放 blocks |
 | 4 | D 获得资源 | D B C | D 完成 prefill 或首个 chunk |
-| 5 | E 到达，C 被取消 | D B C | C 退出，E 等待 |
+| 5 | E 到达，C 在本轮执行期间被取消 | D B C | C 退出并释放 blocks，E 等待 |
 | 6 | E 获得资源 | D B E | batch 再次重组 |
 
 与固定批次相比，D 不需要等待 B 和 C 全部结束，A 也可以在第 3 轮后立即返回。
@@ -307,23 +307,23 @@ def schedule(running, waiting, token_budget, max_seqs):
 
 没有 KV Cache，每生成一个 token 都要重新计算完整前缀。对长度为 $L$ 的序列，decode 到下一 token 时需要重复处理此前 $L$ 个 token；Continuous Batching 即使减少了排队，也会被大量重复计算淹没。
 
-KV Cache 保存每层历史 token 的 K/V，使下一轮只需计算新增 token，再让新 query 读取已有 K/V。对请求 $i$，第 $t$ 轮可以抽象为：
+KV Cache 保存每层历史 token 的 K/V，使下一轮只需计算新增 token，再让新 query 读取已有 K/V。对请求 $i$，设第 $t$ 个 token 在某层的隐藏状态行向量为 $x_t$，$W_Q, W_K, W_V$ 为线性投影权重，分号表示沿序列长度维度追加，则第 $t$ 轮可以抽象为：
 
 $$
-q_t = x_tW_Q,
+q_t = x_t W_Q,
 \quad
-k_t = x_tW_K,
+k_t = x_t W_K,
 \quad
-v_t = x_tW_V
+v_t = x_t W_V
 $$
 
 $$
-K_{1:t}=[K_{1:t-1};k_t],
+K_{1:t} = [K_{1:t-1};\, k_t],
 \quad
-V_{1:t}=[V_{1:t-1};v_t]
+V_{1:t} = [V_{1:t-1};\, v_t]
 $$
 
-逻辑 batch 位置可以从第 0 行变成第 7 行，但请求的 block table 仍指向原来的 $K_{1:t-1},V_{1:t-1}$。因此 request ID 与 KV 映射才是稳定身份，batch row 只是本轮执行位置。
+逻辑 batch 位置可以从第 0 行变成第 7 行，但请求的 block table 仍指向原来的 $K_{1:t-1}, V_{1:t-1}$。因此 request ID 与 KV 映射才是稳定身份，batch row 只是本轮执行位置。
 
 连续大块分配会带来另一个难题：请求长度未知，预留最大空间浪费显存；按实际长度扩容又容易碎片化。PagedAttention 把 KV Cache 分成固定大小的 blocks，让请求按需增长并在完成后回收。这不是 Continuous Batching 的定义组成，却显著提高了动态请求集合可达到的并发度。
 
@@ -418,7 +418,7 @@ Continuous Batching 提供的是**每轮重新选择的机会**，不是无条�
 Continuous Batching 提高服务率，却不会让容量变成无限。若到达率 $\lambda$ 长期超过完成率 $\mu$，waiting queue 仍会发散：
 
 $$
-\lambda > \mu \quad \Longrightarrow \quad queue\ length \uparrow
+\lambda > \mu \quad \Longrightarrow \quad \text{queue length} \uparrow
 $$
 
 因此 API admission、scheduler queue 和 output queue 都需要上限。过载时及时拒绝或排队到有界容量，通常比让所有请求一起超时更可控。
@@ -458,13 +458,13 @@ Continuous Batching 最直接消除的是固定批次中的空槽与陪跑等待
 
 ## 一个简单模型解释吞吐与延迟的拉扯
 
-设本轮逻辑 batch 中有 $B$ 条 decode 序列，执行耗时为 $T(B)$。若每条序列提交一个 token，理想 decode 吞吐近似为：
+设本轮逻辑 batch 中有 $B$ 条 decode 序列，执行耗时为 $T(B)$。若每条序列每轮提交 1 个 token，理想 decode 吞吐近似为：
 
 $$
-Throughput(B)=\frac{B}{T(B)}
+\mathrm{Throughput}(B) = \frac{B}{T(B)}
 $$
 
-在 GPU 尚未饱和时，增加 $B$ 往往使 $T(B)$ 增长慢于 $B$，所以吞吐提高。但某个请求获得下一 token 的间隔至少包含一轮 $T(B)$；当 $B$ 很大后，$T(B)$ 的增长会直接恶化 TPOT。
+在 GPU 尚未饱和时，增加 $B$ 往往使 $T(B)$ 增长慢于 $B$，所以吞吐提高。但单轮耗时 $T(B)$ 本身就是该批次下每条请求的理想 TPOT 下界；当 $B$ 很大后，$T(B)$ 的上升会直接推高 TPOT。
 
 Continuous Batching 让系统能够持续把 $B$ 维持在高效区间，却没有告诉系统这个区间的最佳上限。`max_seqs`、token budget、KV capacity 和 SLO 共同决定可接受的工作点。
 
@@ -520,27 +520,27 @@ arrival
 
 ### “Continuous Batching 就是每来一个请求启动一次模型”
 
-不是。请求通常只能在迭代边界加入，引擎仍会把多个请求组成一次 GPU 执行。过于频繁地启动小 kernel 反而会降低效率。
+并非如此。请求只能在迭代边界加入，引擎仍会把多个请求合并成一次 GPU 执行；过于频繁地启动细碎 kernel 反而会拉高调度开销、降低效率。
 
 ### “batch size 会一直保持最大值”
 
-不是。请求到达不足、KV Cache 紧张、调度策略限制或 shape bucket 都可能让实际 batch 小于上限。Continuous 描述可重组能力，不描述固定占用率。
+实际运行中并非如此。请求到达稀疏、KV Cache 紧张、调度策略限制或 shape bucket 约束，都可能让实际 batch 小于上限。Continuous 描述的是逐轮重组能力，而不是固定满载。
 
 ### “有了 Continuous Batching 就不需要 PagedAttention”
 
-定义上二者独立，工程上高度互补。前者减少计算槽位浪费，后者减少动态 KV 状态的内存浪费。缺少高效 KV 管理时，可并发请求数会很快触顶。
+两者在定义上独立，在工程上却高度互补：前者减少计算槽位浪费，后者减少动态 KV 状态的显存碎片与浪费。缺少高效 KV 管理时，可并发请求数会很快被显存顶住。
 
 ### “它一定同时改善吞吐和所有延迟”
 
-不是。更大的在途 batch 往往提高吞吐，却可能拉长单轮 decode；prefill 插入也可能恶化 ITL。系统必须根据工作负载在 TTFT、TPOT 与 throughput 之间取舍。
+现实中往往存在取舍。更大的在途 batch 通常提高吞吐，却会拉长单轮 decode；新插入的重 prefill 也可能抬高 ITL。系统仍需根据业务目标在 TTFT、TPOT 与 throughput 之间平衡。
 
 ### “Continuous Batching 和 Chunked Prefill 是一回事”
 
-不是。前者允许迭代间改变请求集合；后者把一个 prompt 的 prefill 拆成多段，使它能在 token budget 内与其他工作交错。一个系统可以支持前者而仍一次执行完整 prefill。
+两者属于不同层次：前者允许迭代间改变请求集合，后者把单个长 prompt 的 prefill 拆成多段，使其能在 token budget 内与 decode 交错执行。一个引擎完全可以支持 Continuous Batching 却仍整段执行 prefill。
 
 ### “Streaming 就证明底层使用了 Continuous Batching”
 
-不是。单请求逐 token 返回也可以 streaming；固定 batch 的引擎同样能把中间 token 发给客户端。判断依据应是其他请求能否在在途 batch 未整体结束时加入或离开。
+流式返回并不能作为判断依据。单请求逐 token 输出，甚至固定 batch 引擎把每步中间 token 推给客户端，都能呈现 streaming；真正的判断标准是其他请求能否在当前 batch 未整体结束时中途加入或离开。
 
 ## 从 Orca 到现代推理引擎
 
@@ -583,7 +583,7 @@ request state 决定什么可以重组
 KV/runtime 决定重组能否高效执行
 ```
 
-本系列接下来会在这个基础上继续讨论 chunked prefill；再向后，EngineCore、异步调度与 FairBatching 会分别展开进程边界、CPU/GPU 重叠和 SLO-aware 批次形成。
+本系列接下来会在这个基础上继续讨论 chunked prefill 与长请求 KV 高水位治理；再向后，EngineCore、FairBatching 与异步调度会分别展开进程边界、SLO-aware 批次形成和 CPU/GPU 重叠。
 
 ## 参考资料
 

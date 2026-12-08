@@ -3,7 +3,7 @@ layout: post
 title: "CUDA Graph：把动态 LLM Serving 装进可重放的静态执行图"
 subtitle: "从 Kernel Launch 开销到 Batch Bucket、静态地址与 Piecewise Capture"
 date: 2026-07-29 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: gpu-runtime-precision
@@ -13,7 +13,7 @@ mathjax: true
 tags: [GPU优化, vLLM, LLM推理]
 ---
 
-LLM Decode 每一步只为每条活跃 sequence 生成一个新 token，却要依次执行归一化、投影、Attention、MLP、collective、logits 与采样等许多 GPU kernels。单个 kernel 可能只运行几十微秒，CPU/Python/C++/driver 为每个 kernel 准备参数、建立依赖并发起 launch 的时间就不再可以忽略。
+LLM Decode 每一步只为每条活跃 sequence 生成一个新 token，却要依次执行归一化、投影、Attention、MLP、collective（多卡集合通信，如 AllReduce）、logits 与采样等许多 GPU kernels。单个 kernel 可能只运行几十微秒，CPU/Python/C++/driver 为每个 kernel 准备参数、建立依赖并发起 launch 的时间就不再可以忽略。
 
 典型时间线会出现：
 
@@ -22,7 +22,7 @@ CPU:  launch A ─ launch B ─ launch C ─ launch D ─ ...
 GPU:       A ─ gap ─ B ─ gap ─ C ─ gap ─ D ─ ...
 ```
 
-如果 GPU 很快做完 A，却要等 CPU 发出 B，设备就处于 launch-bound，而不是 compute-bound。模型越小、Decode batch 越小、kernel 越碎，这个问题越明显。
+如果 GPU 很快做完 A，却要空等 CPU 发出 B，设备就处于 launch-bound（发射受限），而不是 compute-bound（计算受限）。模型越小、Decode batch 越小、kernel 越碎，这个问题越明显。
 
 CUDA Graph 的思路是先记录一段 GPU 工作和依赖关系，实例化为可执行图，之后用一次 `cudaGraphLaunch` 重放整段工作：
 
@@ -49,19 +49,19 @@ Python / scheduler
   → GPU kernel
 ```
 
-设一轮有 $K$ 个 kernels，平均每次 host launch 与框架准备开销为 $t_l$，GPU 实际执行总时间为 $T_g$。如果 CPU 不能充分 ahead-of-time 提交，粗略 wall time 为：
+设一轮有 $K$ 个 kernels，平均每次 host launch 与框架准备开销为 $t_l$，GPU 实际执行总时间为 $T_g$，CPU 异步提前提交从而与 GPU 计算重叠隐藏掉的时间为 $T_{\text{overlap}}$。当 CPU 无法把所有 launch 都隐藏在 GPU 执行背后时，粗略 wall time 为：
 
 $$
-T_{eager}\approx T_g+K t_l-T_{overlap}
+T_{\text{eager}}\approx T_g+K t_l-T_{\text{overlap}}
 $$
 
-CUDA Graph replay 把多次 launch 合并为一次图 launch：
+CUDA Graph replay 把多次 launch 合并为一次图提交（开销记为 $t_{\text{graph}}$）：
 
 $$
-T_{graph}\approx T_g+t_{graph}+T_{copy/pad}
+T_{\text{graph}}\approx T_g+t_{\text{graph}}+T_{\text{copy/pad}}
 $$
 
-其中 $T_{copy/pad}$ 是把本轮输入和 metadata 写入静态 buffers、处理 padding 的额外成本。
+其中 $T_{\text{copy/pad}}$ 是把本轮输入和 metadata 拷入静态缓冲区以及处理 padding 带来的额外开销。
 
 因此 Graph 收益依赖：
 
@@ -107,7 +107,7 @@ cudaGraphInstantiate(&graph_exec, graph, ...);
 
 ## 三个核心静态约束
 
-以下讨论 PyTorch 常见的“capture 后直接 replay、没有显式更新节点”路径，它要求静态 shape、静态 host control flow 和稳定 memory addresses。CUDA 底层还提供受约束的节点参数更新、graph update 与 conditional nodes，不能把这些限制理解成 CUDA Graph API 永远不支持任何动态行为。[CUDA Graphs §4.2.3、§4.2.4](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html)
+在 PyTorch 及常见推理引擎里，最广泛采用的是“捕获后直接重放、不逐次改写图节点”的用法，这要求 shape、主机端控制流与内存地址保持静态。需要说明的是，CUDA 底层本身也提供了受约束的节点参数更新、graph update 与 conditional nodes 等动态特性（详见 [CUDA Graphs §4.2.3、§4.2.4](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html)）；下文聚焦的是在线服务中最常见的静态重放路径。
 
 ### Shape 静态
 
@@ -144,9 +144,9 @@ request batch N result
 
 - CUDA context 与 library handle 初始化；
 - kernel JIT compilation；
-- cuBLAS/cuDNN heuristic 或 autotune；
-- caching allocator 建立 blocks；
-- NCCL communicator lazy init；
+- cuBLAS/cuDNN heuristic 或 autotune（首次运行时测速选优）；
+- caching allocator（PyTorch 显存缓存分配器）建立初始显存块；
+- NCCL communicator（多卡集合通信器）的惰性初始化；
 - custom op 初始化 workspace；
 - 权重 layout 转换和量化 scale 准备。
 
@@ -174,7 +174,7 @@ Capture 是启动成本。捕获 shape 越多、模型越大，worker ready 越�
 capture sizes = [1, 2, 4, 8, 16, 24, 32, 40, ...]
 ```
 
-实际 batch size 为 $B$ 时，选择最小的 $C\ge B$：
+实际 batch size 为 $B$ 时，在预捕获的 bucket 集合 $\mathcal{C}$ 中选择最小的 $C \ge B$：
 
 $$
 C(B)=\min\{c\in\mathcal C\mid c\ge B\}
@@ -197,10 +197,10 @@ rows 19..23: padding / masked slots
 若每 row 成本相同，padding 占本轮执行 rows 的比例为：
 
 $$
-W_{pad}=\frac{C-B}{C}
+W_{\text{pad}}=\frac{C-B}{C}
 $$
 
-相对有效工作额外增加的比例则是 $(C-B)/B$，二者分母不同。例如 $B=19,C=24$ 时，padding 占执行量约 20.8%，但相对 19 个有效 rows 多做约 26.3%；这里要求 $B>0$，空 batch 不需要 replay。
+相对有效工作额外增加的比例则是 $(C-B)/B$，二者分母不同（针对非空批次 $B>0$；空批次无需重放）。例如 $B=19,C=24$ 时，padding 占总执行量约 20.8%，但相对 19 个有效 rows 多做了约 26.3% 的计算。
 
 但不同 kernels 对无效 rows 的处理不同：
 
@@ -215,7 +215,7 @@ $$
 
 固定使用等差或 2 的幂只是起点。更合理的方法是用线上 Decode batch histogram 选择有限 buckets。
 
-设 batch size $B$ 的概率为 $p(B)$，使用 graph $C(B)$ 的执行成本为 $T(B,C)$，每个 graph 的捕获/显存成本为 $M(C)$。选择集合 $\mathcal C$ 可以写成：
+设 batch size $B$ 出现的概率为 $p(B)$，使用图尺寸 $C(B)$ 的执行成本为 $T(B,C)$，每个 graph 的捕获与显存成本为 $M(C)$，$\lambda > 0$ 为平衡在线执行耗时与显存/启动成本的权重系数。选择集合 $\mathcal{C}$ 可以形式化为：
 
 $$
 \min_{\mathcal C}
@@ -266,7 +266,7 @@ physical KV block ids
 
 这是一种通用技巧：把“动态地址选择”转换成“静态地址中的动态整数索引”。Graph 的 pointer 不变，kernel 仍能访问不同请求的 KV blocks。
 
-必须完整覆盖 padding rows。若上一轮 graph size=32，本轮只有 19 条请求，而 rows 19..31 的旧 block ids 没有清空，kernel 可能访问已经释放或属于其他请求的 KV。Padding metadata 应写入安全 sentinel，并让所有相关 kernels 尊重 valid mask。
+必须完整覆盖 padding rows。若上一轮使用 graph size=32，本轮只有 19 条请求，而 rows 19..31 残留了上一轮的旧 block ids，kernel 就可能访问已经释放或属于其他请求的 KV。Padding metadata 应写入安全哨兵值（sentinel，例如指向预留的虚拟安全块或将长度置零），并确保所有相关 kernel 严格遵守 valid mask。
 
 ## Full Graph、Piecewise Graph 与 Eager
 
@@ -337,7 +337,7 @@ batch arrives
   └─ otherwise → eager
 ```
 
-P/D 解耦的 Decode pool 可以选择 decode-only capture，避免为几乎不会出现的 Prefill/mixed shapes 支付捕获时间和显存；混合引擎则需要更灵活的 piecewise/fallback。
+P/D 解耦（Prefill 与 Decode 分离部署）中的 Decode 实例池可以选择 decode-only capture，避免为几乎不会出现的 Prefill/mixed shapes 支付捕获时间和显存；混合引擎则需要更灵活的 piecewise/fallback。
 
 ## Uniform Decode 为什么最适合 Full Graph
 
@@ -366,7 +366,7 @@ Prefill/mixed batch 则有不同 query lengths、chunk sizes、Attention kernel 
 
 ## MoE 为什么让 Full Graph 更难
 
-MoE router 每轮产生不同的 `tokens_per_expert`。Dropless dispatch 的 receive shape、grouped GEMM $m$ 分布和通信 counts 都可能变化：
+MoE router 每轮产生不同的 `tokens_per_expert`。在 dropless dispatch（不丢弃 token、按路由结果动态分配空间）模式下，接收缓冲区形状、grouped GEMM 的 $m$ 分布和通信 counts 都会逐轮变化：
 
 ```text
 step 1: [8, 0, 3, 12, ...]
@@ -387,7 +387,7 @@ Megatron Core 当前文档也指出，dropless MoE 的动态 shape 可能使 MoE
 
 ## Collective 能不能被 Capture
 
-多 GPU 模型中，TP AllReduce、EP All-to-All 等 collective 也在 forward 路径上。是否 graph-safe 取决于通信库版本、process group 初始化、buffer 地址和调用模式。
+多 GPU 模型中，TP AllReduce（张量并行全归约）、EP All-to-All（专家并行全对全通信）等 collective 也在 forward 路径上。它们是否 graph-safe 取决于通信库版本、process group 初始化、buffer 地址和调用模式。
 
 接入原则：
 
@@ -418,24 +418,24 @@ Serving runtime 中常有 H2D metadata copy stream、compute stream、communicat
 
 Graph 要维持捕获时使用的稳定地址。PyTorch caching allocator 为 Graph 建立专用/private memory pool，避免 eager 分配复用这些地址。多个 graphs 若不共享合适的 pool，可能各自保留中间 buffers。
 
-显存应按互不重叠的真实 allocation/pool 统计。例如按不同 private pool 的保留大小，加上池外静态 buffers 和其他图资源：
+显存应按互不重叠的真实 allocation/pool 统计：将各个独立 private pool 的保留大小，加上池外常驻静态缓冲区及其他图资源相加：
 
 $$
-M_{graphs}
-=\sum_{p\in\mathcal P_{unique}}M_{reserved,p}
-+M_{static,outside}+M_{other,graph}
+M_{\text{graphs}}
+=\sum_{p\in\mathcal P_{\text{unique}}}M_{\text{reserved},p}
++M_{\text{static,outside}}+M_{\text{other,graph}}
 $$
 
-private pool 已经包含从其中分配的中间 activation/workspace，不能再把同一 workspace 相加。多图共享一个 pool 也只计一次，但共享必须满足框架规定的 replay 顺序与非并发条件；不能靠任意减去一个“复用量”推断安全。[PyTorch：Graph memory management / Sharing memory across captures](https://docs.pytorch.org/docs/2.14/notes/cuda.html#graph-memory-management)
+Private pool 已经涵盖了从中分配的中间 activation 与 workspace，统计时不应再把同一 workspace 重复计入。多张图如果按框架规定的非并发顺序共享同一个 pool（参见 [PyTorch：Graph memory management / Sharing memory across captures](https://docs.pytorch.org/docs/2.14/notes/cuda.html#graph-memory-management)），该 pool 的保留显存也只需计算一次；但共享是否安全严格依赖重放顺序与生命周期约束，必须按框架契约验证，而不能凭经验随意估算复用量。
 
-捕获更多 sizes、full 与 piecewise 同时启用、模型路径更多，显存和启动时间都会增加。它会直接挤压 KV Cache：
+捕获更多 sizes、同时启用 full 与 piecewise 或叠加更多模型路径，都会增加显存占用与启动耗时，并直接挤压 KV Cache 可用空间：
 
 $$
-N_{KV\ tokens}
-\approx\frac{M_{free}-M_{graphs}-M_{other}}{bytes/token}
+N_{\text{KV tokens}}
+\approx\frac{M_{\text{free}}-M_{\text{graphs}}-M_{\text{other}}}{\text{bytes/token}}
 $$
 
-因此 CUDA Graph 带来的单步延迟下降，可能以可并发 sequence 数减少为代价。最终要比较 goodput，而不是只测单 batch latency。
+其中 $M_{\text{free}}$ 是加载模型权重后剩余可用于运行时的显存，$M_{\text{other}}$ 是除 CUDA Graph 之外的其他常驻显存开销（如通信缓冲区与激活预留），分母 $\text{bytes/token}$ 是单个 token 跨所有层占用的 KV Cache 字节数。因此，CUDA Graph 带来的单步延迟下降可能以最大并发 sequence 数减少为代价，最终需要用 goodput 而不是单 batch latency 做权衡。
 
 CUDA 官方的新 graph memory nodes 能表达图内 stream-ordered allocation/free，并允许物理内存复用，但这不等于任意 PyTorch/runtime 分配都可在 capture 中安全发生。具体 allocator 与框架支持仍要按版本验证。
 
@@ -455,7 +455,7 @@ Graph 只负责重放 GPU 操作，不自动提供请求级随机语义。
 
 ## 一个最小 PyTorch 模式
 
-下面的代码只展示稳定地址与 copy/replay 关系：
+下面的代码展示了稳定地址、非默认流预热与 copy/replay 的最小闭环（预热放在 `side` 流上，是因为 CUDA Graph 必须在非默认流捕获，提前在非默认流预热可把 caching allocator 和库句柄稳定初始化）：
 
 ```python
 model.eval()
@@ -577,7 +577,7 @@ Graph 最直接的证据是在 GPU timeline 中 kernel 间 host-induced gaps 减
 
 一张 graph 绑定多项运行状态。以下变化通常要求失效/重新 capture：
 
-- weight 地址、shape 或影响 kernel 选择的配置变化；同地址原地更新数值并非必然要 recapture，但必须先完成同步并验证模型/缓存语义；
+- weight 地址、shape 或影响 kernel 选择的配置变化（若是地址不变的原地数值更新，例如 RL 推理中的在线权重同步，只需做好流同步并按需刷新 KV Cache，通常不必重新捕获）；
 - quantization/kernel backend 切换；
 - process group/communicator 重建；
 - parallel layout 改变；
@@ -641,7 +641,7 @@ Graph capture 失败时，可以在策略允许的情况下以 eager/piecewise �
 
 编译后的子图仍可能包含许多 kernels，适合再被 CUDA Graph capture；CUDA Graph 也可以捕获未由 `torch.compile` 生成的手写/custom kernels。vLLM 当前设计同样把 full Graph 支持与 compilation 视为可正交组合的能力。
 
-编译处理动态 shape 时可以依赖 guards、recompile 或 graph break；CUDA Graph replay 则必须落到具体稳定的 shape/address bucket。下一篇会从这条边界继续解释 `torch.compile` 怎样把 LLM forward 切成可编译片段，又为什么 attention、custom op、collective 和 Python scheduler 会形成 graph breaks。
+编译处理动态 shape 时可以依赖 guards、recompile 或 graph break；CUDA Graph replay 则必须落到具体稳定的 shape/address bucket。在同系列的 [`torch.compile` 编译详解]({% post_url 2026-07-31-torch-compile-llm-serving-graph-breaks %}) 中，我们会沿着这条边界继续解释编译器怎样把 LLM forward 切成可编译片段，以及为什么 attention、custom op、collective 和 Python scheduler 会形成 graph breaks。
 
 ## 小结
 

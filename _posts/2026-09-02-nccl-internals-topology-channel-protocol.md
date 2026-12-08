@@ -3,7 +3,7 @@ layout: post
 title: "NCCL 内部机制：一次 AllReduce 如何变成拓扑图、Channel 与 GPU Kernel"
 subtitle: "沿着 NCCL 2.31.2 的真实执行路径，理解调优、传输与故障诊断"
 date: 2026-09-02 02:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,32 +13,32 @@ mathjax: true
 tags: [分布式训练, GPU优化]
 ---
 
-调用一次 <code>ncclAllReduce</code> 时，应用只交给 NCCL 两个指针、元素数量、数据类型、归约操作、communicator 和 CUDA stream。真正执行前，NCCL 却必须回答一长串更具体的问题：
+调用一次 `ncclAllReduce` 时，应用只交给 NCCL 两个指针、元素数量、数据类型、归约操作、communicator 和 CUDA stream。真正执行前，NCCL 却必须回答一长串更具体的问题：
 
 - 这组 GPU、CPU、PCIe Switch、NVLink/NVSwitch 与 NIC 到底怎样连接？
-- Ring、Tree、PAT、CollNet、NVLS 中，哪些候选在当前硬件、操作和数据类型上可用？
+- Ring、Tree、PAT（并行聚合树）、CollNet（网络侧硬件集合通信接口）、NVLS（NVLink SHARP 硬件多播与归约）中，哪些候选在当前硬件、操作和数据类型上可用？
 - Simple、LL、LL128 哪一种协议更合适？
-- 数据应切成多少 chunk，每个 chunk 又怎样按 slice 和 FIFO step 流动？
-- 使用多少 channel、多少 CTA 与多少线程，才能兼顾启动延迟、链路利用率和计算重叠？
+- 数据应切成多少 chunk，每个 chunk 又怎样按 slice 和 FIFO（先进先出循环队列）step 流动？
+- 使用多少 channel、多少线程块（CTA，Cooperative Thread Array）与多少线程，才能兼顾启动延迟、链路利用率和计算重叠？
 - GPU 能否直接访问对端显存，是否要经过共享内存，网络数据面是否需要 CPU proxy 推进？
 - API 已经返回，究竟只代表“提交成功”，还是通信已经完成？
 
-前文《[Collective Communication：AllReduce、AllGather、ReduceScatter 与 All-to-All](/2026/08/20/gpu-collective-communication/)》讨论的是数学语义、tensor ownership 与算法通信量。本文不再重复“什么是 AllReduce”，而是从一次已经确定语义的 AllReduce 出发，沿 NCCL 的 host enqueue、拓扑建模、调优、plan、channel、GPU kernel、transport 与 proxy 一路向下，直到字节真正经过 NVLink、PCIe 或网络。
+前文[《Collective Communication：AllReduce、AllGather、ReduceScatter 与 All-to-All》]({% post_url 2026-08-20-gpu-collective-communication %})讨论了集合通信的数学语义、tensor ownership 与算法通信量，而[《GPU 互联拓扑》]({% post_url 2026-08-25-gpu-interconnect-topology %})与[《GPUDirect RDMA》]({% post_url 2026-08-30-gpudirect-rdma-data-path %})拆解了底层硬件路径与数据面注册。本文承接上述底座，从一次语义已经确定的 AllReduce 出发，沿 NCCL 的 host enqueue、拓扑建模、调优、plan、channel、GPU kernel、transport 与 proxy 一路向下，直到字节真正经过 NVLink、PCIe 或网络。
 
 这条路径不是一条固定流水线。它更像多级决策树：communicator 初始化时先准备拓扑和连接能力；每次调用时再结合消息大小、操作类型、协议限制和注册状态选择执行方案；kernel 与 proxy 最后协作推进数据。理解这种分层，比记住某个版本的一组阈值更重要。
 
 ## 先锁定版本：公开契约与内部实现不是同一件事
 
-本文的公开行为以 NVIDIA 当前的 [NCCL 2.31.2 User Guide](https://docs.nvidia.com/deeplearning/nccl/user-guide/index.html) 为准；源码分析固定在官方 release [NCCL v2.31.2-1](https://github.com/NVIDIA/nccl/releases/tag/v2.31.2-1)，对应 commit <code>7b83616</code>。所有 NCCL 源码文件链接都指向这个 tag，而不是持续变化的 master；独立的 nccl-tests 也在后文另行固定 commit。
+本文的公开行为以 NVIDIA 当前的 [NCCL 2.31.2 User Guide](https://docs.nvidia.com/deeplearning/nccl/user-guide/index.html) 为准；源码分析固定在官方 release [NCCL v2.31.2-1](https://github.com/NVIDIA/nccl/releases/tag/v2.31.2-1)，对应 commit `7b83616`。所有 NCCL 源码文件链接都指向这个 tag，而不是持续变化的 master；独立的 nccl-tests 也在后文另行固定 commit。
 
 这个边界非常重要：
 
-1. <code>ncclAllReduce</code>、stream 语义、group 约束和 <code>ncclCommGetAsyncError</code> 属于公开契约，升级版本时应维持文档所承诺的行为；
-2. <code>ncclInfo</code>、<code>ncclTaskColl</code>、<code>ncclKernelPlan</code>、work batch、channel mask 和 cost model 常数是内部实现，文件位置、字段与组织方式都可能变化；
-3. 2.31 的 enqueue 代码已经拆到 <code>src/enqueue/</code> 与 <code>src/tuning/</code>，不能拿旧版本的单文件流程直接套用；
-4. 2.31 还加入了 per-collective configuration/tuning 等新路径，部分操作可以走 symmetric kernel、copy engine、RMA 或其他专用实现。“NCCL collective 永远等于一个传统 monolithic communication kernel”已经不是准确的全局描述。
+1. `ncclAllReduce`、stream 语义、group 约束和 `ncclCommGetAsyncError` 属于公开契约，升级版本时应维持文档所承诺的行为；
+2. `ncclInfo`、`ncclTaskColl`、`ncclKernelPlan`、work batch、channel mask 和 cost model 常数是内部实现，文件位置、字段与组织方式都可能变化；
+3. 2.31 的 enqueue 代码已经拆到 `src/enqueue/` 与 `src/tuning/`，不能拿旧版本的单文件流程直接套用；
+4. 2.31 还加入了 per-collective configuration/tuning 等新路径，部分操作可以走 symmetric kernel、copy engine、单边远程内存访问（RMA）或其他专用实现，“NCCL collective 永远等于一个传统单体通信 kernel”已不再准确。
 
-因此，本文讲的是“2.31.2 中经典 host-initiated collective 的主路径，以及它旁边已经存在的分支”，不是 NCCL 永久不变的 ABI。
+因此，本文聚焦 v2.31.2 经典 host-initiated collective 的主执行路径及其并存的新分支，阅读时需将稳定的公开契约与版本相关的内部实现区分开来。
 
 ## 一张图看完整调用链
 
@@ -93,7 +93,7 @@ Transport connection and buffers
 
 ### API 返回只意味着提交边界，不意味着数据已经可读
 
-[CUDA Stream Semantics](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/streams.html) 明确规定：带 stream 的 NCCL 调用在操作有效入队后返回，collective 随后在 GPU 上异步执行。正常情况下，可以用 CUDA event、<code>cudaStreamQuery</code> 或 <code>cudaStreamSynchronize</code> 判断 stream 上工作是否完成。
+[CUDA Stream Semantics](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/streams.html) 明确规定：带 stream 的 NCCL 调用在操作有效入队后返回，collective 随后在 GPU 上异步执行。正常情况下，可以用 CUDA event、`cudaStreamQuery` 或 `cudaStreamSynchronize` 判断 stream 上工作是否完成。
 
 因此要区分三件事：
 
@@ -105,11 +105,11 @@ host function returned
 
 同一 stream 上后续 kernel 会自然依赖前面的 NCCL 工作；另一个 stream 若要读取结果，必须显式建立事件依赖。把 host 返回当成 tensor ready，会制造典型的跨 stream 数据竞争。
 
-非阻塞 communicator 又增加一层含义：<code>ncclGroupEnd</code> 可能返回 <code>ncclInProgress</code>，此时甚至还不能假设通信 kernel 已经提交到用户 stream。应用必须先轮询 <code>ncclCommGetAsyncError</code>，直到 communicator 状态变为 <code>ncclSuccess</code>，再执行相关 CUDA 同步或后续操作。
+非阻塞 communicator 又增加一层含义：`ncclGroupEnd` 可能返回 `ncclInProgress`，此时甚至还不能假设通信 kernel 已经提交到用户 stream。应用必须先轮询 `ncclCommGetAsyncError`，直到 communicator 状态变为 `ncclSuccess`，再执行相关 CUDA 同步或后续操作。
 
 ### 从 ncclAllReduce 到 ncclInfo
 
-在固定版本的 [src/collectives.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/collectives.cc) 中，<code>ncclAllReduce</code> 进入 <code>ncclAllReduceConfigImpl</code>。这里没有执行 Ring，也没有传输数据，而是构造一个 <code>ncclInfo</code>：
+在固定版本的 [src/collectives.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/collectives.cc) 中，`ncclAllReduce` 进入 `ncclAllReduceConfigImpl`。这里没有执行 Ring，也没有传输数据，而是构造一个 `ncclInfo`：
 
 ~~~text
 func          = ncclFuncAllReduce
@@ -124,48 +124,48 @@ sliceSteps    = ALLREDUCE_SLICESTEPS
 collConfig    = parsed per-call configuration
 ~~~
 
-随后它调用 <code>ncclEnqueueCheck</code>。这里的意义不是“把参数复制到另一个结构体”这么简单，而是把公开 API 语义翻译为内部可检查、可调优、可聚合的描述。2.31 的 <code>ncclAllReduceConfig</code> 还允许每次 collective 带配置，这进一步说明算法与 CTA 等选择不再只能由 communicator 级环境变量决定。
+随后它调用 `ncclEnqueueCheck`。这里的意义不是“把参数复制到另一个结构体”这么简单，而是把公开 API 语义翻译为内部可检查、可调优、可聚合的描述。2.31 的 `ncclAllReduceConfig` 还允许每次 collective 带配置，这进一步说明算法与 CTA 等选择不再只能由 communicator 级环境变量决定。
 
 ### 2.31 的 per-collective 配置改变了什么
 
-2.31 新增的不是另一个全局开关，而是一组带 <code>Config</code> 后缀的公开 collective API。以 AllReduce 为例，<code>ncclAllReduceConfig</code> 比普通调用多接收一个 <code>ncclCollConfig_t</code>；其他 collective 也有对应变体。固定 tag 的 [公开头文件](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/nccl.h.in) 把它定义为版本化、只在尾部追加字段的结构，并要求用 <code>NCCL_COLLCONFIG_INITIALIZER</code> 初始化。
+2.31 新增的不是另一个全局开关，而是一组带 `Config` 后缀的公开 collective API。以 AllReduce 为例，`ncclAllReduceConfig` 比普通调用多接收一个 `ncclCollConfig_t`；其他 collective 也有对应变体。固定 tag 的 [公开头文件](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/nccl.h.in) 把它定义为版本化、只在尾部追加字段的结构，并要求用 `NCCL_COLLCONFIG_INITIALIZER` 初始化。
 
 2.31.2 中可以按单次调用表达的核心意图包括：
 
-- <code>minCTAs</code>、<code>maxCTAs</code> 与 <code>nvlsCTAs</code>：给 channel/CTA 资源设置上下界，而不是直接描述物理链路数；
-- <code>cgaClusterSize</code>：在支持的平台上控制 CUDA thread-block cluster 大小；同一个 group 内不一致属于未定义行为；
-- <code>algSelection</code> 与 <code>forceAlgSelection</code>：过滤本次调用允许的算法，并决定“没有可行候选”时报错还是回退；
-- <code>CTAPolicy</code>：覆盖或继承 communicator 级 CTA policy；
-- <code>userProfilerTag</code>：给 profiler plugin 传递不影响执行的关联标识；
-- <code>ext</code>：供 vendor library 扩展的链表；官方 NCCL 本身忽略这些 vendor-specific 选项。
+- `minCTAs`、`maxCTAs` 与 `nvlsCTAs`：给 channel/CTA 资源设置上下界，而不是直接描述物理链路数；
+- `cgaClusterSize`：在支持的平台上控制 CUDA thread-block cluster 大小；同一个 group 内不一致属于未定义行为；
+- `algSelection` 与 `forceAlgSelection`：过滤本次调用允许的算法，并决定“没有可行候选”时报错还是回退；
+- `CTAPolicy`：覆盖或继承 communicator 级 CTA policy；
+- `userProfilerTag`：给 profiler plugin 传递不影响执行的关联标识；
+- `ext`：供 vendor library 扩展的链表；官方 NCCL 本身忽略这些 vendor-specific 选项。
 
-这套 API 比长期设置 <code>NCCL_ALGO</code>、<code>NCCL_MAX_CTAS</code> 更适合做“只调整某个 bucket、某个专家通信或某次控制面 collective”的实验，但它没有解除 collective 的分布式契约。所有 rank 必须为同一个 collective 设置相同配置；头文件明确指出 NCCL 只做本地校验，因此 rank 间不一致不会神奇地变成一致的 schedule，反而可能表现为报错或 hang。配置对象及扩展链表还必须在调用期间保持有效。
+这套 API 比长期设置 `NCCL_ALGO`、`NCCL_MAX_CTAS` 更适合做“只调整某个 bucket、某个专家通信或某次控制面 collective”的实验，但它没有解除 collective 的分布式契约。所有 rank 必须为同一个 collective 设置相同配置；头文件明确指出 NCCL 只做本地校验，因此 rank 间不一致不会神奇地变成一致的 schedule，反而可能表现为报错或 hang。配置对象及扩展链表还必须在调用期间保持有效。
 
 也不要把 per-collective configuration 与 tuner plugin 混为一谈。前者是应用提供的约束与标签，后者向 NCCL 的 cost model 提供候选代价；它们最终都可能影响 task 的算法和资源字段，但进入系统的位置、生命周期和责任不同。本文后文再讨论 cost model 与 plugin。
 
 ### EnqueueCheck：先建立合法的提交事务
 
-固定版本的 [src/enqueue/enqueue.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/enqueue.cc) 中，<code>ncclEnqueueCheck</code> 大致完成这些动作：
+固定版本的 [src/enqueue/enqueue.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/enqueue.cc) 中，`ncclEnqueueCheck` 大致完成这些动作：
 
 1. 检查 communicator 指针、状态与 revoked 标志；
 2. 确认异步初始化已经进入可通信状态；
 3. 按检查模式验证参数、buffer 与 collective 条件；
-4. 记录 <code>COLL</code> 日志和 profiler 事件；
+4. 记录 `COLL` 日志和 profiler 事件；
 5. 调用 task append，把一次 API 转成内部任务；
 6. 增加 operation count；
 7. 结束内部 group，并在必要时触发整个 group 的准备与 launch。
 
-即使应用没有显式写 <code>ncclGroupStart</code>，单次调用内部也会形成一个 group 边界。显式 group 只是让多个调用共享更外层的事务：内层 end 不会立即 launch，直到最外层 <code>ncclGroupEnd</code> 才统一处理。
+即使应用没有显式写 `ncclGroupStart`，单次调用内部也会形成一个 group 边界。显式 group 只是让多个调用共享更外层的事务：内层 end 不会立即 launch，直到最外层 `ncclGroupEnd` 才统一处理。
 
 这个结构解释了为什么 group 里的单个调用返回后，不能立刻在其 stream 上同步。它可能只完成了“加入事务”，真正 enqueue 发生在最外层 group end。
 
 ### 2.31.2 同时存在两条 task 形成路径
 
-阅读 2.31.2 源码时最值得警惕的是 <code>NCCL_ENQUEUE_REARCH_ENABLE</code>。在这个 tag 中，它的内部默认值仍是 0。
+阅读 2.31.2 源码时最值得警惕的是 `NCCL_ENQUEUE_REARCH_ENABLE`。在这个 tag 中，它的内部默认值仍是 0。
 
 #### 默认路径：直接形成既有 task
 
-默认情况下，<code>taskAppend</code> 会按操作种类进入 collective、P2P、RMA 等既有 append 路径。对经典 AllReduce，内部形成 <code>ncclTaskColl</code>，其中逐步填入：
+默认情况下，`taskAppend` 会按操作种类进入 collective、P2P、RMA 等既有 append 路径。对经典 AllReduce，内部形成 `ncclTaskColl`，其中逐步填入：
 
 - buffer、count、datatype 与 reduction op；
 - algorithm 与 protocol；
@@ -179,7 +179,7 @@ collConfig    = parsed per-call configuration
 
 #### 可选重构路径：raw task 再准备
 
-若显式开启 enqueue rearchitecture，API 首先追加 <code>ncclRawTask</code>。固定版本的 [task_prep/task_prep.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/task_prep/task_prep.cc) 依次执行：
+若显式开启 enqueue rearchitecture，API 首先追加 `ncclRawTask`。固定版本的 [task_prep/task_prep.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/task_prep/task_prep.cc) 依次执行：
 
 ~~~text
 rawTaskQueue
@@ -201,7 +201,7 @@ post-tuning
   将结果写回具体 task，并准备注册、连接和清理状态
 ~~~
 
-这条路径把“原始请求、调优输入、执行类别、最终 task”分开，结构上更容易扩展。但 2.31.2 的 [task_sched/task_sched.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/task_sched/task_sched.cc) 仍把计划中的 proper schedulers 整段注释掉并直接调用 legacy <code>doLaunches</code>；[src/group.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/group.cc) 也明确写明 scheduler/launcher 尚未实现，当前仍在用户线程上回落到单次 phased <code>doLaunches</code>。
+这条路径把“原始请求、调优输入、执行类别、最终 task”分开，结构上更容易扩展。但 2.31.2 的 [task_sched/task_sched.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/task_sched/task_sched.cc) 仍把计划中的 proper schedulers 整段注释掉并直接调用 legacy `doLaunches`；[src/group.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/group.cc) 也明确写明 scheduler/launcher 尚未实现，当前仍在用户线程上回落到单次 phased `doLaunches`。
 
 所以，不能看到新目录就断言“2.31 默认已经采用新的多队列调度器”。源码恰好给出了相反证据：重构中的 prepare 已经出现，最终 launch 仍处于迁移边界。
 
@@ -217,7 +217,7 @@ post-tuning
 
 task 仍是“逻辑工作项”。plan 才是 host launch 的物化单位。多个兼容 task 可能被聚合进同一 plan；一个很大的或受资源限制的 group 也可能产生多个 plan。
 
-固定版本的 [src/include/comm.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/include/comm.h) 中，<code>ncclKernelPlan</code> 保存 kernel 函数、参数区、channel mask、每 block 线程数、work batch 数、collective 数、proxy op 队列和清理队列。它不是 CUDA Graph 的同义词，也不是算法图本身。
+固定版本的 [src/include/comm.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/include/comm.h) 中，`ncclKernelPlan` 保存 kernel 函数、参数区、channel mask、每 block 线程数、work batch 数、collective 数、proxy op 队列和清理队列。它不是 CUDA Graph 的同义词，也不是算法图本身。
 
 ## 从 Planner 到 Stream 提交
 
@@ -278,9 +278,9 @@ initialize channel metadata and connection capability
         \-- defer required connectors to first use when runtime-connect is enabled
 ~~~
 
-这里的连接时机有版本条件。2.31.2 的 <code>NCCL_RUNTIME_CONNECT</code> 默认值为 1，但只有 communicator 的 CUDA memory capability 满足要求时，<code>runtimeConn</code> 才实际启用；此时初始化主要建立 graph、channel 与连接能力，具体 connector 可在 collective 准备阶段通过 <code>ncclCollPreconnect</code> 等路径按需建立。runtime-connect 不可用或设为 0 时，Ring、Tree、PAT 等连接则在初始化阶段预先建立。
+这里的连接时机有版本条件。2.31.2 的 `NCCL_RUNTIME_CONNECT` 默认值为 1，但只有 communicator 的 CUDA memory capability 满足要求时，`runtimeConn` 才实际启用；此时初始化主要建立 graph、channel 与连接能力，具体 connector 可在 collective 准备阶段通过 `ncclCollPreconnect` 等路径按需建立。runtime-connect 不可用或设为 0 时，Ring、Tree、PAT 等连接则在初始化阶段预先建立。
 
-拓扑信息来自本机设备发现、CUDA/NVML、PCI 层级、NVLink、CPU/NUMA、network plugin 暴露的 NIC 属性，以及多 rank 交换后的合并结果。若配置了 <code>NCCL_TOPO_FILE</code>，NCCL 还会先加载 XML 描述；当前文档也说明系统可能默认读取 topologyd 生成的 virtual topology。
+拓扑信息来自本机设备发现、CUDA/NVML、PCI 层级、NVLink、CPU/NUMA、network plugin 暴露的 NIC 属性，以及多 rank 交换后的合并结果。若配置了 `NCCL_TOPO_FILE`，NCCL 还会先加载 XML 描述；当前文档也说明系统可能默认读取 topologyd 生成的 virtual topology。
 
 “探测到了某条链路”只说明硬件图里存在这条边。它不自动意味着某个 collective 一定走它，后面还有路径约束、graph search、transport 能力与 cost model。
 
@@ -307,7 +307,7 @@ GPU0/1 <---- NVLink or NVSwitch ----> GPU2/3   (if platform provides it)
 CPU0   <---------- UPI/C2C ----------> CPU1
 ~~~
 
-如果只看 <code>nvidia-smi topo -m</code> 的 GPU 对矩阵，会漏掉 NIC、network plugin 设备视图、带宽属性和 NCCL 自己的发现结果。<code>NCCL_TOPO_DUMP_FILE</code> 是 NCCL 合并后的 topology discovery 输入证据，却不是“最终执行拓扑”：2.31.2 在 path 计算、trim 和 graph search 之前生成它，dump 模式下的 network device 处理也可能与正常运行的 plugin virtual device 视图不同。最终判断还要结合 GRAPH 日志、运行时 transport 选择与 <code>NCCL_GRAPH_DUMP_FILE</code>。
+如果只看 `nvidia-smi topo -m` 的 GPU 对矩阵，会漏掉 NIC、network plugin 设备视图、带宽属性和 NCCL 自己的发现结果。`NCCL_TOPO_DUMP_FILE` 是 NCCL 合并后的 topology discovery 输入证据，却不是“最终执行拓扑”：2.31.2 在 path 计算、trim 和 graph search 之前生成它，dump 模式下的 network device 处理也可能与正常运行的 plugin virtual device 视图不同。最终判断还要结合 GRAPH 日志、运行时 transport 选择与 `NCCL_GRAPH_DUMP_FILE`。
 
 ### Path type 不是简单的 hop count
 
@@ -320,7 +320,7 @@ CPU0   <---------- UPI/C2C ----------> CPU1
 | NVB | 经过中间 GPU 的 NVLink 路径 |
 | PIX | 经过单个 PCIe switch |
 | PXB | 经过多个 PCIe switch |
-| P2C | PCIe 与 C2C 组合路径 |
+| P2C | PCIe 与片间互连（C2C，Chip-to-Chip）组合路径 |
 | PXN | 通过中间 GPU 到 NIC |
 | PHB | 经过 CPU host bridge |
 | SYS | 跨 NUMA/CPU 系统互连 |
@@ -332,16 +332,16 @@ CPU0   <---------- UPI/C2C ----------> CPU1
 
 固定版本的 [src/graph/search.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/graph/search.cc) 不是简单做一次最短路。它要寻找多条可并行 channel，并在候选路径上预留带宽，约束路径类型、跨 NIC 行为、GPU 访问顺序和 pattern。
 
-可以抽象成：
+可以把搜索目标直觉地抽象为：
 
 $$
 \text{graph quality}
 \approx
-\text{channels}\times\min(BW_{intra}, BW_{inter})
+\text{channels}\times\min(\text{BW}_{\text{intra}}, \text{BW}_{\text{inter}})
 -\lambda\cdot\text{hops}
 $$
 
-这不是源码的完整打分公式，只是帮助理解的近似。真实搜索会尝试离散带宽档位、不同 GPU 顺序与 path type，受到超时限制；比较候选时会考虑 channel 数乘带宽，以及 hop 等信息。搜索失败时某些 pattern 还能回落到简单顺序。
+其中 $$\text{BW}_{\text{intra}}$$、$$\text{BW}_{\text{inter}}$$ 分别对应单条 channel 的节点内与节点间可用带宽，$\lambda$ 表示对跳数（hops）的惩罚权重。这不是源码的精确打分公式，而是帮助理解权衡的概念近似：真实搜索会尝试离散带宽档位、不同 GPU 顺序与 path type，并受搜索超时约束；比较候选时会综合通道总带宽与跳数成本，搜索失败时某些 pattern 还能回落到简单顺序。
 
 关键点是：多 channel 不能各自贪心选择“最短路径”。若所有 channel 都抢同一条 PCIe 上行或同一 NIC，逻辑上有很多 channel，物理瓶颈仍只有一个。graph search 必须考虑共享边的容量。
 
@@ -359,7 +359,7 @@ per-call tuning:
   对这次消息，哪个有效结构预计更快？
 ~~~
 
-所以看到日志里打印了 Ring graph，不代表此次 AllReduce 使用 Ring；看到 Tree 被构造，也不代表 Tree 一定进入候选；最终要看 <code>TUNING</code> 或 collective launch 相关日志。
+所以看到日志里打印了 Ring graph，不代表此次 AllReduce 使用 Ring；看到 Tree 被构造，也不代表 Tree 一定进入候选；最终要看 `TUNING` 或 collective launch 相关日志。
 
 ## Channel 与数据流水粒度
 
@@ -383,14 +383,14 @@ Channel 是 NCCL 内部的一条并行通信轨道。它把三类信息绑定在
 
 ### Channel、CTA 与 grid 的对应关系
 
-在经典 general communication kernel 的固定版本实现中，[<code>ncclLaunchKernel</code>](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/enqueue.cc) 根据 plan 的 <code>channelMask</code> 统计激活 channel 数，并设置：
+在经典 general communication kernel 的固定版本实现中，[`ncclLaunchKernel`](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/enqueue.cc) 根据 plan 的 `channelMask` 统计激活 channel 数，并设置：
 
 ~~~text
 grid.x  = number of set bits in channelMask
 block.x = plan.threadPerBlock
 ~~~
 
-设备端 [src/device/common.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.h) 再把 <code>blockIdx.x</code> 映射到 channel mask 中第 n 个置位 bit。因此在这条路径上，可以近似认为：
+设备端 [src/device/common.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.h) 再把 `blockIdx.x` 映射到 channel mask 中第 n 个置位 bit。因此在这条路径上，可以近似认为：
 
 $$
 \text{one active channel} \leftrightarrow \text{one CTA}
@@ -412,7 +412,7 @@ $$
 
 #### Step：连接 FIFO 的槽位推进
 
-connector 的 Simple/LL/LL128 buffer 通常按 <code>NCCL_STEPS</code> 划分循环槽。生产者和消费者通过 head/tail、flag 或 step counter 协调槽位复用。step 是协议同步进度，不等于算法的一轮。
+connector 的 Simple/LL/LL128 buffer 通常按 `NCCL_STEPS` 划分循环槽。生产者和消费者通过 head/tail、flag 或 step counter 协调槽位复用。step 是协议同步进度，不等于算法的一轮。
 
 关系可以粗略画成：
 
@@ -427,7 +427,7 @@ logical tensor
   \-- channel 1 part ...
 ~~~
 
-一个 slice 不一定只推进一个 step。在 Simple primitive 的 [waitPeer/postPeer](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_simple.h) 中，计数按 `StepPerSlice` 增长；host 端 `calcCollChunking` 则分别保存 `chunkSteps` 与 `sliceSteps`，并计算 `sliceSize = chunkSize / chunkSteps * sliceSteps`。例如 `chunkSteps=4、sliceSteps=2` 时，一个 chunk 对应两个 slice、四个 FIFO step，不能画成两个 slice 就只推进两步。即使尾部某个 slice 没有有效 payload，协议也可能继续推进它的同步计数，避免两端 step 失配。
+一个 slice 不一定只推进一个 step。在 Simple primitive 的 [waitPeer/postPeer](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_simple.h) 中，计数按 `StepPerSlice` 增长；host 端 `calcCollChunking` 则分别保存 `chunkSteps` 与 `sliceSteps`，并计算 `sliceSize = chunkSize / chunkSteps * sliceSteps`。例如当 `chunkSteps=4`、`sliceSteps=2` 时，每个 slice 的大小为 `chunkSize / 2`，因此一个 chunk 拆成 2 个 slice，总共推进 4 个 FIFO step（每个 slice 占 2 个 step）。即使尾部某个 slice 没有有效 payload，协议也可能继续推进它的同步计数，避免两端 step 失配。
 
 具体 chunk 大小会受协议 buffer、数据类型、rank 数、channel 数、算法和尾部对齐共同影响，不应从一个 benchmark 的日志推导成固定常数。
 
@@ -448,15 +448,15 @@ logical tensor
 
 ### Tree：用对数深度换取不同的数据流
 
-Tree AllReduce 通常先向根归约，再从根广播。理想关键路径深度约为：
+设 communicator 参与归约的 rank 数为 $p$。Tree AllReduce 通常先向根归约，再从根广播，理想关键路径深度约为：
 
 $$
 2\lceil \log_2 p\rceil
 $$
 
-固定版本的设备代码同时包含 up/down 与 split tree 处理，线程还可能在 reduce 与 broadcast 两部分之间分配。Tree 的价值不是“永远比 Ring 低延迟”，而是它在特定消息大小、rank 规模和拓扑下减少串行步骤；代价是根附近 fan-in/fan-out、双向阶段、每 channel 峰值与协议效率不同。
+固定版本的设备代码同时包含 up/down 与 split tree 处理，线程还可能在 reduce 与 broadcast 两部分之间分配。Tree 的价值不是“永远比 Ring 低延迟”，而是它在特定消息大小、rank 规模和拓扑下减少串行步骤；代价是根附近扇入/扇出（fan-in/fan-out）、双向阶段、每 channel 峰值与协议效率不同。
 
-在 2.31.2 的 general cost model 中，Tree 候选只用于 AllReduce。这是当前源码事实，不应泛化成 collective 理论的限制，也不保证未来版本不变化。
+在 2.31.2 的 general cost model 中，Tree 候选只用于 AllReduce。这是当前版本源码的工程边界，属于实现范围而非集合通信的理论限制，后续版本也可能演进。
 
 ### PAT：针对大规模 AllGather/ReduceScatter 的另一条轴线
 
@@ -467,14 +467,14 @@ NVIDIA 在 [NCCL 2.23 官方介绍](https://developer.nvidia.com/blog/new-scalin
 - 只为 AllGather 和 ReduceScatter 建模；
 - 只支持 Simple protocol；
 - 需要满足计算能力、网络设备类型等约束；
-- 多 rank per node 的 PAT 会利用 NVLS 处理节点内阶段，而且在该版本 cost model 中仍是 opt-in；
+- 多 rank per node（多卡单机）的 PAT 会利用 NVLS 处理节点内阶段，而且在该版本 cost model 中默认关闭、需显式开启（opt-in）；
 - 它仍保留线性开销成分，不应把“对数算法”理解为端到端时间只剩纯粹的 $\log p$。
 
 PAT 不是 Ring 的通用替代品，更不是 AllReduce 算法名称。它解决的是另一组规模与 collective 组合。
 
 ### CollNet：网络 collective 能力进入 NCCL
 
-CollNet 通过 <code>ncclCollNet</code> plugin 接口让网络侧参与 collective，而不仅是普通点对点 send/recv。2.31.2 区分 CollNet Direct 与 CollNet Chain，两者的节点内组织不同。
+CollNet 通过 `ncclCollNet` plugin 接口让网络侧参与 collective，而不仅是普通点对点 send/recv。2.31.2 区分 CollNet Direct 与 CollNet Chain，两者的节点内组织不同。
 
 根据固定版本的 [src/tuning/collnet.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/tuning/collnet.cc)，候选是否有效取决于：
 
@@ -501,6 +501,8 @@ NVLS 指 NCCL 对 NVLink SHARP 能力的使用，借助 NVSwitch 的 multicast/r
 
 ### 五类算法的边界放在一起
 
+（表中简写：AR = AllReduce，AG = AllGather，RS = ReduceScatter，RPN = Ranks Per Node 即每节点 rank 数。）
+
 | 算法族 | 主要优势 | 2.31.2 中需特别注意的边界 |
 | --- | --- | --- |
 | Ring | 大消息流水与带宽利用 | 步骤随 ranks 增长；路径冲突会削弱多 channel |
@@ -517,15 +519,15 @@ NVLS 指 NCCL 对 NVLink SHARP 能力的使用，借助 NVSwitch 的 multicast/r
 
 Algorithm 决定“谁在第几步和谁通信”；protocol 决定“每条连接上的数据怎样编码、同步和流水”。同一个 Ring 可以配 Simple、LL 或 LL128；同一个 Tree 也有多个协议候选。某些算法只实现 Simple，说明正交组合会被实现能力裁剪，并非所有笛卡尔积都存在。
 
-一个简化的选择空间是：
+用 $\pi$ 表示 protocol（避免与前文的 rank 数 $p$ 混淆），一个简化的候选选择空间可写为：
 
 $$
 \mathcal{C}=
-\{(a,p,c,w)\mid
-a\in Algorithms,\,
-p\in Protocols,\,
-c\in Channels,\,
-w\in Warps,\,
+\{(a,\pi,c,w)\mid
+a\in \text{Algorithms},\,
+\pi\in \text{Protocols},\,
+c\in \text{Channels},\,
+w\in \text{Warps},\,
 \text{constraints valid}\}
 $$
 
@@ -541,11 +543,11 @@ Simple 的潜在代价是需要更明确的同步与较大粒度的数据推进�
 
 ### LL：用更高的元数据比例换低延迟
 
-LL（Low Latency）把数据与 ready flag 紧密放在 FIFO line 中。固定版本的 [src/device/prims_ll.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_ll.h) 中，每条 16-byte line 只有一半是有效数据，另一半用于重复 flag；接收方轮询 flag，看到预期 step 才消费数据。
+LL（Low Latency）把数据与 ready flag 紧密交错放在 FIFO line 中。固定版本的 [src/device/prims_ll.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_ll.h) 中，每条 16-byte line 由 8 bytes 数据与 8 bytes flag 组成（理论有效载荷比例为 $8/16 = 50\%$）；接收方直接轮询 flag，看到预期 step 即可消费数据。
 
 这种设计的收益是生产者写出一小份数据时就能让消费者识别其就绪，不必再等待较粗粒度的独立通知。代价也直接可见：
 
-- wire/buffer 有效载荷比例较低；
+- wire/buffer 有效载荷比例减半（最高仅 50%）；
 - flag 轮转需要清理逻辑，避免旧 flag 被误判为新数据；
 - 大消息会为低延迟机制支付过多带宽成本。
 
@@ -553,7 +555,7 @@ LL（Low Latency）把数据与 ready flag 紧密放在 FIFO line 中。固定�
 
 ### LL128：更高 payload 比例，但依赖链路与平台正确性
 
-LL128 把 128-byte line 中的一部分 word 用作 flag，其余承载数据。固定版本定义中，每行 16 个 64-bit word，其中 15 个为 data、1 个为 flag，理论 payload 比例为：
+LL128 把 128-byte line 中的一部分 word 用作 flag，其余承载数据。固定版本定义中，每行 16 个 64-bit word，其中 15 个（120 bytes）为 data、1 个（8 bytes）为 flag，理论 payload 比例为：
 
 $$
 \frac{15}{16}=93.75\%
@@ -561,7 +563,15 @@ $$
 
 它试图在 LL 的细粒度就绪与 Simple 的有效带宽之间取中间点。但 LL128 对内存访问原子性、路径与 GPU 架构更敏感。2.31.2 的 cost model 会根据计算能力、intra/inter path type 等条件决定默认是否启用。
 
-当前官方文档对强制 <code>NCCL_PROTO=LL128</code> 给出非常严厉的提醒：在不支持的平台上启用可能导致数据损坏。这个风险说明 protocol 不只是性能旋钮，也携带正确性前提。
+当前官方文档对强制 `NCCL_PROTO=LL128` 给出非常严厉的提醒：在不支持的平台上启用可能导致数据损坏。这个风险说明 protocol 不只是性能旋钮，也携带正确性前提。
+
+三种协议的核心权衡可以收拢到下表：
+
+| Protocol | 同步与编码方式 | 理论有效载荷比例 | 典型优势区间 | 关键约束 |
+| --- | --- | ---: | --- | --- |
+| Simple | 独立 head/tail 指针与内存栅栏 | 接近 100% | 大消息、带宽主导 | 同步粒度较粗；PAT/NVLS/CollNet 仅支持它 |
+| LL | 16-byte line（8B data + 8B flag）内联轮询 | 50.00% | 极小消息、延迟敏感 | 有效带宽折半，不适合大 payload |
+| LL128 | 128-byte line（120B data + 8B flag）内联轮询 | 93.75% | 小到中等消息兼顾延迟与带宽 | 强依赖平台/链路原子性，误强开可能数据损坏 |
 
 ### 协议不是固定的“小、中、大消息三段表”
 
@@ -584,7 +594,7 @@ NVIDIA 的 [NCCL tuning 官方文章](https://developer.nvidia.com/blog/understa
 
 NCCL 在构建时会为 collective、datatype、reduction op、algorithm 和 protocol 的组合生成 device function 映射。固定版本的 [src/device/generate.py](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/generate.py) 负责生成表与 kernel 变体。
 
-运行时 plan 保存 <code>kernelFn</code> 和 device function id：
+运行时 plan 保存 `kernelFn` 和 device function id：
 
 - 若整次 plan 与某个已生成组合匹配，可以走 specialized kernel；
 - 若一个 plan 聚合了不同 work，generic kernel 可读取 work batch 中的 function id，再通过 device function table 分派；
@@ -594,7 +604,7 @@ NCCL 在构建时会为 collective、datatype、reduction op、algorithm 和 pro
 
 ### GPU kernel 内部怎样消费 work batch
 
-固定版本的 [src/device/common.cu](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.cu) 定义 generic kernel，[src/device/common.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.h) 的 <code>ncclKernelMain</code> 展示公共主循环：
+固定版本的 [src/device/common.cu](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.cu) 定义 generic kernel，[src/device/common.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/common.h) 的 `ncclKernelMain` 展示公共主循环：
 
 1. 把 kernel arguments 搬到 shared memory；
 2. 根据 channel mask 把 block 映射到 channel id；
@@ -619,7 +629,7 @@ CTA for channel 3
 
 NCCL communication kernel 在一次 collective 执行期间会在设备端轮询 peer/proxy 进度，属于会等待数据到达的 blocking kernel。它不是一个跨整个训练进程永久驻留、不断接受任意新请求的 daemon kernel。
 
-更容易混淆的是 2.31.2 <code>ncclKernelPlan::persistent</code> 的源码注释直接写着 “aka captured in a graph”。这里的 persistent 主要表示：
+更容易混淆的是 2.31.2 `ncclKernelPlan::persistent` 的源码注释直接写着 “aka captured in a graph”。这里的 persistent 主要表示：
 
 - plan 被 CUDA Graph capture；
 - work metadata 和资源必须活到 graph executable 不再使用；
@@ -635,14 +645,14 @@ NCCL communication kernel 在一次 collective 执行期间会在设备端轮询
 
 ### 2.31.2 已经存在“不是传统 communication kernel”的分支
 
-固定版本的 plan 结构含有 <code>isSymColl</code>、<code>isCeColl</code>、<code>isRma</code> 等标志，enqueue 与 tuning 也能把任务分到 symmetric、copy engine、RMA、GIN 相关路径；例如 group launcher 遇到 <code>isCeColl</code> 时会调用 <code>ncclLaunchCeColl</code>，而不是把它伪装成 general communication kernel。NVIDIA 在 [NCCL 2.28 官方文章](https://developer.nvidia.com/blog/fusing-communication-and-compute-with-new-device-api-and-copy-engine-collectives-in-nvidia-nccl-2-28/) 中公开介绍了 device API、GPU-initiated networking 和 copy-engine collective。
+固定版本的 plan 结构含有 `isSymColl`、`isCeColl`、`isRma` 等标志，enqueue 与 tuning 也能把任务分到 symmetric、copy engine、RMA、GPU 设备端发起网络通信（GIN，GPU-Initiated Networking）等相关路径；例如 group launcher 遇到 `isCeColl` 时会调用 `ncclLaunchCeColl`，而不是把它伪装成 general communication kernel。NVIDIA 在 [NCCL 2.28 官方文章](https://developer.nvidia.com/blog/fusing-communication-and-compute-with-new-device-api-and-copy-engine-collectives-in-nvidia-nccl-2-28/) 中公开介绍了 device API、GPU-initiated networking 和 copy-engine collective。
 
-2.31 还增加了 Compute Fabric Transport（CFT）相关能力：公开 <code>ncclConfig_t.hostCftMode</code> 控制 host-side CFT 查询支持，[src/cft_dev_runtime.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/cft_dev_runtime.cc) 则管理 logical endpoint 与 device runtime 集成。在 v2.31.2 的公开支持范围内，CFT 要求 Blackwell GPU 与 CUDA Toolkit 13.3+，并且 host-side CFT 默认关闭；必须显式配置且成功创建 logical endpoints。它与 registered window、device communicator 和平台能力相连，不是 Ring/Tree 的同义词，更不能因为源码里存在字段就断言普通 host-initiated AllReduce 已改走 CFT data path。
+2.31 还增加了 Compute Fabric Transport（CFT）相关能力：公开 `ncclConfig_t.hostCftMode` 控制 host-side CFT 查询支持，[src/cft_dev_runtime.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/cft_dev_runtime.cc) 则管理 logical endpoint 与 device runtime 集成。在 v2.31.2 的公开支持范围内，CFT 要求 Blackwell GPU 与 CUDA Toolkit 13.3+，并且 host-side CFT 默认关闭；必须显式配置且成功创建 logical endpoints。它与 registered window、device communicator 和平台能力相连，不是 Ring/Tree 的同义词，更不能因为源码里存在字段就断言普通 host-initiated AllReduce 已改走 CFT data path。
 
-因此本文的 kernel/channel/proxy 主线最适合解释经典 AllReduce general path，但要保留两个判断：
+因此本文的 kernel/channel/proxy 主线最适合解释经典 AllReduce general path，同时需要留意两个现实：
 
 - 当前一次 AllReduce 是否走 general communication kernel，应以 TUNING/launch/profile 证据为准；
-- 未来版本可能让更多 collective 进入 symmetric、CE、CFT 或 device-initiated 路径，不能用 2015 年的 monolithic kernel 描述覆盖整个 2.31.2。
+- 随着 symmetric、CE、CFT 与 device-initiated 路径不断扩展，经典单体通信 kernel 只是主路径之一，已不再覆盖 v2.31.2 的全部执行模式。
 
 ## Transport 与 CPU Proxy
 
@@ -654,7 +664,7 @@ Algorithm graph 决定 rank 邻接，transport 决定某一对相邻 rank 怎样
 P2P -> SHM -> NET -> CollNet
 ~~~
 
-每个 transport 先调用 <code>canConnect</code>，第一个满足条件者负责 setup/connect。这个顺序不能解读成全局优先级，例如跨节点 P2P/SHM 本来就不可用，会自然落到 NET；CollNet 则用于特定 collective/offload 连接。
+每个 transport 先调用 `canConnect`，第一个满足条件者负责 setup/connect。这个顺序不能解读成全局优先级，例如跨节点 P2P/SHM 本来就不可用，会自然落到 NET；CollNet 则用于特定 collective/offload 连接。
 
 同一次多节点 AllReduce 可以同时出现多种 transport：节点内相邻 rank 用 P2P，节点间边用 NET；NVLS/CollNet 路径还会添加专用连接。不存在“一次 collective 只能选一个 transport”的规则。
 
@@ -669,7 +679,7 @@ P2P -> SHM -> NET -> CollNet
 
 P2P 的“direct”表示 GPU 对 GPU 地址可直接 load/store，不意味着物理上不经过 PCIe switch 或 NVLink fabric。真正路径仍由 topology 决定。
 
-日志里的 <code>via P2P/direct pointer</code>、<code>P2P/IPC</code> 能帮助判断地址共享方式，但它们不是端到端带宽证明。
+日志里的 `via P2P/direct pointer`、`P2P/IPC` 能帮助判断地址共享方式，但它们不是端到端带宽证明。
 
 ### SHM：不是普通 pageable 内存兜底
 
@@ -681,13 +691,13 @@ P2P 的“direct”表示 GPU 对 GPU 地址可直接 load/store，不意味着�
 GPU A -> pinned shared host buffer -> GPU B
 ~~~
 
-它通常受 PCIe、CPU/NUMA 与 host memory bandwidth 限制。容器中的 <code>/dev/shm</code> 尺寸、NUMA 绑定或 cuMem host allocation 能力异常，都可能让 SHM setup 失败或性能异常。此时 NCCL 还可能退到 NET/Socket，即使两个 ranks 位于同一台机器。
+它通常受 PCIe、CPU/NUMA 与 host memory bandwidth 限制。容器中的 `/dev/shm` 尺寸、NUMA 绑定或 cuMem host allocation 能力异常，都可能让 SHM setup 失败或性能异常。此时 NCCL 还可能退到 NET/Socket，即使两个 ranks 位于同一台机器。
 
 所以“同机通信却看到 NET”往往是值得调查的信号，而不一定是 NCCL 的预期最优路径。
 
 ### NET：GPU kernel 与 CPU proxy 各做一半
 
-传统 NET transport 的数据面需要 network plugin 提供 <code>isend</code>、<code>irecv</code>、<code>test</code>、register memory 等操作。GPU kernel 负责在 connection FIFO 中生产或消费 slice，CPU proxy thread 负责把这些 step 映射成网络请求并持续调用 plugin 推进完成。
+传统 NET transport 的数据面需要 network plugin 提供 `isend`、`irecv`、`test`、register memory 等操作。GPU kernel 负责在 connection FIFO 中生产或消费 slice，CPU proxy thread 负责把这些 step 映射成网络请求并持续调用 plugin 推进完成。
 
 发送方向可简化为：
 
@@ -714,7 +724,7 @@ publish completion for remote GPU kernel
 
 ### Proxy op 怎样从 plan 到 progress thread
 
-planner 为真正需要 proxy 的 connector 生成 <code>ncclProxyOp</code>，包含 protocol、nsteps、sliceSteps、chunkSize、channel、peer 与 transport connection 等信息。plan launch 前后，这些 op 被追加到 proxy subsystem；progress thread 把可合并的 sub-ops 组成 args，循环调用 transport 的 <code>proxyProgress</code>。
+planner 为真正需要 proxy 的 connector 生成 `ncclProxyOp`，包含 protocol、nsteps、sliceSteps、chunkSize、channel、peer 与 transport connection 等信息。plan launch 前后，这些 op 被追加到 proxy subsystem；progress thread 把可合并的 sub-ops 组成 args，循环调用 transport 的 `proxyProgress`。
 
 [src/proxy.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/proxy.cc) 与 [src/transport/net.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/transport/net.cc) 中可以看到两级状态机：
 
@@ -727,7 +737,7 @@ planner 为真正需要 proxy 的 connector 生成 <code>ncclProxyOp</code>，�
 
 ### Buffer registration：省掉的不是“注册调用”，而是中间 copy
 
-[User Buffer Registration](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/bufferreg.html) 将目标说得很明确：让 NCCL 直接在用户 buffer 上发送、接收或操作，减少内部 copy 和资源占用。用户可以显式 <code>ncclCommRegister</code>，也可以在满足条件时利用 CUDA Graph registration。
+[User Buffer Registration](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/bufferreg.html) 将目标说得很明确：让 NCCL 直接在用户 buffer 上发送、接收或操作，减少内部 copy 和资源占用。用户可以显式 `ncclCommRegister`，也可以在满足条件时利用 CUDA Graph registration。
 
 但注册不是通用的“调用一次必然加速”：
 
@@ -743,26 +753,26 @@ planner 为真正需要 proxy 的 connector 生成 <code>ncclProxyOp</code>，�
 
 GPU Direct RDMA（GDR）允许 NIC 对 GPU memory 直接 DMA。它省掉 payload 经 host memory staging 的一次或多次 copy，但仍可能需要 CPU proxy 提交网络请求、轮询 completion 和更新控制状态。
 
-2.31.2 在 NET setup 时根据 GPU-NIC path 调用 GDR 检查，并在日志中打印 <code>/GDRDMA</code>。官方 [NCCL_NET_GDR_LEVEL 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html) 按 LOC、PIX、PXB、PHB、SYS 描述允许距离，默认由 NCCL 根据架构与环境选择。
+2.31.2 在 NET setup 时根据 GPU-NIC path 调用 GDR 检查，并在日志中打印 `/GDRDMA`。官方 [NCCL_NET_GDR_LEVEL 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html) 按 LOC、PIX、PXB、PHB、SYS 描述允许距离，默认由 NCCL 根据架构与环境选择。
 
-强制更远距离使用 GDR 不一定更快。跨 CPU socket 的 DMA、IOMMU、ACS、PCIe read 特性和 GPU 型号都可能使 host staging 反而更合适。正确方法是先看自动选择和链路计数，再做对照实验，而不是把 <code>SYS</code> 当作“最高性能等级”。
+强制更远距离使用 GDR 不一定更快。跨 CPU socket 的 DMA、IOMMU、ACS、PCIe read 特性和 GPU 型号都可能使 host staging 反而更合适。正确方法是先看自动选择和链路计数，再做对照实验，而不是把 `SYS` 当作“最高性能等级”。
 
 ### PXN：让邻居 GPU 代接更合适的 NIC
 
-PXN 可读作 PCI × NVLink。若 GPU A 到本地 NIC 的路径不理想，但它能经高速 NVLink 到 GPU B，而 GPU B 更靠近该 NIC，NCCL 可以让 GPU B 作为 network proxy rank：
+PXN 可读作 PCI × NVLink。它的直觉很简单：节点内 NVLink 带宽往往远高于跨 CPU socket 的 PCIe/UPI 路径，与其让 GPU A 硬着头皮跨 socket 去访问远端 NIC，不如先借道高速 NVLink 把数据交给“离目标网卡最近”的邻居 GPU B，由 GPU B 作为 network proxy rank 代为发出：
 
 ~~~text
 GPU A -- NVLink --> GPU B -- PCIe --> NIC B === network === remote
 ~~~
 
-NVIDIA 在 [NCCL 2.12 PXN 官方文章](https://developer.nvidia.com/blog/doubling-all2all-performance-with-nvidia-collective-communication-library-2-12/) 中还说明，PXN 可以汇聚节点内多个 GPU 的消息，减少网络侧小消息与连接压力。2.31.2 的 topology path 中使用 <code>PATH_PXN</code>，NET setup 日志会在 NIC id 后打印实际 proxy rank。
+NVIDIA 在 [NCCL 2.12 PXN 官方文章](https://developer.nvidia.com/blog/doubling-all2all-performance-with-nvidia-collective-communication-library-2-12/) 中还说明，PXN 可以汇聚节点内多个 GPU 的消息，减少网络侧小消息与连接压力。2.31.2 的 topology path 中使用 `PATH_PXN`，NET setup 日志会在 NIC id 后打印实际 proxy rank。
 
 PXN 也有边界：
 
 - 增加一次节点内转发；
 - 依赖 GPU 间高速可达与 proxy GPU 的资源；
 - 当前文档说明 network buffer registration 与 PXN 不兼容，PXN 开启时即使显式注册，网络注册优化也不会启用；
-- <code>NCCL_PXN_DISABLE=1</code> 可以做诊断对照，却可能丢失聚合与更优 NIC 路径。
+- `NCCL_PXN_DISABLE=1` 可以做诊断对照，却可能丢失聚合与更优 NIC 路径。
 
 这里不存在“registration 一定优于 PXN”的统一答案，必须结合消息、拓扑和网络连接规模测试。
 
@@ -770,18 +780,18 @@ PXN 也有边界：
 
 ### Cost model：选择预计时间最短的有效候选
 
-固定版本的 [src/tuning/tuning.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/tuning/tuning.cc) 会枚举 tuning id，过滤无效项，运行模型，再选择 <code>timeUs</code> 最小的候选。概念上可以写成：
+固定版本的 [src/tuning/tuning.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/tuning/tuning.cc) 会枚举 tuning id，过滤无效项，运行模型，再选择 `timeUs` 最小的候选。概念上可以写成：
 
 $$
-T(a,p,c)
+T(a,\pi,c)
 \approx
-L_{base}(a,p)
-+N_{steps}(a)\cdot L_{link}
-+\frac{Bytes}{BW(a,p,c)}
-+T_{overhead}
+L_{\text{base}}(a,\pi)
++N_{\text{steps}}(a)\cdot L_{\text{link}}
++\frac{\text{Bytes}}{\text{BW}(a,\pi,c)}
++T_{\text{overhead}}
 $$
 
-其中 $a$ 是 algorithm，$p$ 是 protocol，$c$ 是 channel/CTA 资源。真实 2.31.2 模型比这个式子复杂得多：它区分 intra/inter hardware、GPU 架构、per-channel 上限、tree correction、ring plateau、network posting overhead、CollNet/NVLS 能力、注册状态与专用 kernel。
+其中 $a$ 是 algorithm，$\pi$ 是 protocol，$c$ 是 channel/CTA 资源，$L_{\text{base}}$ 与 $L_{\text{link}}$ 分别代表启动基础延迟与单步链路延迟，$\text{BW}(a,\pi,c)$ 是该组合的有效带宽，$T_{\text{overhead}}$ 涵盖协议与控制开销。真实 2.31.2 模型比这个式子复杂得多：它区分 intra/inter hardware、GPU 架构、per-channel 上限、tree correction、ring plateau、network posting overhead、CollNet/NVLS 能力、注册状态与专用 kernel。
 
 重要的是理解模型性质：
 
@@ -806,9 +816,9 @@ $$
 评估目标应该是：
 
 $$
-\min T_{step}
+\min T_{\text{step}}
 \quad\text{而不只是}\quad
-\min T_{collective}
+\min T_{\text{collective}}
 $$
 
 ### Tuner plugin 能改成本，不会创造不存在的能力
@@ -877,9 +887,9 @@ stream B prework --/                 \--> stream B continues
 
 同一 GPU 上并发多个 communicator 是最容易形成循环等待的场景。当前 [communicator 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html) 要求所有设备以一致的 host 顺序发起操作。
 
-从 2.26 起，<code>NCCL_LAUNCH_ORDER_IMPLICIT=1</code> 可以依据 host program order 插入跨 communicator 顺序；CUDA runtime/driver 12.3+ 时仍可允许重叠，旧版本可能序列化。2.31 还增加 per-communicator <code>launchOrderImplicit</code> 配置。
+从 2.26 起，`NCCL_LAUNCH_ORDER_IMPLICIT=1` 可以依据 host program order 插入跨 communicator 顺序；CUDA runtime/driver 12.3+ 时仍可允许重叠，旧版本可能序列化。2.31 还增加 per-communicator `launchOrderImplicit` 配置。
 
-它不能修复不确定的多线程发起顺序。如果两个 host thread 竞态提交 comm A/comm B，各 rank 观察到的顺序可能不同。<code>NCCL_LAUNCH_RACE_FATAL</code> 尝试把这类竞态变成错误，但设计上仍应让每个 device 的 host launch 顺序确定。
+它不能修复不确定的多线程发起顺序。如果两个 host thread 竞态提交 comm A/comm B，各 rank 观察到的顺序可能不同。`NCCL_LAUNCH_RACE_FATAL` 尝试把这类竞态变成错误，但设计上仍应让每个 device 的 host launch 顺序确定。
 
 ### CUDA Graph capture 让 plan 生命周期变长，也让顺序成为集体属性
 
@@ -896,23 +906,23 @@ capture 时，plan、work buffer、registration handle 与清理 callback 不能
 
 ### 异步错误：stream 卡住时不能只等 CUDA
 
-网络失败或远端 rank 崩溃后，GPU kernel 可能一直等待不会到来的 step。若应用只调用阻塞的 <code>cudaStreamSynchronize</code>，host thread 也会被困住，失去执行恢复逻辑的机会。
+网络失败或远端 rank 崩溃后，GPU kernel 可能一直等待不会到来的 step。若应用只调用阻塞的 `cudaStreamSynchronize`，host thread 也会被困住，失去执行恢复逻辑的机会。
 
 当前 [communicator API](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html) 建议在等待时同时：
 
-1. 用 <code>cudaStreamQuery</code> 检查 GPU 工作；
-2. 用 <code>ncclCommGetAsyncError</code> 检查 communicator；
+1. 用 `cudaStreamQuery` 检查 GPU 工作；
+2. 用 `ncclCommGetAsyncError` 检查 communicator；
 3. 配置应用自己的 deadline；
 4. 一旦出现 fatal async error，停止向该 communicator 提交新工作；
-5. 调用 <code>ncclCommAbort</code>，再由上层决定重建或终止。
+5. 调用 `ncclCommAbort`，再由上层决定重建或终止。
 
 发生 communicator error 后，不能假设已 enqueue 操作完成了某个安全前缀，文档明确说其完成与正确性都不可再推断。训练框架必须在更高层以 checkpoint、iteration boundary 或幂等 step 恢复，而不是复用可疑 tensor。
 
 ### Revoke、Shrink 与“自动容错”的边界
 
-2.31.2 的公开 API 已包含 <code>ncclCommRevoke</code> 和 <code>ncclCommShrink</code>。Revoke 可以让 communicator 停止接受新 collective，并使其进入可安全 destroy/split/shrink 的 quiesced 状态。但**发起 revoke 不等于撤销已经完成**：[API 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommrevoke) 允许非阻塞调用返回 <code>ncclInProgress</code>，此时必须继续查询 <code>ncclCommGetAsyncError</code>，直到得到 <code>ncclSuccess</code>，才能按完成后的生命周期约束操作资源；若出现错误则转入错误恢复，而不是继续轮询至任意非 busy 状态后就释放。
+2.31.2 的公开 API 已包含 `ncclCommRevoke` 和 `ncclCommShrink`。Revoke 可以让 communicator 停止接受新 collective，并使其进入可安全 destroy/split/shrink 的 quiesced 状态。但**发起 revoke 不等于撤销已经完成**：[API 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommrevoke) 允许非阻塞调用返回 `ncclInProgress`，此时必须继续轮询 `ncclCommGetAsyncError`，只有在确认返回 `ncclSuccess` 后才能按完成约束释放资源；若轮询返回错误码，则须立即转入错误恢复流程。
 
-<code>NCCL_SHRINK_DEFAULT</code> 要求 parent communicator 没有 outstanding NCCL 操作；<code>NCCL_SHRINK_ABORT</code> 才会在排除失败 ranks 时中止 parent 上的未完成操作，而且不会与新 communicator 共享 parent 资源。不能只把 shrink 理解为修改一个 rank 列表。
+`NCCL_SHRINK_DEFAULT` 要求 parent communicator 没有 outstanding NCCL 操作；`NCCL_SHRINK_ABORT` 才会在排除失败 ranks 时中止 parent 上的未完成操作，而且不会与新 communicator 共享 parent 资源。不能只把 shrink 理解为修改一个 rank 列表。
 
 这并不意味着 AllReduce 可以在一个 rank 消失后自动给剩余 ranks 返回“部分和”。collective 的成员与数学结果已经变化，上层必须明确重建 group、恢复数据 placement，并决定本次训练 step 是重放还是丢弃。
 
@@ -920,22 +930,22 @@ NCCL 提供的是 communicator 资源与成员重构工具，不替应用定义�
 
 ### RAS：为 hang 提供全局视角
 
-[NCCL RAS](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/ras.html) 从 2.24 起默认启用。每个进程启动一个低开销 RAS thread，通过初始化时建立的 OOB TCP 控制网络交换 keepalive 和 communicator 状态；<code>ncclras</code> 默认连接 localhost:28028 查询。
+[NCCL RAS](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/ras.html)（Reliability, Availability, and Serviceability，可靠性与可维护性诊断子系统）从 2.24 起默认启用。每个进程启动一个低开销 RAS thread，通过初始化时建立的带外 TCP（OOB TCP）控制网络交换 keepalive 和 communicator 状态；`ncclras` 默认连接 localhost:28028 查询。
 
 基础 RAS status 特别适合回答：
 
 - 哪个进程已不可达或被认为 dead；
 - communicator ranks 的状态是否一致；
 - 各 rank 已发起的 collective count 是否长期不一致；
-- 初始化、运行、finalize 中哪一阶段停滞；
+- 初始化、运行、finalize 中哪一阶段停滞。
 
-2.31 的 RAS Diagnostics 才进一步检查 NCCL 环境变量、GPU inventory、driver、ECC、NVLink 等节点状态。Diagnostics 不会默认随 communicator 初始化运行：可以设置 <code>NCCL_RUN_RAS_DIAGNOSTICS=1</code>，或在需要时执行 <code>ncclras -D</code>。因此看到普通 <code>STATUS</code> 可用，不能推断这些硬件与配置检查已经执行。
+2.31 的 RAS Diagnostics 才进一步检查 NCCL 环境变量、GPU inventory、driver、ECC、NVLink 等节点状态。Diagnostics 不会默认随 communicator 初始化运行：可以设置 `NCCL_RUN_RAS_DIAGNOSTICS=1`，或在需要时执行 `ncclras -D`。因此看到普通 `STATUS` 可用，不能推断这些硬件与配置检查已经执行。
 
 使用 RAS 判断 hang 时要做时间序列，而不是只看一次 snapshot。工作负载不均衡会短暂出现 operation count mismatch；若多次查询计数都不前进，才更像真正 stuck。
 
 #### 2.31 的 CONTROL namespace
 
-2.31 新增 <code>CONTROL</code> 命令空间。当前首个控制项可在整个 job 动态切换 profiler event mask，例如：
+2.31 新增 `CONTROL` 命令空间。当前首个控制项可在整个 job 动态切换 profiler event mask，例如：
 
 ~~~bash
 ncclras CONTROL PROFILER_MASK coll,kernelch
@@ -955,7 +965,7 @@ NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING,COLL,P2P,SHM,NET,PROXY,REG,RAS
 NCCL_DEBUG_FILE=/path/nccl.%h.%p.log
 ~~~
 
-开始。<code>%h</code> 和 <code>%p</code> 让每台主机、每个进程写独立文件，避免多 rank 覆盖或交错。当前 [NCCL_DEBUG_SUBSYS 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html) 还列出 ENV、ALLOC、PROFILE、DESTROY、NVLS 等子系统。
+开始。`%h` 和 `%p` 让每台主机、每个进程写独立文件，避免多 rank 覆盖或交错。当前 [NCCL_DEBUG_SUBSYS 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html) 还列出 ENV、ALLOC、PROFILE、DESTROY、NVLS 等子系统。
 
 按以下顺序阅读比全文搜索 “WARN” 更有效：
 
@@ -968,13 +978,13 @@ NCCL_DEBUG_FILE=/path/nccl.%h.%p.log
 7. **REG**：用户 buffer registration 是否成功，是否因 PXN/GDR/allocator 退回；
 8. **RAS**：进程与 communicator 的全局状态。
 
-日志行是证据链，不是单行结论。例如 “NET/IB” 说明 plugin/transport 路径，不代表 GDR 已启用；还要寻找 <code>GDRDMA</code> 和实际 data path。
+日志行是证据链，不是单行结论。例如 “NET/IB” 说明 plugin/transport 路径，不代表 GDR 已启用；还要寻找 `GDRDMA` 和实际 data path。
 
 ### Topology dump 与 graph dump 解决不同问题
 
-<code>NCCL_TOPO_DUMP_FILE</code> 输出 path 计算与 trim 之前的 discovery XML：设备、层级、link、NIC 属性等。它回答“NCCL 合并了哪些拓扑发现输入”，不包含随后算出的 paths、trim 结果或最终 graph。
+`NCCL_TOPO_DUMP_FILE` 输出 path 计算与 trim 之前的 discovery XML：设备、层级、link、NIC 属性等。它回答“NCCL 合并了哪些拓扑发现输入”，不包含随后算出的 paths、trim 结果或最终 graph。
 
-2.31.2 源码还支持内部 <code>NCCL_GRAPH_DUMP_FILE</code>，把搜索得到的多个 communication graph 输出为 XML：pattern、channels、intra rank 顺序、inter NIC 端点、bandwidth/path type 等。它回答“在这个拓扑上搜索出了什么”。
+2.31.2 源码还支持内部 `NCCL_GRAPH_DUMP_FILE`，把搜索得到的多个 communication graph 输出为 XML：pattern、channels、intra rank 顺序、inter NIC 端点、bandwidth/path type 等。它回答“在这个拓扑上搜索出了什么”。
 
 建议对比三份资料：
 
@@ -984,19 +994,19 @@ NCCL_TOPO_DUMP_FILE                         -> NCCL topology view
 NCCL_GRAPH_DUMP_FILE + GRAPH logs           -> searched communication view
 ~~~
 
-要特别谨慎使用 <code>NCCL_TOPO_FILE</code> 回灌修改后的 XML。错误的 link、bandwidth、GPU/NIC id 可能让 graph search 做出不可达选择。它适合可复现实验或平台集成，不应成为掩盖驱动、容器设备和 network plugin 探测故障的长期补丁。
+要特别谨慎使用 `NCCL_TOPO_FILE` 回灌修改后的 XML。错误的 link、bandwidth、GPU/NIC id 可能让 graph search 做出不可达选择。它适合可复现实验或平台集成，不应成为掩盖驱动、容器设备和 network plugin 探测故障的长期补丁。
 
 ## 用 nccl-tests 验证执行机制
 
 ### 不只是追一个峰值
 
-官方 [NVIDIA/nccl-tests（本文固定到 commit <code>b4d5bee</code>）](https://github.com/NVIDIA/nccl-tests/tree/b4d5beebca8a76cf01335f724d154b9b9d394d96) 同时检查 correctness 与 performance。单机基础扫描可以从：
+官方 [NVIDIA/nccl-tests（本文固定到 commit `b4d5bee`）](https://github.com/NVIDIA/nccl-tests/tree/b4d5beebca8a76cf01335f724d154b9b9d394d96) 同时检查 correctness 与 performance。单机基础扫描可以从：
 
 ~~~bash
 ./build/all_reduce_perf -b 8 -e 128M -f 2 -g 8
 ~~~
 
-开始；这个命令用于 AllReduce，因此可对照 Ring、Tree、CollNet 与 NVLS/NVLSTree。要验证只支持 AllGather/ReduceScatter 的 PAT，应分别运行对应测试，而不是给 <code>all_reduce_perf</code> 强塞 PAT：
+开始；这个命令用于 AllReduce，因此可对照 Ring、Tree、CollNet 与 NVLS/NVLSTree。要验证只支持 AllGather/ReduceScatter 的 PAT，应分别运行对应测试，而不是给 `all_reduce_perf` 强塞 PAT：
 
 ~~~bash
 ./build/all_gather_perf -b 8 -e 128M -f 2 -g 8
@@ -1018,19 +1028,19 @@ NCCL_GRAPH_DUMP_FILE + GRAPH logs           -> searched communication view
 
 ### algbw 与 busbw 应怎样解释
 
-[nccl-tests PERFORMANCE（commit <code>b4d5bee</code>）](https://github.com/NVIDIA/nccl-tests/blob/b4d5beebca8a76cf01335f724d154b9b9d394d96/doc/PERFORMANCE.md) 定义：
+[nccl-tests PERFORMANCE（commit `b4d5bee`）](https://github.com/NVIDIA/nccl-tests/blob/b4d5beebca8a76cf01335f724d154b9b9d394d96/doc/PERFORMANCE.md) 将单 rank 基准数据量记作 $S$、耗时记作 $t$、rank 总数记作 $p$，定义算法带宽：
 
 $$
-algbw=\frac{S}{t}
+\text{algbw}=\frac{S}{t}
 $$
 
-对基于点对点 Ring 模型的 AllReduce，工具使用：
+对基于点对点 Ring 模型的 AllReduce，工具按如下系数换算总线带宽：
 
 $$
-busbw=algbw\cdot\frac{2(p-1)}{p}
+\text{busbw}=\text{algbw}\cdot\frac{2(p-1)}{p}
 $$
 
-<code>algbw</code> 更接近应用关心的“多大 tensor 花多少时间”；<code>busbw</code> 用 collective-specific factor 做归一化，便于和传统链路通信量比较。
+`algbw` 更接近应用关心的“多大 tensor 花多少时间”；`busbw` 用 collective-specific factor 做归一化，便于和传统链路通信量比较。
 
 但对 NVLS、CollNet、分层或硬件 offload 算法，这个 factor 不再等于某一条真实总线上的实测流量。工具在 API 层并不知道 NCCL 最终内部算法，因而不能把 busbw 高于单条 NVLink/NIC 额定值直接判为错误。此时应以 algbw、硬件 counters、NCCL 选择日志和端到端 step time 共同判断。
 
@@ -1046,7 +1056,7 @@ $$
 
 #### 第二轮：只固定 algorithm
 
-对 <code>all_reduce_perf</code> 分别允许 Ring、Tree；在支持的平台再测 CollNet、NVLS/NVLSTree。PAT 改用 <code>all_gather_perf</code> 与 <code>reduce_scatter_perf</code>，并分别核对该 collective 的候选矩阵。每次都保留协议自动选择，观察算法本身的 crossover。
+对 `all_reduce_perf` 分别允许 Ring、Tree；在支持的平台再测 CollNet、NVLS/NVLSTree。PAT 改用 `all_gather_perf` 与 `reduce_scatter_perf`，并分别核对该 collective 的候选矩阵。每次都保留协议自动选择，观察算法本身的 crossover。
 
 #### 第三轮：固定 algorithm × protocol
 
@@ -1116,7 +1126,7 @@ $$
 
 若要在 2.31.2-1 上继续追一次 AllReduce，按下面顺序最不容易迷路：
 
-1. [src/collectives.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/collectives.cc)：公开 API 到 <code>ncclInfo</code>；
+1. [src/collectives.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/collectives.cc)：公开 API 到 `ncclInfo`；
 2. [src/enqueue/enqueue.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/enqueue/enqueue.cc)：检查、task append、plan 与 launch；
 3. [src/include/comm.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/include/comm.h)：task、planner、plan、channel 的数据结构；
 4. [src/tuning/tuning.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/tuning/tuning.cc) 与 [cost_model.cc](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/tuning/cost_model.cc)：候选过滤与选择；
@@ -1132,7 +1142,7 @@ $$
 
 现在可以把标题中的过程更准确地复述一遍：
 
-1. <code>ncclAllReduce</code> 先生成 host 侧请求描述，并在 group 事务中完成检查和 task append；
+1. `ncclAllReduce` 先生成 host 侧请求描述，并在 group 事务中完成检查和 task append；
 2. communicator 初始化时已经把硬件发现结果转成 topology system、paths 与多个 algorithm graph；
 3. per-call tuning 根据操作、消息、注册状态和 graph 能力过滤 algorithm/protocol 候选，估算时间并决定 channel/CTA 与线程；
 4. planner 把 task 组装成一个或多个 plan，为每个 active channel 编排 work batch，并生成需要的 proxy op；

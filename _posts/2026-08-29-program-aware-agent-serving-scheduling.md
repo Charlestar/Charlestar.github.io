@@ -3,7 +3,7 @@ layout: post
 title: "Program-Aware Serving：Agent 等待工具时，GPU 状态该放在哪里"
 subtitle: "从 Call 依赖、PLAS/ATLAS 调度到 KV Preserve、Swap 与 Recompute，理解 Agent 工作流的推理数据面"
 date: 2026-08-29 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-serving-agents
@@ -48,7 +48,7 @@ Program-Aware Serving 要做的，是让推理数据面认识到 Call 的上层�
 
 单线程 ReAct Agent 可以在一个 Program 内顺序执行多次 Call；Map-Reduce 或多 Agent 协作会产生多个并行 Thread；工具、代码执行和人工输入形成 External Interrupt。
 
-Program 的完整 DAG 往往事先未知。模型输出决定是否调用工具、生成几个分支、何时结束，因此 Scheduler 不能要求提交时提供精确剩余 Call 数和输出长度。
+Program 的完整 DAG（有向无环图，Directed Acyclic Graph）往往事先未知。模型输出决定是否调用工具、生成几个分支、何时结束，因此 Scheduler 不能要求提交时提供精确剩余 Call 数和输出长度。
 
 ## 2. 为什么 Call 级优化不等于 Program 级优化
 
@@ -61,7 +61,7 @@ Program B: B1
 
 如果 A1 先到达，A2 在 A1 完成后又被当成“新请求”放到最高优先级，A 的后续 Call 可能连续占用资源，B 一直无法完成。
 
-从 Call 角度，每次排队都可能合理；从 Program 角度，已经获得大量 GPU 服务的 A 挡住了只需一次 Call 的 B，造成 Program-level Head-of-line Blocking。
+从 Call 角度，每次排队都可能合理；从 Program 角度，已经获得大量 GPU 服务的 A 挡住了只需一次 Call 的 B，造成程序级队头阻塞（Program-level Head-of-line Blocking）。
 
 优化目标也不同：
 
@@ -105,29 +105,29 @@ Serving 层不一定要拿到完整 Prompt 内容或工具结果，只要收到�
 
 ## 4. 程序级调度需要累计“已经获得多少服务”
 
-不知道 Program 最终会运行多久时，无法直接使用最短剩余作业优先。Autellix 的 PLAS（Program-Level Attained Service）采用非 Clairvoyant 思路：按 Program 已经累计获得的服务量排序。
+不知道 Program 最终会运行多久时，无法直接使用最短剩余作业优先（SRTF）。Autellix 的 PLAS（Program-Level Attained Service）采用非预知（non-clairvoyant，即调度器事先不知道任务剩余时长）思路：按 Program 已经累计获得的服务量排序。
 
 令 Program $$p$$ 已完成和正在执行 Call 的累计服务为：
 
 $$
-A_p(t)=\sum_{c\in p} service_c(t)
+A_p(t) = \sum_{c \in p} \text{service}_c(t)
 $$
 
-原始 [Autellix §4.2.1](https://arxiv.org/html/2502.13965v1#S4.SS2.SSS1)的 PLAS 以此前已完成 LLM Calls 的执行时间之和初始化新 Call 优先级，正在执行 Call 的服务由抢占调度继续计入。上式是持续记账的抽象；若改用 Decode Steps 或校准 GPU Work，属于需要重新验证的工程变体，不是论文原定义。PLAS 优先选择 $$A_p$$ 较小的 Program；以下采用“数值越大越优先”的记号：
+在 [Autellix §4.2.1](https://arxiv.org/html/2502.13965v1#S4.SS2.SSS1) 的原始定义中，PLAS 用该 Program 此前已完成 LLM Calls 的执行时间之和来初始化新 Call 的优先级，正在执行 Call 的耗时则由抢占调度继续计入；上式将其抽象为随时间 $$t$$ 连续记账的形式（工程实现中也可探索以 Decode 步数或标定 GPU 计算量替代墙钟时间，但属于需重新验证的工程变体）。若统一采用“**数值越大越优先**”的优先级记号，PLAS 将新 Call $$c$$ 的优先级设为负累计服务量：
 
 $$
-priority(c)=-A_{program(c)}
+\text{priority}(c) = -A_{\text{program}(c)}
 $$
 
-直觉是：已经消耗很多服务的长 Program 不应让每个新 Call 都获得“全新请求”的最高优先级；累计服务较少的 Program 更可能较快完成。
+直觉很直接：已经消耗大量服务的长 Program 不应让每个新 Call 都重新获得“全新请求”的最高优先级；累计服务较少的 Program 往往离完成更近。
 
-PLAS 不需要事先知道剩余长度，但不是在预测绝对最短 Program。它是一种减少程序级阻塞的在线近似，仍需结合业务优先级与防饥饿机制。
+PLAS 无需事先预知剩余长度，也不声称能精确预测绝对最短 Program。它是一种缓解程序级队头阻塞的在线近似策略，仍需结合业务优先级与防饥饿机制一起使用。
 
 ## 5. 为什么普通 MLFQ 仍可能看不见 Program
 
-Multi-Level Feedback Queue 会降低长 Call 的优先级，让短 Call 穿过，从而缓解 Call-level Head-of-line Blocking。
+多级反馈队列（MLFQ，Multi-Level Feedback Queue）通过“新请求先进高优先级短时间片队列、执行越久逐级降级”来让短 Call 穿过长 Call，从而缓解 Call 级队头阻塞。
 
-问题在于工具返回后产生的 A2 可能被视为一条全新短请求，再次进入最高优先级队列。A1 的历史服务没有传递给 A2：
+问题在于工具返回后产生的 A2 会被视作一条全新短请求，再次落入最高优先级队列，A1 的历史服务量并没有传递给 A2：
 
 ```text
 MLFQ sees: A2 is new
@@ -148,9 +148,9 @@ A ─ B ───┤            ├─ E
 
 若 C 分支远慢于 D，继续优先执行已经不阻塞 Join 的 D1 后续工作，可能不能缩短 Makespan。
 
-Autellix 的 ATLAS（Adaptive Thread-Level Attained Service）用已观测的最长累计服务路径近似 Critical Path。论文先写出基于父节点的理想递推，再以每个 Program 的一个累计最大值实现近似：新 Call 继承这个值，完成时尝试更新它，并不要求 Serving 引擎跟踪完整 Fork/Join 依赖图。
+Autellix 的 ATLAS（Adaptive Thread-Level Attained Service）用已观测的最长累计服务路径来近似关键路径（Critical Path）。论文先写出基于父节点的理想递推，落地时则简化为每个 Program 维护一个单标量累计最大值：新 Call 继承当前最大值，完成时尝试用“继承值 + 本次服务量”去更新它，无需 Serving 引擎跟踪完整的 Fork/Join 依赖图。
 
-这一区别很重要：ATLAS 可以只凭 Program Identity 与服务记账改善调度，但不能由此精确知道哪个未来分支会成为最长路径。若想进一步做显式 Join-aware 调度、截止期传播或取消，Agent Runtime 才需要报告足够的 Thread/依赖关系；这是后文提出的系统接口扩展，不能倒过来当成原算法的必要输入。
+这种分层界限很清晰：ATLAS 仅凭 Program Identity 与服务量记账即可生效，但无法预知未来哪个分支会成为最长路径；如果系统希望进一步实现显式 Join-aware 调度、截止期传播或分支取消，就需要 Agent Runtime 通过扩展接口显式上报 Thread 与依赖关系。
 
 ## 7. Program Scheduler 不应直接猜业务 DAG
 
@@ -207,7 +207,7 @@ interrupt
 → append tool result and resume
 ```
 
-优点是恢复快，不需要传输或重算。代价是暂时不可执行的请求仍占用 HBM，降低其他请求的并发。
+优点是恢复快，不需要传输或重算。代价是暂时不可执行的请求仍占用 HBM（高带宽显存），降低了其他活跃请求的并发空间。
 
 它适合：
 
@@ -242,7 +242,7 @@ tool returns → rebuild prompt → recompute KV → continue
 
 ## 11. Swap/Offload：用传输换计算
 
-Swap 将 KV 从 HBM 移到 CPU DRAM、SSD 或远端 KV Store，工具返回后再 Onboard：
+Swap 将 KV 从 HBM 移到 CPU DRAM、SSD 或远端 KV Store，待工具返回后再 Onboard（重新载入回 GPU 显存）：
 
 ```text
 GPU KV ── offload ──► host / remote
@@ -259,40 +259,40 @@ Swap 不是 Preserve 与 Discard 之间自动最优的折中。短 Context 可�
 
 ## 12. 三种策略可以放进同一个成本模型
 
-要比较三种策略，必须先统一单位。下面给出面向部署决策的**货币等价成本示意模型**，所有 $C$ 均以同一种货币计量，资源单价也可取表示稀缺程度的影子价格。它不是 InferCept 原论文的原式；[论文作者的说明](https://mlsys.wuklab.io/posts/infercept/)采用 GPU memory waste 作为策略比较目标。
+InferCept 原论文以 **GPU 显存浪费量（GPU memory waste）**作为三种策略的核心比较目标（详见[论文作者的说明](https://mlsys.wuklab.io/posts/infercept/)）。在实际生产部署中，决策往往需要同时权衡 HBM 显存、GPU 算力、PCIe/网络传输链路与下层存储容量，因此下面构建一个**面向工程决策的货币等价示意模型**：将所有增量成本 $$C$$ 换算到同一计价单位（各资源单价既可取真实云成本，也可取反映当前稀缺程度的影子价格），从而在同一标尺下比较三种策略。
 
-先考虑一次最终会恢复的中断 $$i$$，以“中断到恢复所需 KV 就绪”为比较边界，省略三种方案共有的后续模型计算：
-
-$$
-C_{preserve}
-=M_{KV,i}\cdot T_{wait,i}\cdot price_{HBM}
-$$
+以一次最终会恢复的中断 $$i$$ 为例，比较边界定在“从中断发生到恢复所需 KV 就绪”（三种方案共有的后续模型生成计算相互抵消，此处省去）：
 
 $$
-C_{discard}
-=G_{recompute,i}\cdot price_{GPU}
+C_{\text{preserve}}
+= M_{\text{KV},i} \cdot T_{\text{wait},i} \cdot \text{price}_{\text{HBM}}
 $$
 
 $$
-C_{swap}
-=T_{offload,i}\cdot price_{offload}
-+T_{onboard,i}\cdot price_{onboard}
-+A_{lower,i}\cdot price_{lower}
-+A_{HBM,swap,i}\cdot price_{HBM}
-+C_{contention,i}
+C_{\text{discard}}
+= G_{\text{recompute},i} \cdot \text{price}_{\text{GPU}}
 $$
 
-其中：
+$$
+C_{\text{swap}}
+= T_{\text{offload},i} \cdot \text{price}_{\text{offload}}
++ T_{\text{onboard},i} \cdot \text{price}_{\text{onboard}}
++ A_{\text{lower},i} \cdot \text{price}_{\text{lower}}
++ A_{\text{HBM,swap},i} \cdot \text{price}_{\text{HBM}}
++ C_{\text{contention},i}
+$$
 
-- $M_{KV,i}$ 用 bytes、$T_{wait,i}$ 用秒，$price_{HBM}$ 用货币/(byte·秒)，所以 Preserve 的显存驻留成本量纲闭合；
-- $G_{recompute,i}$ 是重算消耗的 GPU·秒，例如 4 张 GPU 持续占用 0.1 s 计为 0.4 GPU·秒；$price_{GPU}$ 用货币/(GPU·秒)，不能把多 GPU 的 wall-clock 时间直接当作资源量；
-- $T_{offload,i}$、$T_{onboard,i}$ 为 profile 中归属于该请求的传输资源占用秒数，两项单价用货币/秒，并约定覆盖相应 copy engine/链路资源；排队时间和被计算隐藏的时间需与用户可见延迟分开；
-- $A_{lower,i}=\int M_{lower,i}(t)\,dt$ 是下层存储的 byte·秒，$A_{HBM,swap,i}$ 是复制、确认与恢复期间仍驻留 HBM 的 byte·秒，两项价格均用货币/(byte·秒)；
-- $C_{contention,i}$ 是未被上述资源计费覆盖的争用机会成本，必须已经换算为货币，不能再把原始延迟秒数直接相加，也不能把同一代价重复计费。
+各项量纲严格闭合，具体含义如下：
 
-该模型比较增量成本，不能当作云账单的直接加总公式。Deadline 是可行性约束：成本最低但来不及恢复的方案仍可能不可选。若把违约也纳入标量目标，需要另加定义了金额的惩罚；预测存在取消或永不返回时，应按恢复概率和 TTL 计算期望占用及条件恢复成本。并发传输的资源量还必须避免对同一份共享链路容量重复计账。
+- $$M_{\text{KV},i}$$（单位：byte）为该请求占用的 KV 大小，$$T_{\text{wait},i}$$（单位：秒）为等待时长，$$\text{price}_{\text{HBM}}$$（单位：货币/(byte·秒)）为显存时空单价；
+- $$G_{\text{recompute},i}$$（单位：GPU·秒）为重算消耗的 GPU 资源量（例如 4 张 GPU 持续占用 0.1 s 计为 0.4 GPU·秒，需与多卡墙钟时间区分），$$\text{price}_{\text{GPU}}$$ 单位为货币/(GPU·秒)；
+- $$T_{\text{offload},i}$$ 与 $$T_{\text{onboard},i}$$（单位：秒）为归属于该请求的传输链路占用时长，对应单价为货币/秒（排队等待和被计算隐藏的重叠时间应与用户可见延迟分开计量，避免对共享链路容量重复计账）；
+- $$A_{\text{lower},i} = \int M_{\text{lower},i}(t)\,dt$$ 与 $$A_{\text{HBM,swap},i}$$（单位：byte·秒）分别为换出期间在下层存储的占用积分，以及复制、确认与恢复窗口内仍驻留 HBM 的占用积分，单价均为货币/(byte·秒)；
+- $$C_{\text{contention},i}$$（单位：货币）代表上述资源计费未覆盖的前台争用机会成本，需预先折算为同一货币单位且避免重复计费。
 
-关键输入是预测等待时间，但工具延迟通常长尾且不稳定。成本模型应使用分布或置信区间，并允许到达 TTL 后重新评估：开始先 Preserve，等待变长后再 Offload；而不是在中断发生时做一次不可更改的决定。
+从三式可以直观看到权衡点：当 $$T_{\text{wait},i}$$ 极短时，$$C_{\text{preserve}}$$ 随等待时长线性趋近于 0，因此 Preserve 几乎总是最优；随着 $$T_{\text{wait},i}$$ 拉长、跨过与重算或传输成本的盈亏平衡点后，长上下文且互联带宽充裕的场景倾向选择 Swap，而短上下文或链路拥塞的场景则转向 Discard。
+
+在落地时还需补充两类约束：一是 **Deadline 属于硬可行性约束**——增量成本最低但恢复耗时超过截止期的方案仍不可选（若要纳入标量目标，需另加有明确金额定义的违约惩罚）；二是**不确定性与取消风险**——工具延迟通常长尾且可能超时取消，应结合恢复概率、延迟分布或置信区间计算期望成本，并允许在等待超过 TTL 后动态重估（例如先 Preserve，超时后再降级为 Offload 或 Discard），而不是在中断瞬间做一次不可逆的决定。
 
 ## 13. 状态迁移必须有提交边界
 
@@ -384,15 +384,15 @@ program attained service
 多线程 Program 的 Calls 可能被分散到多个 Engine，以获得并行性和 Prefix Locality。Placement 可以同时考虑：
 
 $$
-Cost(engine)=
-queue\_delay
-+uncached\_prefill
-+kv\_transfer
-+critical\_path\_delay
-+memory\_pressure
+\text{Cost}(\text{engine})=
+\text{queue\_delay}
++\text{uncached\_prefill}
++\text{kv\_transfer}
++\text{critical\_path\_delay}
++\text{memory\_pressure}
 $$
 
-这是本文的 placement 启发式，不是 Autellix 的优先级公式。若 `Cost` 用秒表示，每项都必须是预测的增量时间：`memory_pressure` 应转换成预计抢占/排队代价，不能直接加 KV 字节或水位比例；`critical_path_delay` 只能计尚未被前几项覆盖的下游影响。存在重叠时应用依赖图估计完成时间，不能把同一段等待重复相加。
+这一多引擎放置（placement）启发式用于统一估算将 Call 路由到某引擎的预计增量时间（单位：秒），与前文 Autellix 的程序级队列优先级分工不同。要让各项可加，`memory_pressure` 需先换算为因显存紧张引发的预计抢占或排队等待秒数，而非直接拼接 KV 字节数或水位百分比；`critical_path_delay` 仅计入前几项尚未覆盖的下游关键路径拖延。当多项开销并行重叠时，应按依赖图评估关键路径完成时间，避免把同一段重叠等待重复累加。
 
 若所有分支都放在同一 Engine，可能形成局部拥塞；完全打散又会丢失公共 Prefix，并增加 Join 前的数据与状态协调。
 
@@ -438,16 +438,16 @@ hard policy: tenant / priority / safety constraints
 
 ## 20. “最短 Program 优先”仍需要防饥饿
 
-持续到来的短 Program 可能让长 Program 一直排队。公平策略需要 Aging 或最低服务保证：
+持续到来的短 Program 可能让长 Program 一直排队。公平策略需要引入 Aging（随等待时长逐步提升优先级）或最低服务保证。沿用第 4 节“**数值越大越优先**”的记号，综合优先级可示意为：
 
 $$
-score_p
-=w_1\cdot attained_p
--w_2\cdot waiting_p
--w_3\cdot urgency_p
+\text{priority}_p
+= -w_1 \cdot \text{attained}_p
++ w_2 \cdot \text{waiting}_p
++ w_3 \cdot \text{urgency}_p
 $$
 
-这里约定分数越小越优先，$w_i\ge0$；各输入要先归一化，或由权重完成单位换算。它只是加入 aging/deadline 的示意规则，与前面“数值越大越优先”的负服务量记号方向相反。有限权重本身也不是任意过载情况下的无饥饿证明，还需准入控制和明确的最低服务契约。
+其中权重 $$w_1, w_2, w_3 \ge 0$$，分别控制已获服务惩罚、等待时长补偿与截止期紧迫度加权；各项输入需先做归一化或由权重完成单位对齐。需要注意的是，线性加权 Aging 只是工程调优手段，在持续过载场景下仅靠有限权重并不能严格保证无饥饿，仍需配合准入控制和明确的最低服务契约。
 
 还可以按租户设置 Weighted Fair Share，防止一个租户用大量短 Program 占满所有完成槽。
 
@@ -522,7 +522,7 @@ Suspended State 还绑定 Sampling、Stop、Grammar 与工具调用位置，不�
 工具调用可能由 Grammar-Constrained Decoding 生成。暂停点除了 KV，还可能包含：
 
 - Grammar Matcher State；
-- 已生成但尚未对外提交的候选，以及已提交但尚未发送的输出缓冲；两者必须分开，不能把待验证 token 当成普通已发布输出；
+- 尚未对外提交的候选 token（如投机解码中待验证的草稿 token）与已提交但仍在缓冲区的输出；两者必须严格分开，不能把未验证候选当成已发布输出；
 - UTF-8/JSON 流式边界；
 - Sampling RNG 与 Speculative Decode State；
 - Stop Sequence 的部分匹配；
@@ -542,7 +542,7 @@ cancel program epoch
 → cancel safe external tools
 → mark running calls cancelled
 → discard late tool results
-→ quiesce/drain in-flight GPU and transfer work, or isolate its buffers
+→ quiesce/drain in-flight GPU & transfer work (or isolate buffers)
 → release active/suspended KV
 → close joins and emit final state
 ```
@@ -618,7 +618,7 @@ PROGRAM_COMPLETED / PROGRAM_CANCELLED
 - 冷/热 Prefix、不同 KV 水位和带宽；
 - 单 Engine 与多 Engine Placement。
 
-最终报告 Program Completion Time、Throughput、GPU Goodput、KV Bytes-time 与 SLO，而不只报告 Call Token/s。
+最终报告 Program Completion Time、Throughput、GPU Goodput（有效产出，即剔除重算、取消分支和失败重试后真正推动任务完成的有效计算占比）、KV Bytes-time 与 SLO，而不只报告 Call Token/s。
 
 ## 29. 正确性不变量比平均加速更重要
 
@@ -679,7 +679,7 @@ Serving layer:
   how GPU service is shared
 ```
 
-两层都需要暂停/恢复，却不能共用一个模糊的“checkpoint”概念。Agent Checkpoint 保存业务事实，KV Checkpoint 保存模型执行状态。只有已保存完整输入、模型版本和采样/提交边界，且允许在约定数值误差内重算时，丢弃 KV 才主要增加计算成本；复用错误 KV 同样会改变输出，不能把它的版本与一致性当作纯性能问题。
+两层都需要暂停与恢复，但“checkpoint”的语义截然不同：Agent Checkpoint 保存的是业务事实，KV Checkpoint 保存的是模型中间执行状态。丢弃 KV 之所以通常只增加重算开销而不改变语义，前提是系统已完整保存输入 Token、模型版本与采样/提交边界，并接受约定数值容差内的重算；相反，如果错误复用了版本不匹配的 KV，模型输出本身就会被污染，因此 KV 的版本一致性属于正确性边界，而不仅是性能优化。
 
 ## 32. 结语
 

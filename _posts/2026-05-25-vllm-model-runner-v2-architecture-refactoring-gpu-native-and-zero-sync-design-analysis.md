@@ -3,7 +3,7 @@ layout: post
 title: "vLLM Model Runner V2：GPU-native 与 async-first 的执行核心"
 subtitle: "从稳定状态表到无 CPU 同步的 CUDA Stream"
 date: 2026-05-25 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -13,7 +13,7 @@ mathjax: true
 tags: [推理调度, vLLM, GPU优化]
 ---
 
-在一次 vLLM engine step 中，Scheduler 只决定“每个请求推进多少 token、使用哪些 KV block”。这些逻辑状态还不能直接交给模型。GPU ModelRunner 必须把它们变成连续 tensor：`input_ids`、`positions`、block table、sequence length、query start offset、sampling 参数与 CUDA Graph 所需的 padded batch。
+在一次 vLLM engine step 中，Scheduler 只决定“每个请求推进多少 token、使用哪些 KV block”。这些逻辑状态还不能直接交给模型。GPU ModelRunner 必须把它们变成连续 tensor：`input_ids`、`positions`、block table、sequence length、query start offset（每个请求在打包输入中的起始偏移）、sampling 参数与 CUDA Graph 所需的 padded batch（对齐捕获形状而补零的批次）。
 
 当模型很大、单步 GPU 计算很长时，几十或几百微秒的 CPU 准备不显眼。GPU 越快、模型越小、batch step 越短，Python 循环、小 tensor copy 和一次无意的 GPU→CPU 同步就越容易变成气泡：
 
@@ -97,7 +97,7 @@ state row 3: request F
 state row 4: request B
 ```
 
-Scheduler 本轮可能要求执行顺序 `[A, B, C]`。Runner 不重排 state table，而是在 GPU 上按 row index gather：
+Scheduler 本轮可能要求执行顺序 `[A, B, C]`。Runner 不重排 state table，而是在 GPU 上按 row index 并行收集（gather）出本轮输入：
 
 ```text
 step order:        A  B  C
@@ -121,7 +121,7 @@ per-step input:    [A B C]
 - attention backend 可以自由给出每步 order；
 - 不再因全表重排维护冗余 backup state；
 - GPU gather 天然适合从大表构造连续 batch；
-- speculative branch 可用 indirection 映射回 request state。
+- speculative branch 可用间接索引（indirection）映射回 request state。
 
 代价是每步多一次 gather，但它在 GPU 上并行且相对模型前向很小，换来了更简单、可组合的状态所有权。
 
@@ -129,7 +129,7 @@ per-step input:    [A B C]
 
 CPU 仍决定 admission、priority、token budget 和 KV block 分配。GPU-native 指的是：**已经确定的调度结果，尽量在设备上批量展开为模型所需 metadata。**
 
-MRV2 使用 Triton kernel 生成：
+MRV2 使用 Triton kernel（用 Triton 编写的 GPU 并行核函数）生成：
 
 - `input_ids`；
 - `positions`；
@@ -138,7 +138,7 @@ MRV2 使用 Triton kernel 生成：
 - block table 的 step-specific view；
 - sampling/logits processing 所需索引。
 
-V1 常见路径是 Python 遍历请求、写 CPU tensor，再做 H2D：
+V1 常见路径是 Python 遍历请求、写 CPU tensor，再做 H2D（Host-to-Device，CPU 内存到 GPU 显存的拷贝）：
 
 ```text
 request objects
@@ -179,9 +179,9 @@ torch.accelerator.synchronize()
 也可能隐式出现：
 
 ```python
-count = gpu_tensor.item()          # D2H wait
-gpu = pageable_cpu_tensor.cuda()   # copy may block
-if gpu_tensor.any():               # Python needs device result
+count = gpu_tensor.item()          # D2H（Device-to-Host）同步等待
+gpu = pageable_cpu_tensor.cuda()   # 非锁页内存拷贝可能阻塞 host
+if gpu_tensor.any():               # Python 控制流需要等待 device 结果
     ...
 ```
 
@@ -191,7 +191,7 @@ MRV2 把核心执行模型设为“一条持续排队工作的 CUDA stream”：
 
 ## 异步 copy 为什么会产生竞态
 
-Pinned CPU memory 可以用 `non_blocking=True` 异步传到 GPU，但源 buffer 必须在 DMA 完成前保持不变。
+Pinned CPU memory（锁页内存）可以用 `non_blocking=True` 异步传到 GPU，但源 buffer 必须在 GPU DMA（直接内存访问）拷贝完成前保持不变。
 
 下面的共享 pinned state 是危险的：
 
@@ -223,17 +223,17 @@ CPU persistent state ──snapshot──> pinned staging N ──H2D──> GPU
 
 Block table 可能是 `[max_num_reqs, max_num_blocks]` 的大矩阵。即使只有几个请求加入，整张表每步 H2D 仍然浪费。
 
-MRV2 的 `StagedWriteTensor` 让 base tensor 常驻 GPU，CPU 只暂存 ragged diff：
+MRV2 的 `StagedWriteTensor` 让 base tensor 常驻 GPU，CPU 只暂存变长增量切片（ragged diff）：
 
 ```text
-GPU base state
+GPU base state (e.g., block table)
   row 0: [...]
   row 1: [...]
   row 2: [...]
 
 CPU staged writes
-  (row=2, start=3, values=[3,1,2])
-  (row=0, start=1, values=[-1,-2,-5])
+  (row=2, start=3, values=[14, 15, 28])
+  (row=0, start=1, values=[7, 9, 12])
 ```
 
 提交时：
@@ -258,7 +258,7 @@ CPU staged writes
 - 访问少量、一次性的 host data，UVA 可省 copy 和显存；
 - 重复、高带宽或不连续访问，PCIe/互连延迟可能比预拷贝更差；
 - host buffer 仍需 pin，并保持到 kernel 完成；
-- 多 NUMA socket 下，分配位置会影响 GPU 访问路径。
+- 多路 CPU（多 NUMA 节点）环境下，host 内存落在哪个节点会影响 GPU 跨互联访问的延迟与带宽。
 
 因此 UVA 不是“CPU tensor 免费变 GPU tensor”，而是让 runner 能按访问模式选择 staging copy 或设备直接读取。
 
@@ -268,48 +268,48 @@ CPU staged writes
 
 ### Gumbel-max 避免显式概率采样
 
-对 logits $z_i$，categorical sample 可以通过 Gumbel-max 得到：
+记经 temperature 缩放与 top-k/top-p 过滤后的 logits 为 $z_i$，按 $\mathrm{softmax}(z)$ 分布采样的结果可以用 Gumbel-max 技巧直接得到：
 
 $$
-y=\arg\max_i(z_i+g_i),
-\qquad g_i\sim Gumbel(0,1)
+y = \arg\max_i (z_i + g_i),
+\qquad g_i \sim \mathrm{Gumbel}(0, 1)
 $$
 
-而：
+其中标准 Gumbel 噪声由开区间 $(0, 1)$ 上的均匀随机数生成：
 
 $$
-g_i=-\log(-\log u_i),\qquad u_i\sim Uniform(0,1)
+g_i = -\log(-\log u_i), \qquad u_i \sim \mathrm{Uniform}(0, 1)
 $$
 
-这样不需要显式 materialize softmax 概率再调用 multinomial。Triton kernel 从 seed/counter 生成 stateless random number，叠加 logits 后做 reduction。
+这样做的好处是不必显式物化完整的 softmax 概率张量再调用 multinomial 采样：Triton kernel 可以根据 `(seed, offset)` 无状态地生成随机数，叠加 logits 后直接做归约（reduction）求出最大值下标。
 
-数值精度仍很重要：低精度 Gumbel noise 可能改变概率，尤其是在词表很大，或多个候选 token 的 logits 数值接近时。当前 release notes 仍持续记录 FP32 Gumbel accuracy 修复，说明“GPU-native”不能以分布偏差换速度。
+数值精度仍很重要：低精度 Gumbel noise 可能扭曲采样分布，尤其是在词表很大、或多个候选 token 的 logits 数值接近时。vLLM 的 release notes 也多次记录 FP32 Gumbel 精度修复，说明“GPU-native”绝不能以分布偏差换速度。
 
 ### Top-k logprobs 不应物化整个词表
 
-若用户只请求 top-5 logprobs，V1 风格路径可能先得到完整 vocabulary logprobs，再做 top-k。这会产生 `[num_tokens, vocab_size]` 大 tensor。
+若用户只请求 top-5 logprobs，V1 风格路径可能先算出完整词表的 logprobs，再做 top-k，从而产生 `[num_tokens, vocab_size]` 的巨大中间张量。
 
-MRV2 先从 logits 找 top-k token，只为选中项计算/保留 logprob 所需结果，从而降低峰值显存。长 prompt 的 prompt logprobs 还支持更细粒度 chunking，避免一次生成巨大的全 prompt × vocab 中间量。
+MRV2 改为先从 logits 中选出 top-k token，再利用恒等式 $\log p_k = z_k - \log \sum_j e^{z_j}$ 只为选中项计算 logprob，显著压低峰值显存。长 prompt 的 prompt logprobs 还支持更细粒度 chunking，避免一次物化全 prompt × vocab 的中间矩阵。
 
-注意：严格 logprob 仍需 softmax normalization 的 log-sum-exp，优化的是不保存每个 token 的完整归一化结果，而不是凭 top-k logits 就省略分母。
+需要注意：严格的 logprob 依然依赖全词表 softmax 归一化分母（即每个 token 一个标量 $\mathrm{logsumexp}(z)$）；这一优化省掉的是保存完整 `[num_tokens, vocab_size]` 归一化结果，而不是省略分母计算。
 
 ### `idx_mapping` 连接 speculative logits 与 request state
 
-普通 decode 中每个请求通常有一个 logits row。Speculative verification 可能让一个请求对应多个候选位置，sampling state 的行数与 logits 行数不再相同。
+普通 decode 中每个请求通常只有一行 logits。Speculative verification 可能让一个请求同时对应多个候选位置，导致 logits 行数与 request state 行数不再一一对应。
 
-V1 若复制 temperature、penalty 等 request metadata 以匹配每个 logits row，会增加扩展和同步逻辑。MRV2 在 kernel 内用 `idx_mapping`：
+如果像旧路径那样把 temperature、penalty 等参数复制成多份来对齐 logits 行，会增加拷贝和同步负担。MRV2 改为在 kernel 内部使用 `idx_mapping` 指向请求的稳定 state row——假设请求 A、B、C 分别位于 state table 的第 4、1、7 行：
 
 ```text
 logits rows:   0 1 2 3 4 5
-request state: A A A B B C
-idx_mapping:   0 0 0 1 1 2
+request:       A A A B B C
+idx_mapping:   4 4 4 1 1 7
 ```
 
-每个 logits row 间接读取正确 request state，无需在外部 materialize 重复参数。这就是稳定 state table 与 GPU kernel indirection 组合后的直接收益。
+每个 logits row 通过索引间接读取所属请求的持久状态，无需在外部展开重复参数。这就是稳定 state table 与 GPU kernel 间接索引结合后的直接收益。
 
 ## Modularity 解决的是功能扩散
 
-旧 runner 容易把 M-RoPE、multimodal、LoRA、penalty、spec decode 等分支堆在大型 `gpu_model_runner.py` 中。新增模型时，开发者可能为了一个特殊 position rule 改动公共热路径。
+旧 runner 容易把 M-RoPE（多模态旋转位置编码）、multimodal、LoRA、penalty、spec decode 等分支堆在大型 `gpu_model_runner.py` 中。新增模型时，开发者可能为了一个特殊 position rule 改动公共热路径。
 
 MRV2 将逻辑拆到专门模块，并用 `InputBatch` 聚合模型输入。模块边界应该回答：
 
@@ -337,7 +337,7 @@ MRV2 设计文档强调区分：
 
 ## CUDA Graph 管理为什么必须显式
 
-CUDA Graph 通过重放固定 kernel DAG 减少 launch overhead，但要求输入地址、shape bucket 和控制流满足捕获约束。Persistent state 和 `InputBatch` 分离后，MRV2 可以更清楚地管理：
+CUDA Graph 通过重放固定算子执行图（kernel DAG）减少 launch overhead，但要求输入地址、shape bucket 和控制流满足捕获约束。Persistent state 和 `InputBatch` 分离后，MRV2 可以更清楚地管理：
 
 - graph capture size 与实际 batch padding；
 - full graph、piecewise graph 或 eager fallback；
@@ -346,7 +346,7 @@ CUDA Graph 通过重放固定 kernel DAG 减少 launch overhead，但要求输�
 - PP 多个 in-flight batch；
 - graph replay 时更新输入但保持地址稳定。
 
-“自动 capture 一次 dummy run”很难覆盖这些组合。显式 manager 将 graph 视为有版本、容量和兼容 predicate 的执行资源，而不是隐藏在 model forward 周围的装饰器。
+“自动 capture 一次 dummy run”很难覆盖这些组合。显式 manager 将 graph 视为有版本、容量和兼容条件（predicate）的执行资源，而不是隐藏在 model forward 周围的装饰器。
 
 ## Zero-sync 需要怎样验证
 
@@ -418,11 +418,11 @@ MRV2 的状态已经发生变化，文章必须把公告时间与当前版本分
 - 2026-03-24 官方介绍发布时，MRV2 尚未 feature-complete，需要 `VLLM_USE_V2_MODEL_RUNNER=1` 试用；
 - 后续版本逐步让 Qwen3、Llama、Mistral、量化模型和部分 MoE 使用 MRV2；
 - vLLM v0.25.0 release notes 明确：MRV2 已成为**所有 dense 模型**的默认执行路径；
-- MoE、hybrid、特殊 connector 与新功能仍可能根据 oracle/compatibility check 选择 MRV1 或专门路径。
+- MoE、hybrid、特殊 connector 与新功能仍可能根据兼容性判定逻辑（compatibility check）回退到 MRV1 或专门路径。
 
-截至本文校订日期，部署时不应机械设置旧试验开关，也不能仅因模型是 dense 就假定任意功能组合一定留在 MRV2。应查看启动日志、目标 release notes 与源码 oracle，并监控 fallback。
+从 v0.25.0 起，生产部署不再需要机械开启早期试验开关，但也不能仅因模型是 dense 就假定任意功能组合都必然留在 MRV2。上线前应检查启动日志、锁定版本的 release notes 与兼容性判定逻辑，并持续监控是否发生静默 fallback。
 
-设计文档顶部仍保留“not yet feature-complete/not rigorously tested”的早期说明，这反映文档撰写阶段；当前支持状态应以锁定版本的 release notes 为准。文档解释“为什么这样设计”，release notes 解释“这个版本默认覆盖什么”。
+设计文档顶部仍保留“not yet feature-complete/not rigorously tested”的早期说明，这反映的是设计初期的状态；实际默认覆盖范围应以锁定版本的 release notes 为准。设计文档解释“为什么这样架构”，release notes 说明“这个版本默认启用到哪里”。
 
 ## 迁移与回归矩阵
 

@@ -3,7 +3,7 @@ layout: post
 title: "Mooncake：让 KV Cache 跨 Prefill 与 Decode 流动"
 subtitle: "从分离式推理、分布式缓存池到缓存感知调度与高速传输"
 date: 2026-07-02 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: kv-cache-memory
@@ -15,9 +15,9 @@ tags: [分离式推理, KV Cache, LLM推理]
 
 KV Cache 最初看起来只是单个推理进程中的一块显存：prefill 计算 prompt 的 K/V，decode 在生成每个 token 时继续读取并追加它。但当服务扩展到多机、多副本和长上下文后，KV Cache 不再只是 attention kernel 的输入，它还决定请求应该发到哪里、是否值得复用、怎样跨机器移动，以及 GPU 之外的大量内存和存储能否参与推理。
 
-Mooncake 把这个变化推到了系统架构层。它将 prefill 与 decode 放入不同资源池，并利用 GPU 集群中的 CPU、DRAM、SSD 与高速网络构建分布式 KV Cache；全局调度器不再只比较哪台 GPU 的队列最短，而是同时考虑缓存位置、可复用前缀、传输开销、prefill 负载与 TTFT/TBT SLO。
+Mooncake 把这个变化推到了系统架构层。它将 prefill 与 decode 放入不同资源池，并利用 GPU 集群中原本闲置的 CPU、DRAM、SSD 与高速网络构建分布式 KV Cache 池；全局调度器不再只比较哪台 GPU 的队列最短，而是同时考虑缓存位置、可复用前缀、传输开销、prefill 负载与 TTFT（首 Token 延迟）/TBT（Token 间生成延迟）SLO（服务等级目标）。
 
-因此，Mooncake 不能只概括成“P/D 分离”或“用 RDMA 传 KV”。这两项都是手段，真正的设计中心是：**把 KV Cache 视为可以寻址、复用、搬运、复制和淘汰的分布式数据，再围绕它安排计算。**
+因此，Mooncake 不能只概括成“P/D 分离”或“用 RDMA（远程直接内存访问）传 KV”。这两项都是手段，真正的设计中心是：**把 KV Cache 视为可以寻址、复用、搬运、复制和淘汰的分布式数据，再围绕它安排计算。**
 
 ## 一条请求为什么会分成两种负载
 
@@ -25,11 +25,11 @@ Decoder-only Transformer 的一次请求包含两个计算形态差异很大的�
 
 ### Prefill
 
-Prefill 一次处理整个输入序列。对长度为 $S$ 的 prompt，它要为所有位置构造表示并写出每层 K/V。矩阵较大，并行度高，通常更偏 compute-bound；长上下文 attention 的计算和中间状态还会显著增加 TTFT。
+Prefill 一次处理整个输入序列。对长度为 $S$ 的 prompt，它要为所有位置构造表示并写出每层 K/V。矩阵较大，并行度高，通常更偏 compute-bound（计算受限）；长上下文 attention 的计算和中间状态还会显著增加 TTFT。
 
 ### Decode
 
-Decode 每轮只为每个请求生成一个新 token，却要读取大量模型权重和历史 KV Cache。低到中等 batch 下，它更容易受 HBM 带宽限制。用户持续感知的 token 间隔取决于这个阶段。
+Decode 每轮只为每个请求生成一个新 token，却要读取大量模型权重和历史 KV Cache。低到中等 batch 下，它更容易受 HBM（高带宽显存）带宽限制。用户持续感知的 token 间隔取决于这个阶段。
 
 把两者放进同一 worker 的好处是数据天然本地：prefill 写出的 KV 已经在当前 GPU 上，decode 可以立刻使用。问题在于两种 workload 会相互干扰：
 
@@ -56,7 +56,7 @@ incoming request
 └────────────────┘              └────────────────┘
 ```
 
-这样 prefill worker 可以面向长序列计算，decode worker 可以维持稳定的 continuous batch。代价也立刻出现：原来在同一张卡上的 KV Cache，现在必须从 P 端送到 D 端。
+这样 prefill worker 可以面向长序列计算，decode worker 可以维持稳定的 continuous batch（连续批处理）。代价也立刻出现：原来在同一张卡上的 KV Cache，现在必须从 P 端送到 D 端。
 
 ## P/D 分离的账首先是一笔数据搬运账
 
@@ -79,7 +79,7 @@ T_{transfer}\ge
 \frac{M_{prompt}}{BW_{eff}}
 $$
 
-这还没有计算注册内存、控制消息、排队、跨 NUMA、GPU/CPU copy 和尾部小传输。长上下文与 MHA 模型会让 KV 很大，P/D 分离并不会自动获利。
+用一组具体数字感受这笔开销：假设一个 80 层、$H_{kv}=8$、$D=128$、BF16（$B=2$ 字节）的模型，单 token KV 为 $320\text{ KiB}$；一条 32K（32768）token 的长 prompt 就会产生 $10\text{ GiB}$（约 $10.74\text{ GB}$）的 KV 数据。即便在标称 400 Gbps（理论线速 $50\text{ GB/s}$）的高速网卡上，按有效载荷带宽 $BW_{eff}=40\text{ GB/s}$ 估算，纯串行搬运下界也接近 $268\text{ ms}$——这还没有计入内存注册、控制消息、排队、跨 NUMA（非统一内存访问）、GPU/CPU 拷贝和尾部小包开销。遇到更长的上下文或 MHA（多头注意力）模型时，KV 体积还会更大，P/D 分离并不会自动获利。
 
 它成立通常依赖三个条件：
 
@@ -93,7 +93,7 @@ $$
 
 如果 KV 只从一个 prefill worker 点对点发送给一个 decode worker，系统解决了阶段交接，却没有解决跨请求复用。多轮对话、公共 system prompt、长文档问答和共享 few-shot 示例都可能重复使用相同前缀；当下一次请求落在另一台机器时，本地缓存就无法命中。
 
-Mooncake 将 GPU 节点中经常未被充分使用的 CPU、DRAM、SSD 与 NIC 组织成分布式缓存池：
+Mooncake 把 GPU 节点中经常未被充分利用的 CPU、DRAM、SSD 与 NIC（网卡）编织成一张全集群共享的**分布式二级缓存池**：
 
 ```text
                      Global metadata / Conductor
@@ -122,10 +122,10 @@ sequence 1: A → B
 sequence 2: X → B
 ```
 
-由于 causal attention 的历史不同，`KV(B | A)` 不能当作 `KV(B | X)` 复用。因此，缓存 key 不能只计算当前块内容：
+由于 causal attention 的历史不同，`KV(B | A)` 不能当作 `KV(B | X)` 复用。因此，缓存 key 不能只计算当前块内容，而要从固定初始种子 $k_0$ 出发做链式前缀哈希：
 
 $$
-k_i=H(k_{i-1},\operatorname{tokens}(block_i),\text{model identity})
+k_i=H\bigl(k_{i-1},\ \operatorname{tokens}(\text{block}_i),\ \text{model identity}\bigr)
 $$
 
 递归 prefix hash 让第 $i$ 块的 key 同时承诺当前 token 与前面完整 block 链。真实实现通常还需要把以下信息放进 namespace 或兼容身份：
@@ -138,7 +138,7 @@ $$
 
 如果只比较自然语言文本，忽略模板插入的 special token，缓存可能看似命中却对应不同 token 前缀。正确性要求复用以模型真正消费的 token 和执行身份为准。
 
-论文/FAST 版本中的 Mooncake Store 把 KV 组织为 paged blocks，block key 包含自己的内容和 prefix 信息，并允许同一 key 有多个副本。块大小要兼顾命中粒度、元数据规模和网络传输效率：块越小，部分前缀命中更精细；块越大，批量传输更有效但尾部浪费更明显。
+USENIX FAST 2025 论文版本中的 Mooncake Store 把 KV 组织为 paged blocks，block key 包含当前块内容与完整前缀承诺，并允许同一 key 拥有多个副本。块大小要兼顾命中粒度、元数据规模和网络传输效率：块越小，部分前缀命中越精细；块越大，批量传输越高效，但尾部未满块的浪费也更明显。
 
 ## 一条请求在 Mooncake 中怎样流动
 
@@ -175,7 +175,7 @@ T_{TTFT}
 +T_{uncached\ prefill}+T_{handoff}
 $$
 
-这只是关键路径的分项模型：各项应计未被重叠隐藏的等待，不能把并发执行的完整时长再次相加。若首 token 在 handoff 前已由 P 端发送，后续 handoff 影响的是首个 token 间隔，而非已经结束的 TTFT。
+需要注意，上式拆解的是关键路径上**未被重叠隐藏**的串行等待时间，并发重叠执行的耗时不应重复相加。此外，具体实现返回首个输出 token 的时机不同：若 P 端在 prefill 结束后立刻采样并返回首 token，再异步交接 KV，那么 $T_{handoff}$ 影响的是首、次两个 token 之间的间隔（首个 TBT），而不是已经结束的 TTFT。
 
 ### 2. 只计算未命中的输入
 
@@ -261,7 +261,7 @@ global request placement     Conductor / serving scheduler
 
 ### 淘汰与正在使用的块
 
-缓存池满时可以使用 LRU 等策略淘汰，但正在被请求读取的 block 不能突然覆盖。系统需要 pin/reference 状态，区分：
+缓存池满时可以使用 LRU（最近最少使用）等策略淘汰冷数据，但正在被请求读取的 block 绝不能在半途被覆盖。系统需要用 pin/reference（钉住/引用计数）机制严格区分四类状态：
 
 - 可淘汰的冷 block；
 - 传输中的 block；
@@ -272,7 +272,7 @@ global request placement     Conductor / serving scheduler
 
 ### DRAM 与 SSD 不是 HBM 的透明替代品
 
-低层缓存容量更大，但延迟和带宽更差。命中远端 SSD 的前缀不一定比 GPU 重算快，特别是前缀很短或网络拥塞时。调度决策应比较：
+低层缓存容量更大，但延迟和带宽更差。命中远端 SSD 的前缀不一定比 GPU 重算快，特别是前缀很短或网络拥塞时。调度决策需要把“远程复用”与“本地直接重算”拉到同一起跑线比较：
 
 $$
 T_{reuse}=T_{queue,reuse}+T_{lookup}+T_{transfer}+T_{load}+f(H,U)
@@ -284,7 +284,7 @@ $$
 T_{recompute}=T_{queue,recompute}+f(0,H+U)
 $$
 
-这里比较同一请求从等待执行到完成相同 prefill 工作的两条路径：$H$ 是实际复用的前缀长度，$U$ 是仍需计算的后缀长度；$f(H,U)$ 是固定模型、硬件和批次条件下的增量 prefill profile。后缀 query 仍要关注前 $H$ 个位置，因而不能用只处理 $U$ 个孤立 token 的 $f(0,U)$ 代替。同一 worker、相同排队条件的公共等待可以抵消；不同 worker 的排队不能只加在重算一侧。若传输与计算重叠，则改用各路径的实测关键路径时间。只有 $T_{reuse}<T_{recompute}$ 且不破坏其他请求 SLO，复用才是好选择。
+其中 $H$ 是可复用的前缀长度，$U$ 是剩余需计算的后缀长度；$f(H,U)$ 表示在已有 $H$ 个历史缓存的前提下，对 $U$ 个新 token 执行增量 prefill 的耗时（由离线 profile 在固定模型、硬件与批次条件下测得）。由于这 $U$ 个新 Query 仍要对前 $H$ 个历史位置的 K/V 计算注意力，因此 $f(H,U)$ 通常大于孤立处理 $U$ 个 token 的 $f(0,U)$。两条路径若落在不同 worker，需各自计入对应排队时间（落在同一节点且排队条件相同时排队项自然抵消）；若传输与计算存在重叠，则改用各路径的实际关键路径耗时。只有当 $T_{reuse}<T_{recompute}$ 且不恶化其他请求的 SLO 时，远程复用才真正划算。
 
 ## Transfer Engine 要解决哪些数据面问题
 
@@ -299,7 +299,7 @@ GPU → application buffer → kernel/network buffer
     → remote host buffer → application buffer → GPU
 ```
 
-RDMA/GPUDirect 路径尽量让 NIC 直接访问已注册的 host/GPU memory，减少 CPU copy 和上下文切换。但注册内存本身有成本，地址生命周期、权限和设备支持也必须管理；不能把 zero-copy 理解为完全没有任何数据移动。
+RDMA / GPUDirect RDMA（网卡直接读写 GPU 显存，绕过 CPU 内存拷贝）路径尽量让 NIC 直接访问已注册的 host/GPU memory，大幅减少 CPU 拷贝与上下文切换。但注册内存本身有开销，地址生命周期、权限和硬件拓扑也必须妥善管理；zero-copy 省掉的是冗余拷贝，不等于数据无需物理搬运。
 
 ### 多 NIC 带宽聚合
 
@@ -334,7 +334,7 @@ Node B: cache hit 12k, queued prefill 0.5 s
 
 只按最长命中会选 A，但 B 也许更早完成。Mooncake 的思路是估算每个候选 instance 上的 prefix match、未命中 prefill 时间和排队时间，选择预计 TTFT 更短、又满足约束的位置。
 
-可以写成简化目标：
+可以把决策逻辑抽象为一个概念成本模型：
 
 $$
 i^*=\arg\min_i
@@ -345,7 +345,7 @@ i^*=\arg\min_i
 \right)
 $$
 
-其中 $0\le P_i\le S$ 是该节点实际可跳过计算的前缀长度；完整 token 命中但没有末位 logits 时，引擎可能仍需重算尾 token。二维 prefill profile 同时包含前缀 attention 读取和剩余 token 计算，上式是解释性的成本模型，不是 Conductor 源码公式。论文使用离线 profile 拟合 prefill 执行时间；传输时间更难估计，因为它受实时网络拥塞和源节点热点影响。
+设输入总长度为 $$S$$，其中 $$0\le P_i\le S$$ 是节点 $$i$$ 实际可跳过计算的前缀长度，剩余后缀长度为 $$S-P_i$$（即使整条输入完全命中，若未额外缓存末位 logits，引擎通常仍需重算最后一个 token，此时有效跳过长度至多为 $$S-1$$）。$$\widehat T_{prefill}(P_i,S-P_i;\mathrm{config}_i)$$ 是由离线 profile 拟合的二维增量 prefill 耗时估计，同时计入了前缀 K/V 的注意力读取与后缀 token 计算。该模型刻画的是 Conductor 权衡“缓存命中”与“队列负载”的核心思路；在真实集群中，传输耗时 $$\widehat T_{load,i}$$ 往往比计算时间更难预测，因为它会随实时网络拥塞与源节点热点动态波动。
 
 Decode 侧目标又不同：希望组成足够大的 batch 提高吞吐，同时受 TBT SLO 与 HBM 可容纳 KV 总量约束。于是 Conductor 实际在协调两个不同优化问题：
 
@@ -411,7 +411,7 @@ G_{reuse}=T_{recompute\ saved}
 -(T_{lookup}+T_{move}+T_{load}+T_{contention})
 $$
 
-命中了但远端读取更慢，净收益可能为负。
+扣除目录查找（$T_{lookup}$）、网络搬运（$T_{move}$）、加载进 HBM（$T_{load}$）以及热点竞争带来的额外等待（$T_{contention}$）后，才是复用真正省下的净时间；若远端读取反而更慢，净收益可能为负。
 
 ### Effective capacity / SLO goodput
 
@@ -527,7 +527,7 @@ end-to-end P → D handoff
 
 ### 最后回放真实到达过程
 
-保留请求到达时间、输入/输出长度、prefix relation 和租户边界，比较：
+保留请求到达时间、输入/输出长度、prefix relation 和租户边界，在 P/D 混部基线（colocated baseline）之上逐层叠加组件进行对照：
 
 ```text
 colocated baseline
@@ -536,7 +536,7 @@ P/D + local host cache
 P/D + distributed KV store + cache-aware scheduler
 ```
 
-观察不同 QPS 下 TTFT、TBT、P99、SLO goodput、网络、HBM/DRAM 容量和拒绝率。逐层加组件能够回答收益究竟来自 P/D 隔离、cache reuse，还是 scheduler placement，而不是把所有提升都归因于“Mooncake”。
+观察不同 QPS（每秒请求数）下 TTFT、TBT、P99、SLO goodput、网络、HBM/DRAM 容量和拒绝率。逐层加组件能够回答收益究竟来自 P/D 隔离、cache reuse，还是 scheduler placement，而不是把所有提升都归因于“Mooncake”。
 
 ## 小结
 

@@ -3,7 +3,7 @@ layout: post
 title: "FlashAttention-2：从 IO-aware 到更好的并行划分"
 subtitle: "为什么同一个精确注意力算法，还能通过 Thread Block 与 Warp 重排再快一倍"
 date: 2026-06-14 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: attention-long-context
@@ -15,12 +15,12 @@ tags: [注意力机制, FlashAttention, GPU优化]
 
 第一代 FlashAttention 已经解决了精确注意力最显眼的 IO 问题：它不再把完整的 $N\times N$ score 和 probability 矩阵写回 HBM，而是分块读取 $Q, K, V$，在片上完成在线 Softmax 和输出累积。
 
-算法没有近似，额外显存从二次规模降到线性规模，速度也明显超过物化 attention matrix 的实现。但在 A100 上，它的实际计算吞吐仍显著落后于优化良好的 GEMM。
+算法没有近似，额外显存从二次规模降到线性规模，速度也明显超过物化 attention matrix 的实现。但在 A100 上，它的实际计算吞吐仍显著落后于优化良好的通用矩阵乘法（GEMM）。
 
-问题不再是“是否做分块”，而是分块之后的工作怎样映射到 GPU：
+问题不再是“是否做分块”，而是分块之后的工作怎样映射到 GPU 硬件层级：
 
-- 只沿 batch 和 head 并行时，长序列、小 batch 可能没有足够 thread blocks 填满所有 SM；
-- 一个 thread block 内若按 K/V 切给多个 warps，它们需要频繁通过 shared memory 汇总输出；
+- 只沿 batch 和 head 并行时，长序列、小 batch 可能没有足够多的线程块（thread blocks）填满所有流多处理器（SM，Streaming Multiprocessor）；
+- 一个 thread block 内若按 K/V 切分给多个线程束（warps，每个 warp 由 32 个线程组成），它们需要频繁通过 shared memory 汇总部分输出；
 - 在线 Softmax 的标量运算远慢于 Tensor Core 矩阵乘法，即使 FLOPs 占比很小也会拖慢 kernel。
 
 FlashAttention-2 的贡献正是在这一层。它保持 IO-aware 精确注意力的基本结构，却重新设计算法细节、thread-block parallelism 和 warp-level work partition，让更多时间落在 Tensor Core 擅长的矩阵乘法上。
@@ -55,8 +55,8 @@ FlashAttention-2 论文用 A100 说明了一个容易被总 FLOPs 掩盖的事�
 
 论文给出的理论峰值是：
 
-- FP16/BF16 Tensor Core matrix multiply：312 TFLOPs/s；
-- 非矩阵 FP32 运算：19.5 TFLOPs/s。
+- FP16/BF16 Tensor Core matrix multiply：312 TFLOP/s；
+- 非矩阵 FP32 运算：19.5 TFLOP/s。
 
 二者相差 16 倍。于是 1 个 exp、除法、比较或标量缩放不能按“也只是一个 FLOP”与 Tensor Core fused multiply-add 等价看待。
 
@@ -82,7 +82,7 @@ $$
 Q,K,V\in\mathbb{R}^{N\times d}
 $$
 
-将 Q 按行分为大小 $B_r$ 的块 $Q_i$，K/V 按列方向对应分为大小 $B_c$ 的块 $K_j,V_j$。一个 Q block 要遍历所有可见 KV blocks：
+将 $Q$ 沿序列维分为每块 $B_r$ 行的 $Q_i$，将 $K, V$ 同样沿序列维分为每块 $B_c$ 行的 $K_j, V_j$（在 $N \times N$ 的分数矩阵 $S$ 中分别对应行块与列块）。一个 $Q$ block 要遍历所有可见的 $K/V$ blocks（为书写简洁，下文暂将缩放因子 $1/\sqrt{d}$ 吸收进 $Q_i$ 或分数中）：
 
 $$
 S_i^{(j)}=Q_iK_j^T
@@ -110,37 +110,37 @@ $$
 +\operatorname{rowsum}(e^{S-m^{new}})
 $$
 
-如果每一轮都维护已经除以 $\ell$ 的归一化输出，就需要反复对旧输出和新贡献做比例缩放。FA2 改为在循环中维护未最终归一化的输出累积：
+如果每一轮都像 FlashAttention-1 那样维护已经除以 $\ell$ 的归一化输出 $O^{\text{old}}$，每次合并新块就必须先乘以 $\operatorname{diag}(\ell^{\text{old}})$ 还原、再乘以 $e^{m^{\text{old}}-m^{\text{new}}}$，加上新贡献后再除以 $\operatorname{diag}(\ell^{\text{new}})$，引入大量逐元素标量运算。FA2 改为在循环中只维护未做最终归一化的输出累积 $\widetilde O$：
 
 $$
-\widetilde O^{new}
-=e^{m^{old}-m^{new}}\widetilde O^{old}
-+e^{S-m^{new}}V
+\widetilde O^{\text{new}}
+=e^{m^{\text{old}}-m^{\text{new}}}\widetilde O^{\text{old}}
++e^{S-m^{\text{new}}}V
 $$
 
-直到遍历完所有 KV blocks 后，才做一次：
+把每轮反复乘除 $\ell$ 的开销全部省掉，直到遍历完所有 KV blocks 后，才统一做一次除法：
 
 $$
 O=\operatorname{diag}(\ell)^{-1}\widetilde O
 $$
 
-这些式子对每一行独立应用，初始化为 $m=-\infty,\ell=0,\widetilde O=0$。若当前 tile 中某行没有任何有效 key，应直接保持该行状态，不计算 $-\infty-(-\infty)$；否则空行会产生 NaN。首个非空 tile 到来时，旧状态的缩放系数取 0。遍历结束仍为空的行不能执行除以 0，应按 API 约定处理；[FlashAttention README 的 causal 对齐说明](https://github.com/Dao-AILab/flash-attention#21-change-behavior-of-causal-flag)规定全 mask 行输出为 0。重建 $P$ 与 backward 也要遮蔽这种行，不能直接套用空行的 $S-L$。
+这些式子对每一行独立应用，初始化为 $m=-\infty,\ell=0,\widetilde O=0$。若当前 tile 中某行没有任何有效 key，应直接保持该行状态，避免计算 $-\infty-(-\infty)$ 导致 `NaN`；首个非空 tile 到来时，旧状态的缩放系数取 0。遍历结束仍无有效 key 的行不能执行除以 0，应按接口约定处理（[FlashAttention README 的 causal 对齐说明](https://github.com/Dao-AILab/flash-attention#21-change-behavior-of-causal-flag)规定全 mask 行输出为 0），重建 $P$ 与 backward 阶段也需对这类空行单独遮蔽。
 
-这不是省掉数值稳定性。最大值变化时，旧累积仍乘 $e^{m^{old}-m^{new}}$；只是把不必每轮进行的除法/缩放推迟到最后。
+这并没有牺牲数值稳定性：最大值变化时，旧累积依然按 $e^{m^{\text{old}}-m^{\text{new}}}$ 缩放，只是把不必在每轮执行的归一化除法推迟到了循环末尾。
 
-另一个细节是反向传播不必同时保存 row max $m$ 和指数和 $\ell$，只保存：
+另一个细节是反向传播不必同时保存 row max $m$ 和指数和 $\ell$，只需保存合并后的 logsumexp 标量：
 
 $$
 L=m+\log\ell
 $$
 
-也就是 logsumexp。Backward 重算 probability 时可用：
+Backward 按块重算注意力概率时，利用这一恒等关系即可直接还原：
 
 $$
-P_{ij}=e^{S_{ij}-L_i}
+P_{ij}=e^{S_{ij}-L_i}=e^{S_{ij}-m_i-\log\ell_i}=\frac{e^{S_{ij}-m_i}}{\ell_i}
 $$
 
-这些改变看起来不像“换了一个大算法”，却恰好减少了 GPU 不擅长的逐元素操作和状态搬运。
+这些改动看似只是局部代数整理，却精准削减了 GPU 吞吐最低的非矩阵逐元素操作与状态搬运。
 
 ## 因果掩码也应在 Tile 层提前判断
 
@@ -198,7 +198,7 @@ $$
 
 ## 为什么 Forward 的 Row Blocks 可以独立
 
-对不同 Q row blocks $Q_i$ 和 $Q_{i'}$，它们需要读取相同的 K/V，却写入不同的输出行 $O_i,O_{i'}$。每一行的 Softmax 归一化也彼此独立。
+对不同 Q row blocks $$Q_i$$ 和 $$Q_{i'}$$，它们需要读取相同的 K/V，却写入不同的输出行 $$O_i, O_{i'}$$。每一行的 Softmax 归一化也彼此独立。
 
 因此：
 
@@ -222,15 +222,16 @@ dV=P^TdO,
 \quad dS=P\circ(dP-D)
 $$
 
-这里沿用 $S=QK^T$、$P=\operatorname{softmax}(S)$、$O=PV$ 的单 head 记号，暂略缩放与 dropout。$D$ 是 Softmax 反传对每个 query row 计算的归约项，不是 head dimension $d$：
+这里沿用 $S=QK^T$、$P=\operatorname{softmax}(S)$、$O=PV$ 的单 head 记号，暂略缩放与 dropout。其中的 $D \in \mathbb{R}^{N_q}$ 是 Softmax 反传中每个 query 行的归约标量（注意与单头维度 $d$ 区分）：
 
 $$
 D_i=\sum_{j=1}^{N_k}P_{ij}(dP)_{ij}
-=\sum_{a=1}^{d_v}O_{ia}(dO)_{ia},\qquad
-D\in\mathbb R^{N_q}
+=\sum_{j=1}^{N_k}P_{ij}\sum_{a=1}^{d_v}(dO)_{ia}V_{ja}
+=\sum_{a=1}^{d_v}(dO)_{ia}\left(\sum_{j=1}^{N_k}P_{ij}V_{ja}\right)
+=\sum_{a=1}^{d_v}O_{ia}(dO)_{ia}
 $$
 
-其中 $N_q,N_k$ 分别为 query 与 key 的位置数，$d_v$ 为每个 Value head 的维度。因此 $dS_{ij}=P_{ij}((dP)_{ij}-D_i)$ 中，$D_i$ 沿同一 query row 的全部 key 位置广播。由 $dP=dOV^T$、$O=PV$ 可将第一个求和换成第二个求和；这使 backward 能直接从已保存的 $O$ 和输入梯度 $dO$ 预计算 $D$，随后再逐块重建 $P$，无需保存完整概率矩阵。它对应 [FA2 论文 Algorithm 2](https://tridao.me/publications/flash2/flash2.pdf)中的 `rowsum(dO ∘ O)`。
+其中 $$N_q,N_k$$ 分别为 query 与 key 的位置数，$$d_v$$ 为每个 Value head 的维度。在 $$dS_{ij}=P_{ij}((dP)_{ij}-D_i)$$ 中，$$D_i$$ 沿同一 query 行的全部 key 位置广播。把 $$(dP)_{ij}=\sum_a (dO)_{ia}V_{ja}$$ 代入并交换求和次序后，内层求和恰好等于前向输出 $$O_{ia}$$；这使得 backward 只需用已保存的 $$O$$ 和上游梯度 $$dO$$ 即可预计算 $$D$$（对应 [FA2 论文 Algorithm 2](https://tridao.me/publications/flash2/flash2.pdf) 中的 `rowsum(dO ∘ O)`），随后再逐块重建 $$P$$，无需保存完整的概率矩阵。
 
 继续通过 score 的矩阵乘法反传可得：
 
@@ -255,7 +256,7 @@ $$
 
 ## Occupancy 不是“线程越多越好”
 
-Sequence parallelism 产生更多 thread blocks，但 occupancy 还受每个 block 的资源消耗限制。一个 block 若使用太多寄存器或 shared memory，同一个 SM 上能同时驻留的 blocks 就会减少。
+Sequence parallelism 产生更多 thread blocks，但线程占用率（occupancy，即 SM 上实际活跃 warp 数占硬件上限的比例）还受每个 block 的资源消耗限制。一个 block 若使用太多寄存器或 shared memory，同一个 SM 上能同时驻留的 blocks 就会减少。
 
 设每个 SM 可用 shared memory 为 $S_{SM}$，一个 block 使用 $S_{block}$，仅从这一项看可驻留 block 数上限为：
 
@@ -294,7 +295,7 @@ warp 3: Q x K3 -> partial score -> partial O3
 
 因为不同 K slices 都对同一组 output rows 有贡献，各 warp 的 partial outputs 必须汇总。Warp 之间不能只靠各自寄存器完成，需要把中间结果写入 shared memory、同步，再读取和相加。
 
-这就是论文所说的 split-K。这里的 K 是矩阵乘法的 reduction dimension 语义，不应与 Transformer 的 Key 张量名称混为一谈；恰好在 $PV$ 阶段，两者都涉及沿 key-position 维归约。
+论文将这种方案称为 **split-K**：各 warp 各自持有沿 key 序列维 $B_c$ 切分的一段 $K/V$ 与局部概率 $P$，而 $B_c$ 恰好是 $P \cdot V$ 矩阵乘法的归约维（类似 GEMM 术语中的 split-K）。因此每个 warp 算出的都只是同一批输出行的局部和，必须通过 shared memory 同步相加才能得到完整输出。
 
 ### FA2 的 Split-Q
 
@@ -336,8 +337,10 @@ Block-level parallelism 解决的是全 GPU 有没有足够工作；warp-level p
 Multi-Query Attention 与 Grouped-Query Attention 让多个 Q heads 共享更少的 K/V heads。若为了复用普通 MHA kernel 先显式复制 K/V：
 
 ```python
-K_expanded = repeat_interleave(K, groups, dim=head_dim)
-V_expanded = repeat_interleave(V, groups, dim=head_dim)
+# 假设 K, V 布局为 [batch, num_kv_heads, seq_len, head_dim]
+# 沿 head 数量轴（dim=1）把每个 KV head 重复 group_size 次
+K_expanded = torch.repeat_interleave(K, repeats=group_size, dim=1)
+V_expanded = torch.repeat_interleave(V, repeats=group_size, dim=1)
 ```
 
 就会增加 HBM 读写和临时显存，抵消减少 KV heads 的目的。
@@ -454,7 +457,7 @@ forward / backward / end-to-end scope
 
 ### FLOPs 口径
 
-Causal attention 跳过约半个矩阵。若计算 TFLOPs/s 时仍按完整 $N^2$ FLOPs 计数，数字会高估实际执行的有效算术吞吐。论文在 attention microbenchmark 中对 causal FLOPs 除以 2，但模型级 MFU 沿用文献常用公式。引用数字时必须说明口径。
+Causal attention 跳过约半个矩阵。若计算 TFLOP/s 时仍按完整 $N^2$ FLOPs 计数，数字会高估实际执行的有效算术吞吐。论文在 attention microbenchmark 中对 causal FLOPs 除以 2，但模型级算力利用率（MFU，Model FLOPs Utilization）沿用文献常用公式。引用数字时必须说明口径。
 
 ### Kernel 时间与端到端时间
 
@@ -487,7 +490,7 @@ Embedding、MLP、collective、optimizer 和 dataloader 都不会因 attention k
 
 ### Warp Stall
 
-若 barrier、memory dependency 或 scoreboard stall 高，可能仍在等待 shared-memory 通信或数据加载。需要结合 source/SASS 与 Nsight Compute 指标定位，不能只看 GPU utilization 百分比。
+若 barrier、memory dependency 或 scoreboard stall 高，可能仍在等待 shared-memory 通信或数据加载。需要结合源码、底层汇编指令（SASS）与 Nsight Compute 等 kernel 剖析指标定位，不能只看 GPU utilization 百分比。
 
 ### 非矩阵 Pipe 占比
 
@@ -501,16 +504,14 @@ FA2 减少不必要 IO，却仍需读取 Q/K/V 与写 O；decode 或极端 shape
 
 Kernel 本身很快，但调用前后发生 transpose、contiguous、padding 或 QKV pack/unpack，端到端收益会消失。Profiler 时间线必须包含 attention 周边算子，而不是只截取 kernel。
 
-## FA2 没有改变什么
+## FA2 的适用边界
 
-理解边界与理解优化同样重要。
+理解优化边界与理解优化手法同样重要，以下几个方面仍需要交由其他机制解决：
 
-- 它仍计算精确 dense attention，算术复杂度仍是 $O(N^2d)$；
-- 它没有让无限长上下文变得免费，序列翻倍仍显著增加计算；
-- 它不负责跨 GPU 拆分一条超长序列；Ring Attention 等方法解决的是设备间 sequence parallelism；
-- 它不自动减少 decode KV Cache 大小，GQA/MQA 与量化负责另一层问题；
-- 它不是任意 GPU 上都能获得论文中的 A100 利用率；
-- 它也不意味着 FlashAttention 的每个后续版本都只是在同一 CUDA kernel 上小修小补。
+- **算法复杂度不变**：FA2 仍计算精确 dense attention，算术复杂度维持 $O(N^2d)$，序列长度翻倍依然会带来接近四倍的计算量增长；
+- **单卡范围限制**：FA2 优化的是单张 GPU 内的计算调度，跨 GPU 拆分单条超长序列需要交由 Ring Attention 等设备间 sequence parallelism 方案；
+- **KV Cache 体积不变**：FA2 负责提速 attention 计算本身，缩减 decode 阶段的 KV Cache 占用需要依赖 GQA/MQA、MLA 或缓存量化；
+- **硬件与架构演进依赖**：论文中的 A100 利用率依赖特定架构特性与输入 shape；到了新一代 GPU（如 Hopper），异步执行与新型矩阵指令又要求重新设计 kernel 流水线，而非在旧版 CUDA 代码上小修小补。
 
 FA2 的核心是把第一代正确的 IO 算法进一步变成更好的 GPU 调度。到了 Hopper，异步 TMA、WGMMA 和 producer-consumer warp specialization 又改变了最合适的数据流水，形成 FlashAttention-3 的主题。
 

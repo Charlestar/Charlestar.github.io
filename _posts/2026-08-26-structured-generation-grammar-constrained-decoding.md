@@ -3,7 +3,7 @@ layout: post
 title: "结构化生成：Grammar 怎样约束每一个 Token"
 subtitle: "从 JSON Schema、Regex 与 CFG 到 Token Mask，理解 Constrained Decoding 的正确性与性能边界"
 date: 2026-08-26 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-serving-agents
@@ -84,11 +84,11 @@ Constrained Decoding 的关键变化，是把结构规则放进采样路径本�
 
 | 接口 | 适合表达什么 | 典型实现 |
 | --- | --- | --- |
-| Choice | 有限候选，例如 `yes/no` | Trie 或有限状态机 |
+| Choice | 有限候选，例如 `yes/no` | 前缀树（Trie）或有限状态机 |
 | Regex | 编号、日期、受限文本格式 | 正则编译为自动机 |
 | JSON Object | 任意合法 JSON 对象 | 预定义 JSON Grammar |
 | JSON Schema | 字段、类型、枚举、数组和嵌套对象 | Schema 转换为 Grammar |
-| CFG / EBNF | 递归语法、DSL、代码片段 | 下推自动机或等价 Matcher |
+| CFG / EBNF | 递归语法、DSL、代码片段 | 下推自动机（Pushdown Automaton）或等价 Matcher |
 
 例如，以下正则描述一个简化订单号：
 
@@ -120,7 +120,7 @@ ORD-[0-9]{8}
 
 ## 4. 解码循环里到底多了什么
 
-普通采样大致包含三步：模型计算 Logits，采样器应用 temperature、top-k 或 top-p，最后选出下一个 Token。
+普通采样大致包含三步：模型为词表中的每个 Token 输出未归一化打分（Logits），采样器应用 temperature、top-k 或 top-p，最后选出下一个 Token。
 
 加入 Grammar 后，循环变成：
 
@@ -130,10 +130,10 @@ ORD-[0-9]{8}
 3. 将其他 token 的 logits 设为 -∞
 4. 在剩余 token 上执行 temperature / top-k / top-p
 5. 选出 token，并推进 Grammar 状态
-6. 重复，直到合法接受 EOS，或按明确配置结束于接受态
+6. 重复，直到合法接受 EOS（End-of-Sequence，序列结束标记），或按明确配置结束于接受态
 ```
 
-令当前 Grammar 状态下允许的 Token 集合为 $$A_t$$，屏蔽后的分布为：
+令当前 Grammar 状态下允许的 Token 集合为 $$A_t$$，屏蔽非法 Token 后经局部归一化得到的分布为：
 
 $$
 p'(v \mid x_{<t}) =
@@ -143,13 +143,14 @@ p'(v \mid x_{<t}) =
 \end{cases}
 $$
 
-实际系统通常不会显式重新计算上式，而是在 GPU 上用一个 Bitmask 把非法 Logit 写成负无穷，再复用现有采样 Kernel。
+实际系统通常不会在概率空间显式做除法，而是用一张按位压缩的布尔掩码（**Bitmask**，每位对应 1 个词表 Token；例如词表大小 $$128{,}000$$ 时，每条序列每步仅需 $$16{,}000\text{ bytes} \approx 15.6\text{ KiB}$$），在 GPU 上直接把非法 Token 的 Logit 置为 $$-\infty$$，再复用带数值稳定平移的 Softmax 与采样 Kernel。
 
-上式只表示对当前分布做硬 Mask 后的局部归一化，要求分母大于零。若随后还有 temperature、top-k/top-p，最终采样分布还会改变；若把这些处理预先计入 $p$，又必须确认所用次序与实际实现相同。合法集合非空但其概率全部为零时，同样不能做零除。
+需要注意两点统计与数值边界：
 
-还要区分“每一步都合法”与“从原模型在完整合法字符串上的条件分布采样”。设合法答案只有 `AX`、`BY`，模型首步给 A/B 各 0.5，后续给 X\|A 的概率为 0.9、Y\|B 为 0.1。逐步 Mask 会先以 0.5/0.5 选 A/B，再强制接 X/Y，最终两个答案各占 0.5；原模型在两条合法完整答案上的归一化概率却是 0.9/0.1。普通约束解码保证语言有效性，不自动保持全序列条件分布。
+1. **算子次序与零除风险**：上式描述的是对当前分布 $$p$$ 做硬 Mask 后的局部归一化，要求分母 $$\sum_{u \in A_t} p(u \mid x_{<t}) > 0$$。若在 Logit 空间直接将非法项置为 $$-\infty$$ 并做稳定 Softmax，只要 $$A_t \neq \varnothing$$ 且合法 Logit 均为有限值就不会除零；但如果先对概率做激进的 top-k/top-p 截断再套 Mask，或者有限精度下合法集合概率下溢为零，就可能出现分母为零的失败，因此必须保证算子次序与实现一致（详见第 12 节）。
+2. **局部逐步约束不等价于全局条件分布**：普通约束解码只保证“每一步选出的前缀都合法”，并不会自动从“原模型在完整合法字符串集合 $$L$$ 上的条件分布”采样。举个简单例子：设合法答案只有 `AX` 和 `BY`，原模型首步给 `A`、`B` 各 $$0.5$$，第二步给 $$P(X \mid A) = 0.9$$、$$P(Y \mid B) = 0.1$$。原模型生成两条完整合法答案的原始概率分别是 $$0.5 \times 0.9 = 0.45$$ 和 $$0.5 \times 0.1 = 0.05$$，因此在合法集合 $$L$$ 上的真实全局条件分布是 $$0.9 : 0.1$$；但逐步局部 Mask 在首步以 $$0.5 : 0.5$$ 选出 `A` 或 `B`，第二步被迫以概率 $$1$$ 接上 `X` 或 `Y`，最终采出的分布变成 $$0.5 : 0.5$$。
 
-这也说明 Grammar 没有替模型决定字段值。在生成 `"city": "` 之后，大量字符串 Token 仍然合法，模型依旧需要从中选择；当生成到 `"unit": "` 时，Grammar 才会把选择空间收窄到枚举值的合法前缀。
+这也说明 Grammar 不会替模型决定字段值。在生成 `"city": "` 之后，大量字符串 Token 仍然合法，模型依旧需要从中选择；只有生成到 `"unit": "` 时，Grammar 才会把选择空间收窄到枚举值的合法前缀。
 
 ## 5. Grammar 状态如何前进
 
@@ -170,9 +171,9 @@ root
 
 当前缀为空时，只能选择 `s` 或 `f`；生成 `fa` 后，只能继续 `i`。如果 Tokenizer 恰好有一个 `"failed"` Token，那么它也可以一步走到叶子。
 
-这里的 Regex 指后端支持的**正规语言子集**，可转换成有限状态自动机；不能把包含任意反向引用等扩展的全部 PCRE/Python regex 都视为等价 DFA。有限状态机只需记录当前状态，适合不需要任意深度嵌套的规则。
+结构化解码后端支持的 Regex 通常是**正则语言子集**，可以编译成确定性有限状态自动机（DFA），运行时只需记录当前状态编号，适合不需要任意深度嵌套的规则；而包含反向引用（backreference，如 `\1`）等非正则扩展的完整 PCRE/Python 正则表达式，则无法直接等价转换为 DFA。
 
-JSON 和通用 CFG 更复杂，因为它们包含递归：数组里可以继续放数组，对象值也可以是对象。此时系统不仅要记住“现在处于哪条产生式”，还要保存尚未闭合的调用栈，行为更接近下推自动机。
+JSON 和通用上下文无关文法（CFG，Context-Free Grammar）更进一步，因为它们包含递归结构：数组里可以继续嵌套数组，对象的值也可以是另一个对象。此时系统不仅要记住“现在处于哪条产生式”，还要维护尚未闭合的调用栈，其执行模型对应**下推自动机**（Pushdown Automaton，可直观理解为“带调用栈的有限状态机”）。
 
 例如下面的简化 Grammar：
 
@@ -200,19 +201,21 @@ array  ::= "[" (value ("," value)*)? "]"
 
 严谨的判断是：从当前 Grammar 状态出发，完整消费某个 Token 对应的字节序列后，是否仍存在通往接受状态的路径。
 
-可以抽象为：
+可以抽象为（针对消费字节序列的普通内容 Token）：
 
 ```python
 def token_is_allowed(grammar_state, token_bytes):
     state = grammar_state.clone()
     for byte in token_bytes:
         state = state.accept(byte)
-        if state.is_dead():
+        if state.is_dead():  # 已无法到达任何合法终态
             return False
     return True
 ```
 
-若每一步都对整个词表执行这段逻辑，成本会很高。高性能实现会在编译阶段预分析 Tokenizer 词表，缓存与 Grammar 节点相关的结果，并把运行时输出压缩成位图。
+这里 `state.is_dead()` 表示从该状态出发已不存在通向任何接受态的路径；而对于不对应正文字节的特殊终止标记（如 EOS），则直接检查当前 `grammar_state` 是否已处于可接受终态（见第 10.2 节）。
+
+若每一步都对整个词表逐一执行这段字节推进逻辑，成本会非常高。高性能实现会在编译阶段预分析 Tokenizer 词表，预先缓存大量与运行时调用栈无关的 Token 接受结果，并将每步输出压缩为 Bitmask。
 
 ## 7. 从规则到 Token Mask 的编译路径
 
@@ -312,13 +315,13 @@ JSON 允许多处空白。如果 Grammar 对所有空白都完全开放，模型
 
 ### 10.3 字符级续写边界与 Tokenization 未必一致
 
-有些 API 让 Prompt 直接包含输出前缀，例如：
+有些 API 允许在 Prompt 末尾直接拼入输出前缀，例如：
 
 ```text
 Result: {"city":
 ```
 
-Prompt 编码后当然止于一个 token 边界，但“先单独编码 Prompt，再续写”未必等于“把 Prompt 与完整续写一起编码”：一个更合适的词表 token 可能跨过原来的字符级分界。Token Healing 通常回退边界处的 token，再约束重生成内容必须保留已有字节前缀。若 Grammar 后端和 Token Healing 各自修改前缀，却没有共享同一份字节视图，就可能错误屏蔽本来合法的续写。
+将这段 Prompt 单独编码后，末尾会停在某个 Token 边界（例如单独的 `:`），但“先编码 Prompt 再续写”所得的 Token 序列，未必等于“把 Prompt 与完整续写拼在一起再编码”的结果——在模型词表里，冒号与随后的空格引号 `": "` 可能原本就是一个高频合并 Token，强行在 `:` 后切断会让模型面对训练时少见的切分边界。**Token Healing** 机制通常先回退边界处的末尾 Token，再约束首步重新生成的 Token 必须以这段回退字节为前缀，从而让模型自然跨过切分边界。如果 Grammar 后端与 Token Healing 各自改写前缀、却没有共享同一份字节视图，状态机就会与实际字节流脱节，进而误杀原本合法的续写。
 
 ### 10.4 UTF-8 必须按增量状态处理
 
@@ -345,7 +348,7 @@ Request C → schema C → state C → mask C
 - 将 Mask 应用与 Sampling Kernel 融合；
 - 按 Grammar 后端或相同 Schema 做有限度分组，但避免破坏全局批处理效率。
 
-XGrammar 的核心工作之一，就是把大量 Token 预判从逐步运行时移到预处理阶段，并用适合并行应用的 Bitmask 表示允许集合。它仍然不会让开销凭空消失：复杂 Grammar 的上下文相关部分、状态推进和每请求 Mask 管理依旧需要计算。
+XGrammar 的核心优化之一，就是在预处理阶段把词表拆成两部分：绝大多数 Token 在某条语法规则位置上的合法性只取决于当前规则本身（**上下文无关 Token**），可以直接预编译成静态压缩 Bitmask；只有极少数跨过规则结尾、依赖外层递归调用栈的**上下文相关 Token**才需要在解码运行时动态检查并修补 Bitmask。即便如此，开销也不会凭空消失：复杂 Grammar 的上下文相关分支、栈状态推进与逐请求的 Bitmask 搬运依然需要消耗 CPU 与带宽。
 
 评测时不应只看“请求总延迟”，还应拆出：
 
@@ -415,13 +418,16 @@ S0 --t1--> S1 --t2--> S2 --t3--> dead
 1. Target Model 的接受概率不足；
 2. Draft Token 违反 Grammar。
 
-随后从状态 `S2` 产生替代 Token。这里还要区分解码模式：Greedy 路径选择 Target 在合法集合中的最高分 Token；若随机验证采用经典 $\min(1,p_G/q_{proposal})$ 接受规则，则拒绝后必须使用与之配对的校正分布
+随后需要从最后一个合法状态 `S2` 产生替代 Token，并按解码模式严格匹配采样规则：
+
+- **Greedy 解码**：直接选择 Target Model 在状态 `S2` 合法集合中的最高分 Token。
+- **随机投机采样**：若验证阶段采用 Leviathan 等人提出的经典接受率 $$\min(1, p_G / q_{\text{proposal}})$$（其中 $$p_G$$ 是状态 `S2` 下经过 Grammar 约束及指定采样处理后的 Target 分布，$$q_{\text{proposal}}$$ 是 Draft 实际提出该位置 Token 所用的分布；若 Draft 也施加了同一约束，则 $$q_{\text{proposal}} = q_G$$），那么一旦候选被拒绝（无论因概率未通过，还是因 $$t_3$$ 违反 Grammar 导致 $$p_G(t_3) = 0$$ 从而接受率为 0），就必须从与之配对的残差校正分布采样：
 
 $$
-\operatorname{norm}\!\left(\max(0,\ p_G-q_{proposal})\right)
+\operatorname{norm}\!\left(\max(0,\ p_G - q_{\text{proposal}})\right)
 $$
 
-采样，其中 $p_G$ 是状态 `S2` 下经过 Grammar 约束及指定采样处理的 Target 分布，$q_{proposal}$ 是 Draft 实际用于提出该位置 Token 的分布；若 Draft 也正确施加了同一约束，它就是对应的 $q_G$。在这套接受规则下，不能丢弃候选后直接从 $p_G$ 重采样，否则一般会改变目标分布。另一种精确规则可以独立从 $p_G$ 采样并比较候选，在首次失配时保留**同一次 target 抽样结果**；它不使用上述残差，但不能与经典接受率混搭。无论哪种规则，都不能先接受整段 Draft，再用最终字符串做 Grammar 校验。
+这是因为在经典接受规则下，那些已经被 $$q_{\text{proposal}}$$ 高概率提议并接受的合法 Token 已经获得了部分概率质量，若拒绝后直接从原始 $$p_G$$ 重采样，就会重复抬高这些 Token 的权重、偏离目标分布 $$p_G$$。另一种同样精确的方案是独立从 $$p_G$$ 抽样并与候选比对，在首次失配时直接保留**同一次 Target 抽样结果**；该方案无需计算残差分布（代价是期望接受率较低），且不可与经典 $$\min(1, p_G / q_{\text{proposal}})$$ 接受率混搭。无论哪种规则，都不能先接受整段 Draft，再用最终字符串做事后 Grammar 校验。
 
 为了性能，系统可以并行计算每个位置的模型 Logits，但 Grammar 状态转换在语义上仍是前缀相关的；实现需要使用扫描、预计算转移或高效的逐 Token Matcher，而不能忽略依赖关系。
 
@@ -585,7 +591,7 @@ Tool Calling 通常包含两部分：选择工具，以及生成符合该工具�
 | --- | --- |
 | Compile latency p50/p99 | 新规则首次出现有多慢 |
 | Compile cache hit rate | 生产请求有多少避开冷路径 |
-| TTFT | 编译是否拖慢首 Token |
+| TTFT（首字延迟） | 编译是否拖慢首 Token |
 | Inter-token latency | Matcher 是否拖慢逐 Token 解码 |
 | Output tokens/s | 整体吞吐损失 |
 | Mask density | 每步通常开放多少词表 Token |

@@ -3,7 +3,7 @@ layout: post
 title: "llm-d：Kubernetes 原生分布式 LLM 推理栈"
 subtitle: "沿一条请求理解智能路由、KV Cache 与 Prefill/Decode 解耦"
 date: 2026-06-01 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -15,7 +15,7 @@ tags: [分布式推理, Kubernetes, KV Cache]
 
 在 Kubernetes 上启动几个 vLLM Pod 并不困难，困难的是决定下一条请求应该进入哪个 Pod。
 
-普通 HTTP 服务的实例通常近似无状态，请求处理时间也相对接近，因此 round-robin 能够工作。LLM 推理打破了这两个前提：一个 Pod 可能已经缓存了某段长前缀，另一个 Pod 正在处理超长 prefill，第三个 Pod 虽然空闲，却需要从头计算整个对话。只看连接数或 Pod 数量，无法判断真实代价。
+普通 HTTP 服务的实例通常近似无状态，请求处理时间也相对接近，因此轮询（round-robin）能够工作。LLM 推理打破了这两个前提：一个 Pod 可能已经缓存了某段长前缀，另一个 Pod 正在处理超长 prefill，第三个 Pod 虽然空闲，却需要从头计算整个对话。只看连接数或 Pod 数量，无法判断真实代价。
 
 llm-d 处理的正是模型服务器之上的这一层：它不重新实现 attention kernel 或 continuous batching，而是在 Kubernetes 中组织模型服务器、收集推理状态，并让每条请求去往更合适的执行位置。理解 llm-d，可以从一条请求在系统中的旅程开始。
 
@@ -28,7 +28,7 @@ llm-d 处理的正是模型服务器之上的这一层：它不重新实现 atte
 3. 缓存收益是否足以抵消该 Pod 的排队时间？
 4. 这次请求应在同一实例完成，还是交给独立 prefill/decode 池？
 
-基础路径如下：
+基础路径中，网关会借助 Endpoint Picker（简称 EPP，端点选择器）来完成推理感知的选路：
 
 ```text
 client
@@ -37,7 +37,7 @@ client
 Gateway / L7 Proxy
   │  将请求元数据交给 EPP
   ▼
-llm-d Endpoint Picker
+llm-d Endpoint Picker (EPP)
   │  发现、过滤、评分、选择 endpoint
   ▼
 Model Server Pod
@@ -72,14 +72,14 @@ llm-d 的核心组件、KV 索引和解耦协议，都是为这几次判断服�
 
 | 层次 | 主要职责 | 不负责什么 |
 | --- | --- | --- |
-| GPU kernel | attention、GEMM、collective、量化计算 | 请求级路由与 Pod 生命周期 |
+| GPU kernel | attention、矩阵乘（GEMM）、集合通信（collective）、量化计算 | 请求级路由与 Pod 生命周期 |
 | 模型服务器 | batching、KV block、模型执行、采样、流式输出 | 跨副本的全局放置决策 |
 | llm-d | 推理感知路由、流量控制、P/D 编排、参考部署路径 | 替代 vLLM/SGLang 的执行引擎 |
 | Kubernetes | Pod 放置、服务发现、资源、扩缩容、故障恢复 | 理解 prompt 和 KV 命中价值 |
 
 Kubernetes scheduler 决定 Pod 放在哪台机器上，llm-d Router 决定一条已到达的请求进入哪个 endpoint。前者处理资源放置，后者处理请求放置；二者都叫“调度”，时间尺度和信息来源却不同。
 
-当前 llm-d 也不仅限于 vLLM，架构中的 Model Server 可以是 vLLM 或 SGLang 等执行引擎。具体 well-lit path、KV 协议和已验证硬件组合仍有差异，不能把“架构可接入”理解为所有组合已经达到相同性能。
+当前 llm-d 也不仅限于 vLLM，架构中的 Model Server 可以是 vLLM 或 SGLang 等执行引擎。但不同引擎对应的官方验证参考路径（well-lit path）、KV 传输协议和已验证硬件组合仍有差异，“架构可接入”并不代表所有组合都已经达到同等性能与成熟度。
 
 ## 三个核心对象怎样把数据面连起来
 
@@ -106,7 +106,7 @@ variant 不是另一种模型，而是同一模型服务能力或成本特征的
 
 Proxy 是成熟的 L7 数据面，处理连接、TLS、HTTP streaming 和请求转发。典型实现是 Envoy，也可以由符合接口的网关或云负载均衡器承担。
 
-请求到达后，Proxy 暂停转发，通过 Envoy `ext-proc` 协议把请求信息交给 EPP。EPP 返回目标 Pod 地址，Proxy 再把原请求发到该地址。这样无需为了加入 LLM 路由逻辑而重写一个完整网络代理。
+请求到达后，Proxy 暂停转发，通过 Envoy 的外部处理协议 `ext-proc`（External Processing）把请求信息交给 EPP。EPP 返回目标 Pod 地址，Proxy 再把原请求发到该地址。这样无需为了加入 LLM 路由逻辑而重写一个完整网络代理。
 
 ### EPP：在请求路径上作放置决策
 
@@ -146,15 +146,15 @@ Pod B: 无缓存，queue=0
 可以用一个概念性目标表达：
 
 $$
-\widehat{T}_{finish}(e)=
-\widehat{T}_{queue}(e)+
-\widehat{T}_{uncached\ prefill}(e)+
-\widehat{T}_{decode}(e)
+\widehat{T}_{\text{finish}}(e)=
+\widehat{T}_{\text{queue}}(e)+
+\widehat{T}_{\text{uncached prefill}}(e)+
+\widehat{T}_{\text{decode}}(e)
 $$
 
-对 endpoint $$e$$，路由器希望选取预计完成时间更低者。前缀命中减少第二项，运行请求数和队列深度影响第一项，硬件与 batch 状态同时影响三项。
+对候选 endpoint $$e$$，路由器希望选取预计完成时间更低者。前缀命中可跳过已缓存前缀的计算（只需计算未缓存后缀并读取历史 KV），从而缩短第二项；运行请求数和队列深度决定第一项；硬件规格与当前 batch 状态则同时影响三项。
 
-llm-d 的默认路径可以组合 prefix-aware 与 load-aware scorer；更进一步的 latency predictor 会基于在线数据预测 TTFT/ITL。无论采用启发式还是预测模型，都应避免让热门前缀把全部请求吸到同一 Pod，形成 cache locality 与排队热点之间的反转。
+llm-d 的默认路径可以组合 prefix-aware 与 load-aware scorer；更进一步的 latency predictor 会基于在线观测数据预测首 token 延迟（TTFT，Time To First Token）和 token 间延迟（ITL，Inter-Token Latency）。无论采用启发式打分还是预测模型，都应防止热门前缀把全部请求吸向同一 Pod，以免缓存命中省下的时间被排队延迟抵消甚至反超，形成单点热点。
 
 ## Prefix-aware routing 有“近似”和“精确”两条路径
 
@@ -172,7 +172,7 @@ prompt characters
   -> estimated prefix match per Pod
 ```
 
-优点是依赖少、部署简单；缺点是 EPP 记录的是“曾经把请求发到哪里”，不是真实缓存状态。Pod 可能已经因为 HBM 压力淘汰 block，或者重启后清空缓存，索引仍在短时间内认为它存在。
+优点是依赖少、部署简单；缺点是 EPP 记录的是“曾经把请求发到哪里”，而非 Pod 内的真实缓存状态。Pod 可能已经因为高带宽显存（HBM）压力淘汰了某些 block，或者重启后清空了缓存，而索引在短时间内仍会以为它们存在。
 
 这种路径适合先验证流量中是否确实存在前缀复用价值，也可用于无需精确 block 状态的简单场景。
 
@@ -193,9 +193,9 @@ model servers -> KVEvents  │
         exact prefix match by Pod/tier
 ```
 
-当前文档中的 vLLM 路径使用 render endpoint 获取 token，并通过 ZMQ 接收 `KVEvents`。Indexer 维护哪些 token block 位于哪些 Pod、哪些存储层；prefix scorer 据此计算命中。
+当前文档中的 vLLM 路径使用 render endpoint 获取 token，并通过 ZeroMQ（ZMQ）接收 `KVEvents`。Indexer 维护哪些 token block 位于哪些 Pod、哪些存储层；prefix scorer 据此计算命中。
 
-精确不等于没有时序问题。路由决策发生后，新 block 尚未生成，对应事件也尚未到达。为填补这个窗口，索引可以加入 speculative entry；如果请求失败或实际状态变化，系统必须依靠后续事件和生命周期处理保持一致。
+精确路径同样存在短暂的时序窗口：路由决策刚刚发出时，新 block 尚未在模型服务器上生成，对应的 `KVEvents` 也尚未到达。为填补这一窗口，索引可以预先写入一条推测性占位条目（speculative entry），避免同一批并发到达的相似请求重复误判；若请求失败或实际缓存变化，系统再依靠后续事件与生命周期超时进行修正。
 
 两条路径的取舍可以归纳为：
 
@@ -225,15 +225,15 @@ CPU RAM
 local NVMe or shared filesystem
 ```
 
-请求再次出现时，系统比较两种代价：从慢层拉回 KV，还是重新计算前缀。设需要恢复的 KV 大小为 $$S_{kv}$$，有效传输带宽为 $$B$$，固定 I/O 开销为 $$L$$：
+请求再次出现时，系统需要比较两种代价：从慢层拉回 KV，还是直接重新计算前缀。设需要恢复的 KV 数据量为 $$S_{\text{kv}}$$（字节），有效传输带宽为 $$B$$（字节/秒），固定 I/O 与调度开销为 $$T_{\text{io}}$$（秒），则恢复耗时近似为：
 
 $$
-T_{restore}\approx L+\frac{S_{kv}}{B}
+T_{\text{restore}}\approx T_{\text{io}}+\frac{S_{\text{kv}}}{B}
 $$
 
-只有当 $$T_{restore}<T_{recompute}$$ 时，命中慢层才有性能意义。远端存储提供更大容量、跨副本共享和重启后保留，但网络拥塞、随机 I/O 与并行请求可能使恢复变慢。
+只有当 $$T_{\text{restore}}<T_{\text{recompute}}$$（重算耗时）时，命中慢层才真正划算。远端存储提供更大容量、跨副本共享和重启后保留，但网络拥塞、随机 I/O 与并发恢复请求都可能拉长 $$T_{\text{restore}}$$。
 
-当前 well-lit path 中，vLLM 可通过 `OffloadingConnector` 使用 HBM → CPU → filesystem 层级，SGLang 可使用 HiCache。EPP 的全局索引负责知道 block 在哪里，实际数据读写仍由模型服务器及其 connector 完成。索引不是存放 KV tensor 的数据库。
+当前 well-lit path 中，vLLM 可通过 `OffloadingConnector` 使用 HBM → CPU → filesystem 层级，SGLang 可使用 HiCache。EPP 的全局索引只记录“block 存放在哪里”，实际的数据读写仍由模型服务器及其 connector 完成，索引本身并不存储 KV tensor。
 
 共享存储还带来容量治理问题。connector 不一定替共享层执行全局淘汰；若只配置写入而没有配额、TTL 或外部 eviction controller，缓存会把存储占满。
 
@@ -241,18 +241,18 @@ $$
 
 一条 LLM 请求包含两个资源特征明显不同的阶段：
 
-- Prefill 并行处理整段 prompt，大矩阵计算较多，常偏 compute-bound；
-- Decode 每次追加一个 token，反复读取模型权重与 KV，常偏 memory-bandwidth-bound。
+- Prefill 并行处理整段 prompt，大矩阵计算占比高，通常偏算力受限（compute-bound）；
+- Decode 每次追加一个 token，需要反复读取整份模型权重与历史 KV，通常偏显存带宽受限（memory-bandwidth-bound）。
 
-共置执行时，长 prefill 可能与正在 decode 的请求争用 GPU，造成 inter-token latency 抖动。P/D 解耦让两类 worker 分别扩缩容、选择并行度与 kernel，并避免长 prompt 直接干扰 decode 池。
+共置执行时，长 prefill 可能与正在 decode 的请求争用 GPU，造成 ITL 抖动。P/D 解耦让两类 worker 分别扩缩容、选择并行度与 kernel，并避免长 prompt 直接干扰 decode 池。
 
-但拆开后必须支付 KV 转移成本。对 K/V 同尺寸的标准 MHA/GQA，若模型有 $$L$$ 层，每层每 token 的**单侧 K（或 V）**元素数为 $$d_{kv}=H_{kv}D$$、数据类型为 $$b$$ bytes，长度 $$s$$ 的 prompt 所需 KV 规模可粗略表示为：
+但拆开后必须支付 KV 转移成本。对于 K、V 形状相同的标准多头注意力（MHA）或分组查询注意力（GQA），设模型有 $$L$$ 层，每层每 token 单侧 K（或 V）的元素数为 $$d_{\text{kv}}=H_{\text{kv}}D$$（其中 $$H_{\text{kv}}$$ 为每层 KV head 数，$$D$$ 为单个 head 维度），数据类型占 $$b$$ 字节，则长度为 $$s$$ 的 prompt 所需 KV 规模约为：
 
 $$
-S_{kv}\approx 2Lsd_{kv}b
+S_{\text{kv}}\approx 2Lsd_{\text{kv}}b
 $$
 
-系数 2 对应 key 与 value。GQA、MLA、量化和具体布局会改变实际大小，但“上下文越长，需转移状态越多”的趋势不变。
+系数 2 对应 Key 与 Value 两个张量。采用 GQA、多头潜在注意力（MLA）、KV 量化或特殊内存排布会改变具体字节数，但“上下文越长、需跨节点搬运的状态越大”的趋势不变。
 
 所以 P/D 解耦不是免费地把两个阶段放到不同机器，而是在以下两者之间交换：
 
@@ -271,7 +271,7 @@ $$
 2. decider 根据 D 上的缓存命中和未缓存后缀判断是否解耦；
 3. 若 D 已有足够前缀，直接走 decoder-only；
 4. 若未缓存后缀较长，再运行 `prefill-profile` 选择 P endpoint；
-5. Proxy 将 P/D 地址交给 decode Pod 中的 routing sidecar。
+5. Proxy 将 P/D 地址交给与 decode Pod 同组部署的路由边车容器（routing sidecar）。
 
 这一步把 prefix routing 与 disaggregation 连接起来。一个拥有完整前缀的 decode Pod 不需要再让 prefiller 重算并传输 KV；只有预期节省大于编排与传输成本时才值得拆分。
 
@@ -279,9 +279,9 @@ $$
 
 ## NIXL 传的是 KV 数据，不是任务消息
 
-P/D 解耦的数据面需要搬运大块 GPU/CPU memory。使用普通任务队列只能传“去哪取”的消息，不能替代高带宽 KV transfer。
+P/D 解耦的数据面需要搬运大块 GPU/CPU 显存与内存。使用普通任务队列只能传“去哪取”的控制消息，不能替代高带宽 KV 传输。
 
-llm-d 当前重点集成 NIXL（NVIDIA Inference Transfer Library）。NIXL 提供统一内存传输接口，并可落到 UCX、UCCL、libfabric 等后端，使用 IB、RoCE、EFA 等传输。开启 GPUDirect RDMA 时，NIC 可直接访问已注册的 GPU KV 内存，避免 CPU staging buffer。
+llm-d 当前重点集成 NIXL（NVIDIA Inference Transfer Library）。NIXL 提供统一内存传输接口，可对接 UCX、UCCL、libfabric 等通信后端，运行在 InfiniBand（IB）、RoCE（以太网 RDMA）或 AWS EFA 等高速网络上。开启 GPUDirect RDMA 时，网卡（NIC）可直接读写已注册的 GPU KV 显存，省去经由主机内存的中转缓冲（CPU staging buffer）。
 
 ```text
 Prefill GPU KV memory
@@ -305,24 +305,24 @@ TCP fallback 适合功能测试，不应据此判断生产性能。生产验收�
 
 ## Wide Expert Parallelism 怎样进入这条请求路径
 
-超大 MoE 模型的总专家权重可能跨越多节点。若单纯增加 Tensor Parallel，attention KV 可能随 TP 复制，且跨节点 all-reduce 成本很高。DP/EP 组合采用另一种划分：attention 在不同 DP rank 独立执行，MoE token 只 dispatch 到持有对应专家的 rank。
+超大混合专家（MoE）模型的总专家权重往往横跨多台节点。若单纯跨节点扩大张量并行（Tensor Parallel，TP），当 TP 度超过 KV head 数或模型采用 MLA 等共享潜变量结构时，attention KV 会在各 TP rank 间被重复保存，且跨节点 all-reduce 通信开销极高。数据并行加专家并行（DP/EP）采用另一种划分：attention 在不同 DP rank 上各自独立执行，MoE 层的 token 则按路由结果稀疏分发（dispatch）到持有对应专家的 rank。
 
 ```text
 attention: data parallel, each rank owns its requests/KV
 MoE:       router -> sparse dispatch -> expert compute -> combine
 ```
 
-这能避免 attention KV 在 TP rank 间复制，并让跨节点通信聚焦于稀疏 expert assignment。它同时要求低延迟、高吞吐的 A2A 通信和正确拓扑。
+这种划分既避免了 attention KV 在 TP rank 间重复存放，又把跨节点通信聚焦到稀疏的专家分发与汇聚（All-to-All，A2A）上，相应地也要求高吞吐、低延迟的跨节点互联与正确的拓扑感知布局。
 
 llm-d 的 WideEP 路径进一步与 P/D 解耦结合：
 
 1. EPP 选择 prefill 与 decode variant；
-2. `LeaderWorkerSet` 管理一个跨节点 vLLM worker group；
+2. Kubernetes 的 `LeaderWorkerSet` 管理一个跨节点 vLLM worker group；
 3. prefill 组以 DP/EP 执行 prompt；
 4. NIXL 将 KV 传到 decode 组；
 5. decode 组以适合 decode 的 DP/EP kernel 继续生成。
 
-这不是普通 Deployment 多加几个副本就能得到的并行方式。一个逻辑 model-server endpoint 可能对应一组必须共同启动的 worker；健康检查、滚动升级和 gang scheduling 都要把整组视作一个单元。
+这不同于普通 Deployment 简单增减无状态副本：一个逻辑 model-server endpoint 背后对应着必须成组启动的多个 worker，健康检查、滚动升级和成组调度（gang scheduling，确保整组 Pod 同生共死）都必须把整组视作单一单元。
 
 ## 流量控制发生在 endpoint 选择之前
 
@@ -339,7 +339,7 @@ EPP 的 flow control 可以在池饱和时将请求保留在入口队列，按 p
 
 ## 扩缩容不能只看 GPU 利用率
 
-GPU utilization 对生成服务并不是单调的健康指标。decode 可能 memory-bound，利用率看起来不满却已达到目标 TPOT；新 Pod 加载数百 GB 权重需要较长时间，扩容生效远晚于普通 Web 服务。
+GPU 利用率对生成式服务并不是单调的健康指标。decode 阶段往往受限于显存带宽，算力利用率看起来不满却可能已经逼近单输出 token 平均耗时（TPOT，Time Per Output Token）的目标上限；同时，新 Pod 装载数百 GB 权重耗时较长，扩容生效远晚于普通 Web 服务。
 
 更有意义的信号包括：
 
@@ -351,13 +351,13 @@ GPU utilization 对生成服务并不是单调的健康指标。decode 可能 me
 - P/D 两池利用率和 KV transfer backlog；
 - 模型加载与 readiness 时间。
 
-llm-d 支持用 HPA/KEDA 消费 EPP 导出的队列等指标，也提供 Workload Variant Autoscaler 的方向来跨 variant 放置副本。无论控制器多复杂，容量模型都应先估算扩容提前量：
+llm-d 支持用 Kubernetes 水平自动扩缩器（HPA）或事件驱动扩缩器（KEDA）消费 EPP 导出的队列等指标，也提供 Workload Variant Autoscaler 的方向来跨 variant 放置副本。无论控制器多复杂，容量模型都应先估算扩容提前量（串行基线下，各项可按如下相加；优化加载器中部分环节可流水重叠）：
 
 $$
-T_{ready}=T_{schedule}+T_{image}+T_{weight\ load}+T_{compile/warmup}
+T_{\text{ready}}=T_{\text{schedule}}+T_{\text{image}}+T_{\text{weight load}}+T_{\text{compile/warmup}}
 $$
 
-若流量尖峰持续时间短于 $$T_{ready}$$，事后扩容很难救场，需要预热副本、预测扩容或入口限流。
+若流量尖峰持续时间短于 $$T_{\text{ready}}$$，事后扩容很难救场，需要预热副本、预测扩容或入口限流。
 
 缩容同样危险。直接删除持有热门 KV 的 Pod，不仅减少容量，还会让后续请求重算前缀。滚动升级和 scale-down 策略应考虑 cache value 与正在进行的 streaming request，而不只是 replica count。
 
@@ -371,11 +371,11 @@ $$
 
 ### 成组调度
 
-TP/EP/PP worker 缺一不可时，逐 Pod 随机调度会造成部分 GPU 长期占用却无法运行。需要与底层集群的 gang scheduling、拓扑和 accelerator operator 配合。
+张量并行（TP）、专家并行（EP）或流水线并行（PP）中的任意 worker 都缺一不可，逐 Pod 随机调度会造成部分 GPU 长期占用却无法运行。需要与底层集群的 gang scheduling、拓扑和 accelerator operator 配合。
 
 ### Pod disruption
 
-PDB 可以限制同时中断数量，但不能保证 KV 不丢。维护前应先停止接收、排空 streaming request，再决定是否迁移或舍弃 cache。
+Pod 中断预算（PDB，PodDisruptionBudget）可以限制同时中断数量，但不能保证 KV 不丢。维护前应先停止接收、排空 streaming request，再决定是否迁移或舍弃 cache。
 
 ### 滚动升级
 
@@ -478,7 +478,7 @@ cost per successful SLO-qualified token
 | cache hit 提升但 P99 更差 | endpoint queue、热门 prefix 分布 | cache affinity 制造单点热点 |
 | 索引显示命中，engine 仍重算 | KVEvents lag、block eviction、tokenizer revision | 全局视图陈旧或 token 边界不一致 |
 | P/D 的 TTFT 高于共置 | KV transfer、sidecar hop、未缓存长度 | 传输与编排成本大于隔离收益 |
-| decode 偶发停顿 | 长 prefill 混入 D、NIC 争用、EP straggler | 角色过滤或网络隔离失效 |
+| decode 偶发停顿 | 长 prefill 混入 D、NIC 争用、EP 慢节点（straggler） | 角色过滤或网络隔离失效 |
 | 扩容成功但请求仍排队 | weight load、warmup、EPP discovery | Pod 存在但未真正 ready |
 | rollout 后命中骤降 | revision/label、cache layout | 新旧 variant 不共享 KV |
 | EPP 重启造成流量波动 | fail mode、入口队列、索引重建 | 关键状态未恢复或代理 fallback |

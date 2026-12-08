@@ -3,7 +3,7 @@ layout: post
 title: "多模态 Serving：图片进入 LLM 之前发生了什么"
 subtitle: "拆解 Media I/O、Processor、Encoder、Connector、Embedding Cache 与语言模型调度"
 date: 2026-08-31 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-serving-agents
@@ -31,7 +31,7 @@ tags: [LLM推理, 推理调度, KV Cache]
 
 但图片并不会直接进入语言模型的 Tokenizer。服务端必须先获取媒体、解码文件、执行模型特定的缩放和切块，再调用视觉编码器，把二维像素变成一串向量，最后通过 Connector 对齐到语言模型的隐藏空间。
 
-这条路径引入了文本 Serving 没有的资源：网络带宽、图片解码 CPU、Processor Cache、Encoder GPU 时间、视觉 Embedding，以及随视觉 Token 增长的 KV Cache。它也引入了新的正确性与安全边界：同一张图片是否真的命中了同一份缓存，Prompt 中的占位符能否和视觉向量严格对齐，远程 URL 会不会变成 SSRF 入口。
+这条路径引入了文本 Serving 没有的资源：网络带宽、图片解码 CPU、Processor Cache、Encoder GPU 时间、视觉 Embedding，以及随视觉 Token 增长的 KV Cache。它也引入了新的正确性与安全边界：同一张图片是否真的命中了同一份缓存，Prompt 中的占位符能否和视觉向量严格对齐，远程 URL 会不会变成 SSRF（服务端请求伪造，Server-Side Request Forgery）入口。
 
 本文沿着一次图片请求的生命周期，说明多模态 Serving 如何把 Media Pipeline 与 LLM Prefill/Decode 连接起来，并进一步讨论动态分辨率、缓存键、连续批处理、显存规划和可观测性。
 
@@ -149,14 +149,14 @@ LLM Decode
 
 第二层检查必须在进入 GPU 调度队列之前完成。否则一个超高分辨率请求可能占住 Queue Slot，直到 Encoder 分配显存时才失败，既浪费前置计算，也干扰其他租户。
 
-也不能等到完整像素数组分配后才限制解码规模。应尽可能先从格式头检查尺寸，在受限进程中以内存、CPU 时间和逐帧累计上限完成解码，再检查实际输出。头部信息不可信，前置检查与运行时资源限制需要同时存在；[Pillow 的 decompression-bomb 保护](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.open)也不应被简单关闭。
+也不能等到完整像素数组分配后才限制解码规模。应尽可能先从格式头检查尺寸，在受限进程中以内存、CPU 时间和逐帧累计上限完成解码，再检查实际输出。头部信息不可信，前置检查与运行时资源限制需要同时存在；[Pillow 的解压炸弹（decompression-bomb）保护](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.open)也不应被简单关闭。
 
 ## 5. Media I/O 是一个真实的安全边界
 
 允许服务端代替用户获取任意 URL，会让推理 API 同时承担网络代理职责。主要风险包括：
 
 - 访问云环境 Metadata Endpoint 或内网管理地址；
-- DNS Rebinding 绕过最初的主机检查；
+- DNS Rebinding（DNS 重绑定，即首次校验域名解析到公网 IP、实际连接时 TTL 过期改指内网地址）绕过最初的主机检查；
 - 重定向从公网地址跳到私网地址；
 - 超慢响应长期占用连接；
 - 压缩率极高的图片在解码后膨胀为巨大像素缓冲区；
@@ -199,16 +199,16 @@ tokenizer_revision
 
 ## 7. 动态分辨率怎样变成视觉 Token
 
-固定分辨率模型通常把图片缩放到固定尺寸，再按 Patch 切分。若 Processor 将 $$H \times W$$ 的处理后图片分别补齐到最近的 $$p$$ 的整数倍，Patch 大小为 $$p \times p$$，忽略额外特殊 Token 时，视觉 Patch 数是：
+固定分辨率模型通常把图片缩放到固定尺寸，再按 Patch 切分。若 Processor 将尺寸为 $$H \times W$$ 的处理后图片向上补齐到 $$p$$ 的整数倍，Patch 大小为 $$p \times p$$，在不计 `[CLS]` 等编码器附加标记时，视觉 Patch 数为：
 
 $$
-N_{patch} = \left\lceil \frac{H}{p} \right\rceil
+N_{\text{patch}} = \left\lceil \frac{H}{p} \right\rceil
           \left\lceil \frac{W}{p} \right\rceil
 $$
 
-这里的向上取整来自补齐操作，并不是所有视觉编码器的通式：若 Patch Embedding 使用不带 Padding 的步长卷积，数量应按实际处理后尺寸取下整；若 Processor 先 Resize/Crop 到固定可整除尺寸，则直接使用处理后的网格大小。Serving 侧应读取模型 Processor 给出的真实 Grid，而不是仅凭原图宽高套公式。
+这里的向上取整来源于补齐（padding）操作，并非所有视觉编码器的统一公式：若 Patch Embedding 采用不带 Padding 的步长卷积，则应按实际处理后尺寸向下取整；若 Processor 先将图片 Resize/Crop 到 $$p$$ 的整数倍，则直接得到精确网格。因此 Serving 侧必须以模型 Processor 输出的真实 Grid 为准，不能仅凭原图宽高套公式。
 
-还要区分 Encoder 的 $$N_{patch}$$ 与最终进入 LLM 的 $$N_v$$。例如 [Qwen2-VL §2.1](https://arxiv.org/html/2409.12191v2#S2.SS1)在 ViT 后把相邻 $$2\times2$$ 特征合并：处理后 224×224、patch size 14 对应 256 个 Patch，却只产生 64 个合并视觉向量，再加视觉起止标记共占 66 个序列位置。不能把 Encoder Patch 数直接计成 LLM KV 长度。
+同时还需区分 Encoder 侧的 $$N_{\text{patch}}$$ 与最终进入语言模型的视觉 Embedding 数 $$N_v$$。以 [Qwen2-VL §2.1](https://arxiv.org/html/2409.12191v2#S2.SS1) 为例，它在 ViT 之后将空间相邻的 $$2 \times 2$$ 特征合并：一张处理后为 $$224 \times 224$$、patch size 为 14 的图片会产生 $$(224/14)^2 = 256$$ 个 Patch，合并后只剩下 $$256/4 = 64$$ 个视觉向量，再加上起止控制标记后共占 $$66$$ 个语言模型序列位置。因此不能把 Encoder Patch 数直接等同于 LLM 的 KV 长度。
 
 动态分辨率模型不再让所有图片都产生固定 $$N_v$$。高分辨率文档、长图或宽屏截图会保留更多细节，也会生成更多视觉 Token。Qwen2-VL 将这种能力称为 Naive Dynamic Resolution，并进一步用多模态位置编码表达图片与视频的空间、时间信息。
 
@@ -226,26 +226,24 @@ $$
 
 对 Decoder-only 模型，视觉 Embedding 通常只在 Prefill 阶段输入一次，却会影响后续每一层的 KV 状态。
 
-对于视觉位置作为普通 decoder self-attention 输入的架构，令 $$N_t$$ 为最终保留的文本与控制标记数（不包含将被替换的视觉占位位置），视觉部分产生 $$N_v$$ 个 Embedding，总 Prefill 长度为：
+对于将视觉向量直接并入 Decoder Self-Attention 序列的架构，令 $$N_t$$ 为最终保留的文本与控制标记数（不含将被替换的视觉占位符），视觉部分产生 $$N_v$$ 个 Embedding，则总 Prefill 长度为：
 
 $$
 N_{\text{prefill}} = N_t + N_v
 $$
 
-标准 Attention 的直接计算随序列增长很快。即使使用高效 Attention Kernel，长视觉前缀仍会增加读写量、Prefill 时间与 KV Block 数量。
+例如，若原始 Prompt 共 77 个 Token（其中包含 1 个将被替换的视觉占位符），替换成 64 个视觉向量后，实际 Prefill 长度为 $$(77 - 1) + 64 = 140$$，而非 $$77 + 64 = 141$$。
 
-KV Cache 的粗略元素量可写为：
+标准 Attention 的计算量随序列长度快速增长。即便使用 FlashAttention 等高效内核，长视觉前缀仍会显著抬高显存读写量、Prefill 耗时与 KV Block 占用。对普通 MHA/GQA（多头/分组查询注意力）架构，单条请求理论上的 KV Cache 字节数（暂不计 Block 对齐碎片与张量并行切分）约为：
 
 $$
-M_{KV} \propto
-2 \times L \times N_{\text{prefill}} \times H_{KV} \times D
+M_{\text{KV}} \approx
+2 \times L \times N_{\text{prefill}} \times H_{\text{KV}} \times D \times b_{\text{elem}}
 $$
 
-其中 $$L$$ 是层数，$$H_{KV}$$ 是 KV Head 数，$$D$$ 是 Head Dimension，系数 2 对应 Key 与 Value。实际字节数还取决于数据类型、Block 对齐和并行切分。
+其中 $$L$$ 是语言模型层数，$$H_{\text{KV}}$$ 是 KV Head 数，$$D$$ 是单个 Head 维度（假定 Key/Value 维度相同），$$b_{\text{elem}}$$ 是每个元素的字节数（例如 BF16/FP16 为 2 bytes，FP8 为 1 byte），系数 2 对应 Key 与 Value。以常见的 7B/8B GQA 模型（$$L = 32, H_{\text{KV}} = 8, D = 128$$，BF16）估算，每个 Token 约占 $$128\text{ KiB}$$ KV 显存；一张高分辨率文档图若展开为 $$1{,}000$$ 个视觉 Token，仅单张图片就会吃掉 $$125\text{ MiB}$$ KV Cache。若模型采用 MLA（Multi-head Latent Attention，多头潜在注意力）、滑动窗口、混合注意力层或视觉 Cross-Attention，则需按各自独立的缓存组分别计量。
 
-该式假设各层使用相同的普通 MHA/GQA KV 布局与完整上下文，且 Key/Value 维度相等。MLA、滑动窗口、混合层或视觉 Cross-Attention 应按各缓存组分别计量，不能直接套同一 $$L H_{KV}D$$。
-
-这解释了为什么一张图片虽然在 API 层只是一个对象，却可能消耗数百或数千个“上下文位置”。调度器若只按文本 Token 收费和限流，会系统性低估多模态请求。
+这解释了为什么一张图片在 API 里看起来只是一个对象，在显存和计算上却等价于数百甚至数千个上下文位置。调度器若只按文本 Token 计费和限流，会系统性低估多模态请求。
 
 ## 9. 占位符与 Embedding 必须严格对齐
 
@@ -352,16 +350,17 @@ media_digest
 + output_tensor_dtype_layout
 ```
 
-Encoder Cache Key 还应加入：
+Encoder Cache Key 在继承完整 Processor Cache Key 的基础上，进一步绑定编码器与精度版本：
 
 ```text
-vision_encoder_weights_revision
+processor_cache_key   # 已包含 media_digest 与完整 Processor 配置
++ vision_encoder_weights_revision
 + connector_or_projector_revision
 + quantization_and_precision_mode
 + model_specific_processing_options
 ```
 
-这里的“还应加入”指继承完整 Processor Key，再追加这些字段，不是只用 Encoder 版本取代内容身份。若 Processor 含随机裁剪或抽帧，必须固定随机规则/seed、把实际采样结果纳入身份，或禁止把不同结果当作同一缓存条目。
+如果 Processor 包含随机裁剪或非确定性抽帧，必须固定随机种子或把实际采样索引纳入键中，否则应关闭该层缓存，避免不同采样结果撞上同一个缓存条目。
 
 如果 Adapter 会修改视觉 Encoder 或 Connector，Adapter 身份也必须加入；若 LoRA 只作用于语言模型层，则要根据实际注入位置判断，而不是无条件加入或省略。
 
@@ -400,17 +399,17 @@ LLM Prefix Cache 则依赖最终输入 Embedding、位置编码、模型权重�
 
 ## 16. Processor Cache 为什么会消耗大量主机内存
 
-压缩图片文件可能只有几百 KB，解码成 Float Tensor 后体积会显著增加。以 RGB、FP32 为例，单张 $$H \times W$$ 图片的原始 Tensor 大约占：
+压缩图片文件可能只有几百 KB，解码成 Float Tensor 后体积会急剧膨胀。以 RGB、FP32 为例，单张 $$H \times W$$ 图片的原始 Tensor 占用约为：
 
 $$
 M \approx H \times W \times 3 \times 4\ \text{bytes}
 $$
 
-如果 Processor 还生成多块 Tiles、多个尺度或一组视频帧，占用会继续放大。多进程 Engine 若各自维护相同容量的 Processor Cache，总内存会按进程数乘开。
+例如一张压缩后仅几百 KB 的 $$2000 \times 2000$$ JPEG 图片，解码成 FP32 RGB 张量后就会占到 $$48{,}000{,}000\text{ bytes}$$（约 $$45.8\text{ MiB}$$），膨胀超过百倍。如果 Processor 还要生成多块 Tiles、多个尺度或一组视频帧，内存占用会继续放大；多进程 Engine 若各自维护独立 Processor Cache，总内存还会按进程数成倍叠加。
 
-一些框架允许选择本地 LRU、进程间共享内存或关闭多模态 Processor Cache。共享缓存减少重复内容，却增加序列化、IPC、锁竞争和生命周期复杂度；本地缓存简单，但每个 API/Engine Process 会重复保存。
+一些框架允许在进程本地 LRU、跨进程共享内存与关闭多模态 Processor Cache 之间选择。共享内存减少重复存储，但带来序列化、IPC（进程间通信）、锁竞争和生命周期管理复杂度；本地缓存实现简单，却会在每个 API/Engine 进程中重复保留副本。
 
-容量规划要看解码后对象的真实字节数，而不是上传文件大小。还应分别记录逻辑条目大小、共享内存分配大小和进程 RSS，避免“配置了 4 GB 缓存，实际多进程用了几十 GB”的误判。
+容量规划必须以解码后对象的真实字节数为准，而不是上传文件大小；监控侧也应分别记录逻辑条目大小、共享内存分配量与进程 RSS（Resident Set Size，常驻物理内存），避免出现“配置了 4 GB 缓存、实际多进程吃掉几十 GB 内存”的误判。
 
 ## 17. GPU Encoder Cache 与 KV Cache 会争夺同一块显存
 
@@ -490,9 +489,7 @@ chunk 3: remaining user text
 
 也可能允许在视觉 Embedding 序列内部按 Token 切块，但前提是模型实现和 Attention Metadata 支持。不能仅根据全局 Token Index 机械切分。
 
-取消请求时，尚未进入 LLM 的 Encoder 输出、已分配但未写满的 KV Block，以及 Processor 中间对象都要释放。跨阶段状态越多，取消路径越需要显式资源所有权。
-
-这里的释放发生在相关计算/复制已完成或已被安全隔离之后。取消标记并不终止已提交的 GPU 写入；带共享引用的缓存对象也只能解除当前请求引用，不能一并删除其他请求仍在使用的条目。
+取消请求时，尚未进入 LLM 的 Encoder 输出、已分配但未写满的 KV Block 以及 Processor 中间对象都必须回收，且跨阶段状态越多，越需要明确的资源所有权。回收过程还需遵守异步执行边界：先等待已提交的 GPU 计算或传输完成（或安全隔离对应缓冲区）再释放独占显存；对被多个请求共享的缓存条目，则仅递减当前请求的引用计数，避免误删仍在途请求依赖的对象。
 
 ## 21. Tensor Parallel 下视觉编码器怎样放置
 
@@ -531,16 +528,23 @@ Connector 也不能遗漏。若 Projector 将视觉维度映射到 LLM Hidden Si
 
 文本生成可以在 Prefill 完成后逐 Token 返回。图片请求在第一个 Token 之前，通常必须完成下载、解码、Processor、Encoder、Connector 和 LLM Prefill。
 
-若各阶段串行且计时互不重叠，服务端 TTFT 可写成下面的分项基线，其中 `decode` 指媒体文件解码，不是 LLM Decode：
+若按流水线先后顺序串行执行且各阶段计时互不重叠，服务端视角的 TTFT（首字延迟）可拆解为如下基线（其中 $$T_{\text{media\_decode}}$$ 指图片/视频文件解码，普通自回归模型的首 Token Logits 直接来自 Prefill 结束输出，无需再加一次完整 Decode 前向）：
 
 $$
-T_{TTFT} = T_{fetch} + T_{decode} + T_{process}
-+ T_{encoder\_queue} + T_{encoder}
-+ T_{llm\_queue} + T_{prefill} + T_{sample}
-+ T_{connector\_transfer} + T_{emit}
+T_{\text{TTFT}}
+= T_{\text{fetch}}
++ T_{\text{media\_decode}}
++ T_{\text{process}}
++ T_{\text{encoder\_queue}}
++ T_{\text{encoder}}
++ T_{\text{connector\_transfer}}
++ T_{\text{llm\_queue}}
++ T_{\text{prefill}}
++ T_{\text{sample}}
++ T_{\text{emit}}
 $$
 
-最后两项补上尚未被其他计时包含的 Connector/设备传输，以及首 token 发送；客户端口径还要计入上下行网络等开销。实际系统可能在多张图片之间流水、从缓存跳过阶段，或将 Connector 融入 Encoder，因此应按实际依赖关键路径计量，不能对重叠或已经包含的时间重复求和。普通自回归模型的首 token logits 来自 Prefill，不需要再无条件加一次完整 Decode 前向。
+其中 $$T_{\text{connector\_transfer}}$$ 覆盖未被编码阶段包含的 Connector 投影与跨设备传输开销，$$T_{\text{emit}}$$ 为首 Token 序列化发送耗时；客户端视角则还需计入上下行网络往返。真实系统往往存在多图流水并行、缓存跳过前置阶段或 Connector 与 Encoder 融合执行等重叠情况，因此线上监控应按各阶段时间戳构建依赖关键路径，而非对重叠计时机械求和。
 
 如果只暴露一个 TTFT，用户看到的抖动很难定位。更好的 Trace 会记录每个阶段开始、结束和缓存命中事件。
 
@@ -568,7 +572,7 @@ kv_blocks_allocated
 finish_reason
 ```
 
-内容摘要也要谨慎：如果摘要可被低成本字典攻击，它仍可能暴露用户是否上传过某张公开图片。可以使用租户域内的 Keyed Hash，或者只在受控 Trace 中保存截断标识。
+内容摘要也要谨慎：如果摘要可被低成本字典攻击，它仍可能暴露用户是否上传过某张公开图片。可以使用租户域内的带密钥哈希（Keyed Hash，如 HMAC），或者只在受控 Trace 中保存截断标识。
 
 日志还应保留模型、Processor、Tokenizer 与 Adapter Revision，确保一次异常能够重放到相同处理链路。
 

@@ -3,7 +3,7 @@ layout: post
 title: "LLM 推理容量规划：从请求 Trace 推到 GPU 数量"
 subtitle: "把 ISL、OSL、KV Cache、P/D Goodput 与扩容提前量放进同一张账"
 date: 2026-07-11 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -17,7 +17,7 @@ tags: [分布式推理, 推理调度, LLM推理]
 
 容量规划真正要回答的是：在给定模型、硬件、流量分布与服务目标下，哪套并行和资源配置能够让足够比例的请求同时满足 TTFT、ITL/TPOT 与可用性约束，并留出应对波动和故障的余量。
 
-因此，规划单位不应是“理论 TFLOPS”或“平均 tokens/s”，而应是 **qualified requests per second per GPU**，也就是带 SLO 的 goodput。计算过程则要把请求拆成 prefill work、decode work、KV memory 和跨阶段 transfer 四笔账。
+因此，规划单位不应是“理论 TFLOPS”或“平均 tokens/s”，而应是 **qualified requests per second per GPU**，也就是带 SLO 的 goodput。计算过程则要把资源消耗拆成模型权重与固定显存、KV Cache 显存、Prefill 计算、Decode 计算与并发驻留、以及跨阶段/跨层 KV 传输这五笔账。
 
 ## 先定义要交付的服务
 
@@ -34,39 +34,39 @@ availability        >= target
 max queue time      <= target
 ```
 
-### TTFT
+### TTFT（首 token 延迟）
 
 $$
-TTFT=t_{first\ token}-t_{arrival}
+\operatorname{TTFT}=t_{\text{first token}}-t_{\text{arrival}}
 $$
 
-包括首 token 到达客户端之前的 gateway、排队、prefix lookup/load、prefill 和返回路径。P→D handoff 只有位于首 token 返回之前时才计入 TTFT；若 P 已先发首 token，后续 handoff stall 应计入首个 ITL。它不是纯 GPU prefill kernel 时间。
+它包括首 token 到达客户端之前的 gateway、排队、prefix lookup/load、prefill 和网络返回路径。P→D handoff 只有位于首 token 返回之前时才计入 TTFT；若 P 已先发首 token，后续 handoff stall 应计入首个 ITL。它不等同于纯 GPU prefill kernel 时间。
 
 ### ITL 与 TPOT
 
-第 $j$ 与 $j+1$ 个 token 的间隔：
+设第 $j$ 个输出 token 到达客户端的时间为 $t_j$，则相邻输出 token 的间隔（Inter-Token Latency，ITL）为：
 
 $$
-ITL_j=t_{j+1}-t_j
+\operatorname{ITL}_j=t_{j+1}-t_j
 $$
 
-对实际输出 $N>1$ 个 token 的请求，请求级 TPOT 常写为：
+对实际输出 $N>1$ 个 token 的请求，请求级单输出 token 平均耗时（Time Per Output Token，TPOT）常写为：
 
 $$
-TPOT=\frac{t_N-t_1}{N-1}
+\operatorname{TPOT}=\frac{t_N-t_1}{N-1}
 $$
 
-单 token 输出没有相邻 token 间隔，TPOT 未定义，应从该指标样本中排除而非当作零。平均 TPOT 会掩盖单个严重 stall，交互式服务还要观察 ITL tail。
+仅输出 1 个 token 时不存在相邻 token 间隔，TPOT 无定义，统计时应从该指标样本中剔除，避免出现除零或拉低均值。此外，平均 TPOT 会掩盖单个长停顿，交互式服务还要关注 ITL 的尾分位（P90/P99）。
 
 ### Goodput
 
-设请求 $r$ 同时满足所有目标时 $I_r=1$，否则为 0。给定请求率 $\lambda$：
+设统计窗口内共观测到 $M$ 条请求，请求 $r$ 同时满足所有 SLO 目标时记 $I_r=1$，否则为 0。给定到达率 $\lambda$，SLO 达标率（attainment）为：
 
 $$
-A(\lambda)=\frac{1}{N}\sum_{r=1}^{N}I_r
+A(\lambda)=\frac{1}{M}\sum_{r=1}^{M}I_r
 $$
 
-若要求 $A\ge A_{target}$，则容量是最大可行 $\lambda$，而不是系统过载后最终仍能吐出的 token 数。
+若要求 $A(\lambda)\ge A_{\text{target}}$，则有效容量是满足该约束的最大可行到达率 $\lambda$，而不是系统过载后最终仍能吐出的裸 token 数。
 
 vLLM 的 serving benchmark 已支持 TTFT、TPOT、ITL、E2E percentiles 与 `goodput` SLO 参数；这些工具提供测量能力，业务仍需自己定义目标值和 attainment 口径。
 
@@ -137,27 +137,21 @@ short chat often long reasoning output
 模型参数量为 $P$，权重平均字节数为 $B_w$，仅权重近似：
 
 $$
-M_{weight}=PB_w
+M_{\text{weight}}=PB_w
 $$
 
 量化模型还可能包含 scale、zero point、未量化层和 padding，不能只用 `70B × 1 byte` 当作实际显存。
 
-单 rank 的可用于 KV 的显存不是：
+单 rank 可用于 KV Cache 的显存并不是简单的 $M_{\text{HBM}}-M_{\text{weight,rank}}$，而应扣除运行时、图捕获与安全余量：
 
 $$
-M_{HBM}-M_{weight}
-$$
-
-而更接近：
-
-$$
-M_{KV,budget}=
-M_{HBM}
--M_{weight,rank}
--M_{runtime}
--M_{graph}
--M_{workspace}
--M_{safety}
+M_{\text{KV,budget}}=
+M_{\text{HBM}}
+-M_{\text{weight,rank}}
+-M_{\text{runtime}}
+-M_{\text{graph}}
+-M_{\text{workspace}}
+-M_{\text{safety}}
 $$
 
 其中：
@@ -171,56 +165,56 @@ $$
 
 ## 第二笔账：每个 Token 的 KV Cache
 
-对 $L$ 层、$H_{kv}$ 个 KV heads、head dimension $D$、元素字节数 $B_{kv}$：
+对 $L$ 层、每层 $H_{\text{kv}}$ 个 KV heads、单个 head 维度 $D$、每元素占 $B_{\text{kv}}$ 字节的标准 MHA/GQA 模型，单个 token 的总 KV 大小为：
 
 $$
-M_{KV/token,total}=2LH_{kv}DB_{kv}
+M_{\text{KV/token,total}}=2LH_{\text{kv}}DB_{\text{kv}}
 $$
 
-K 与 V 对应前面的 2。一个长度 $S$ 的 active sequence 需要：
+系数 2 对应 Key 与 Value。一个长度 $S$ 的 active sequence 约需要：
 
 $$
-M_{KV/request}\approx
-S\cdot M_{KV/token,total}
+M_{\text{KV/request}}\approx
+S\cdot M_{\text{KV/token,total}}
 $$
 
-还要向上对齐 block size，并加入 allocator metadata。
+实际分配时还要按 block size 向上对齐，并计入 allocator metadata。以一个 80 层、8 个 KV head、head 维度 128、FP16（$B_{\text{kv}}=2$）的典型 GQA 模型为例，单 token KV 恰好为 $2\times80\times8\times128\times2=327{,}680\ \text{bytes}=320\ \text{KiB}$；一条 $128\text{K}$（$131{,}072$）token 的长上下文，仅 KV 就占 $40\ \text{GiB}$。
 
 ### 并行后的单 Rank 大小
 
-若 TP 按 KV heads 分片且均匀：
+若张量并行（TP）按 KV heads 均匀分片：
 
 $$
-M_{KV/token,rank}\approx
-\frac{M_{KV/token,total}}{TP}
+M_{\text{KV/token,rank}}\approx
+\frac{M_{\text{KV/token,total}}}{\text{TP}}
 $$
 
-若 PP 将层分到不同 rank，每个 rank 只保存自己 stage 的层。MQA 的 KV heads 可能小于 TP degree，复制/分组策略需要以 backend 布局为准。
+若流水线并行（PP）将层分到不同 rank，每个 rank 只保存自己 stage 对应的层。MQA 的 KV heads 可能小于 TP degree，此时是否复制或分组以具体 backend 布局为准。
 
 整个 instance 的 KV 总 bytes 不一定因 TP 下降，主要是分散到更多 GPU；每张卡可容纳 token 增加，但 GPU 成本也增加。
 
 ### Active Tokens 才是 Decode 内存单位
 
-令当前请求集合为 $R_{active}$：
+令当前活跃请求集合为 $R_{\text{active}}$，逻辑活跃上下文总长度为：
 
 $$
-T_{active}=\sum_{r\in R_{active}}
-(ISL_r+generated_r)
+T_{\text{active}}=\sum_{r\in R_{\text{active}}}
+(\text{ISL}_r+\text{generated}_r)
 $$
 
-这是逻辑上下文长度指标，不是精确的已写入 KV 数。普通自回归在刚采样出 $g\ge1$ 个输出、尚未把最后一个输出送回模型时，已物化 KV 长度是 $ISL+g-1$；首 token 来自 prompt forward。实际占用还要按 `num_computed_tokens`、预留/推测位置、block 对齐与共享物理块去重计数，不能直接把上式乘 bytes/token 当作 allocator 账本。
+需要区分逻辑上下文长度与底层显存账本的两点差异：其一，普通自回归在刚采样出第 $g$ 个输出（$g\ge1$）、尚未将其送回下一次 forward 时，已写入 KV Cache 的位置数为 $\text{ISL}+g-1$（首 token 由 prompt prefill 直接产出）；其二，实际 allocator 占用还取决于已计算位置 `num_computed_tokens`、推测解码预留位、block 向上对齐，以及共享前缀物理块的去重计数，因此不能简单拿 $T_{\text{active}}$ 乘以单 token 字节数当作精确显存账本。
 
 Decode KV 利用率大致随这些上下文长度增长，而不是只随 request count。10 条 100k 上下文与 100 条 1k 上下文，active requests 数更少，KV 压力反而更大。
 
 ## 从 KV Budget 推最大并发只是上界
 
-若每 rank KV budget 为 $M_{KV,budget}$：
+若每 rank KV budget 为 $M_{\text{KV,budget}}$：
 
 $$
-T_{max,rank}\approx
+T_{\max,\text{rank}}\approx
 \left\lfloor
-\frac{M_{KV,budget}}
-{M_{KV/token,rank}}
+\frac{M_{\text{KV,budget}}}
+{M_{\text{KV/token,rank}}}
 \right\rfloor
 $$
 
@@ -265,22 +259,22 @@ Prefix hit 也不等于零成本：external cache 要 lookup、transfer、onboar
 
 ## 第四笔账：Decode Compute 与 Occupancy
 
-每秒需要生成的 token 数为：
+每秒需要生成的输出 token 数为：
 
 $$
-D_{output}=\lambda\cdot E[OSL]
+D_{\text{output}}=\lambda\cdot E[\text{OSL}]
 $$
 
-这是输出 token/s，不等于 decode forward 所处理的 token/s：普通生成的首 token 来自 prefill，后续 decode 需求为 $\lambda E[\max(OSL-1,0)]$；推测解码还要区分验证位置与提交 token。由 Little's Law，在稳定系统中平均 decode 并发为：
+注意，输出速率不等同于 decode forward 处理的 token 速率：普通自回归的首个输出 token 来自 prefill，因此后续 decode forward 的实际需求为 $\lambda E[\max(\text{OSL}-1,0)]$；若启用推测解码，还需区分单步验证位置数与最终提交 token 数。由 Little's Law，在稳定系统中平均 decode 并发数为：
 
 $$
-N_{active}\approx
-\lambda_D\cdot E[T_{decode\ residence}]
+N_{\text{active}}\approx
+\lambda_D\cdot E[T_{\text{decode residence}}]
 $$
 
-$\lambda_D$ 必须是进入所统计 decode 状态边界的速率，residence 也从同一入边界算到离开；单 token 请求若不进入该状态就不计入，拒绝和重试尝试也需单独统计。若把等待 D 接管的队列算进 active，就必须同时扩展 residence，不能混用网关 offered RPS 与 GPU 内停留时间。
+应用 Little's Law 时，入口速率 $\lambda_D$ 与平均驻留时间 $E[T_{\text{decode residence}}]$ 必须使用完全一致的统计边界：只统计进入该 decode 状态的请求（例如仅输出 1 个 token 且不进入 decode 阶段的请求不计入，被拒与重试流量单独统计）；如果 $N_{\text{active}}$ 包含了等待 D 接管的队列，驻留时间就必须相应从入队时刻算起，而不能把网关总到达率与 GPU 内部停留时间直接相乘。
 
-若平均输出 1000 token、平均 ITL 30 ms，仅生成时间约 30 秒；即使 RPS 不高，也会累积大量 active sequences 与 KV。
+若平均输出 1000 token、平均 ITL 30 ms，仅生成时间约 30 秒（$999\times30\ \text{ms}\approx29.97\ \text{s}$）；即使 RPS 不高，也会累积大量 active sequences 与 KV。
 
 Decode profile 应扫描：
 
@@ -434,23 +428,23 @@ Profile 数字必须来自目标模型与硬件，不能把这个例子代入生
 每请求 P→D payload 近似：
 
 $$
-M_{handoff}=2L H_{kv}D B_{kv}\cdot S_{transferred}
+M_{\text{handoff}}=2LH_{\text{kv}}DB_{\text{kv}}\cdot S_{\text{transferred}}
 $$
 
-$S_{transferred}$ 是 D 为获得完整上下文而实际需要跨链路取得的 token 位置数，不是 P 的未命中 prompt token 数。P 命中本地前缀不会自动让 D 拥有它；D 没有可复用 KV 时通常仍需完整 ISL 的缓存。不同来源、副本/分片、压缩或 hybrid KV groups 应逐段按真实布局算 bytes，不能机械使用这个标准 MHA/GQA 公式。
+这里的 $S_{\text{transferred}}$ 是 D 为获得完整上下文而实际需要跨链路拉取的 token 位置数，而不是 P 的未命中 prompt token 数：即使 P 在本地命中了前缀缓存，只要 D 本地尚未持有该段 KV，通常仍需跨链路同步完整上下文。对于异构存储源、多副本/分片、压缩或混合 KV 组，应逐段按真实内存布局累加字节数。
 
 平均 payload rate：
 
 $$
-BW_{avg}=\lambda E[M_{handoff}]
+\text{BW}_{\text{avg}}=\lambda E[M_{\text{handoff}}]
 $$
 
 网络规划不能只满足平均：
 
 $$
-BW_{provisioned}\ge
-\max(BW_{burst},BW_{concurrent\ flows})
-\times overhead
+\text{BW}_{\text{provisioned}}\ge
+\max(\text{BW}_{\text{burst}},\text{BW}_{\text{concurrent flows}})
+\times \text{overhead}
 $$
 
 还要与 TP/PP shard mapping、多个 NIC、NUMA、其他 collective traffic 共同评估。
@@ -467,26 +461,26 @@ visible wait    请求/attention 真正因 KV 未到而等待
 
 ## Prefix Cache 怎样进入容量模型
 
-不要简单乘一个平均 hit ratio，也不要把命中后的后缀视为从零开始的短 prompt。对请求 $r$，令 $N_r=ISL_r$，$H_r$ 为 cache manager 确认可复用的前缀 token 数，$U_r=N_r-H_r$，满足 $0\le H_r\le N_r$。复用前文的二维 profile，保持 batch、并行配置、backend 和硬件条件 $\mathcal C$ 一致：
+评估前缀缓存收益时，不能简单乘一个平均 hit ratio，也不能把命中后的后缀当成“从零开始的短 prompt”。对请求 $r$，令总输入长度 $N_r=\text{ISL}_r$，cache manager 确认可复用的前缀长度为 $H_r$，剩余未缓存后缀为 $U_r=N_r-H_r$（满足 $0\le H_r\le N_r$）。复用前文的二维 profile，在 batch、并行配置、backend 和硬件条件 $\mathcal C$ 一致的前提下，前缀缓存节省的 GPU 计算时间为：
 
 $$
-saved\_prefill_r
+\text{saved\_prefill}_r
 =f(0,N_r,\mathcal C)-f(H_r,U_r,\mathcal C)
 $$
 
-这里 $f(H,U,\mathcal C)$ 是已有 $H$ token 可用 KV 时，处理 $U$ 个新 token 的 GPU 时间。新的后缀 query 仍要读取历史 $H$ 个 token 的 K/V；如引擎为了首 token logits 或 prompt logprobs 需要重算部分位置，也必须反映在实际可复用长度与 profile 中。全前缀命中不必然意味着整个首 token 路径没有计算。
+其中 $f(H,U,\mathcal C)$ 表示在已有 $H$ 个 token 可用 KV 时，处理 $U$ 个新 token 的 GPU 计算时间。新的后缀 query 仍需读取全部 $H$ 个历史 token 的 K/V；如果引擎为了产出首 token logits 或 prompt logprobs 仍需重算部分边界位置，也应体现在实际可复用长度与 profile 中——因此即使全前缀命中，首 token 路径仍存在非零计算与同步开销。
 
-可以用 dense causal attention 的有效 query-key 对数检查这个区别。总长度 $N=100$、命中 $H=50$ 时，完整 attention 有 $100\times101/2=5050$ 对；后缀还有 $50\times50+50\times51/2=3775$ 对，省下 1275 对。把后缀错当独立 50-token prompt 会漏掉 $H\times U$ 项，并高估节省量。[FlashAttention 官方 `flash_attn_with_kvcache` 的非方形 causal mask](https://github.com/Dao-AILab/flash-attention#flashattention)展示了同样的历史读取关系。对数只能说明逻辑工作量，不能直接代替 kernel 时间，也不适用于未经调整的 sliding-window 或 sparse attention。
+用标准稠密因果注意力（dense causal attention）的 query-key 计算对数可以直观看到这一差异：当总长 $N=100$、命中 $H=50$ 时，完整计算有 $100\times101/2=5050$ 对；命中后剩余后缀仍需计算 $50\times50+50\times51/2=3775$ 对（前项为后缀读前缀，后项为后缀内部），实际省下的是已缓存前缀三角形的 $1275$ 对。若把后缀错当成独立 50-token prompt，就会漏算 $H\times U=2500$ 对历史读取项，大幅高估节省量（[FlashAttention 的 `flash_attn_with_kvcache` 非方形 causal mask](https://github.com/Dao-AILab/flash-attention#flashattention)正是对应这一计算结构）。当然，对数只刻画标准因果注意力的逻辑工作量，实际耗时还需叠加投影与 MLP 等算子，而滑动窗口或稀疏注意力的计算比例也需按具体架构另行建表。
 
-若 $f$ 仅测 GPU 计算，再减去此前未计入的查找和读取开销：
+若 $f$ 仅度量 GPU 计算时间，则串行路径下前缀复用的净时间收益为：
 
 $$
-net\_gain_r=
-saved\_prefill_r
--T_{lookup,r}-T_{load,r}-T_{onboard,r}
+\text{net\_gain}_r=
+\text{saved\_prefill}_r
+-T_{\text{lookup},r}-T_{\text{load},r}-T_{\text{onboard},r}
 $$
 
-所有项统一为时间单位；这个加法模型假设这些成本串行进入所比较的路径。存在重叠时，应减去实际增加的关键路径等待；若端到端 profile 已含这些阶段，就不能重复扣除。净收益也可能为负。容量预测还必须把 offload/onboard 的链路占用单独纳入网络资源账，即使其延迟被计算隐藏。
+各项统一以时间为单位。当搬运与计算存在流水重叠时，只需扣除实际增加的关键路径等待；若端到端 profile 已包含这些阶段，则无需重复扣减。在慢速存储层或短 prompt 场景下，$\text{net\_gain}_r$ 完全可能为负；此外，即使 offload/onboard 延迟被计算隐藏，其产生的链路流量仍须单独计入网络带宽账。
 
 不同 prefix 位置的计算价值不同，命中层级也不同。HBM local hit、remote DRAM hit 与 SSD hit 不能合并。
 
@@ -535,7 +529,7 @@ Dense 模型的 TP/PP profile 不能直接用于 MoE。每个 token 只激活部
 
 ### Control Headroom
 
-扩容需要 $T_{ready}$ 分钟，预测窗口必须覆盖这段 demand 增长。
+扩容从发起到就绪需要时间 $T_{\text{ready}}$（通常在数十秒到数分钟量级），预测窗口必须覆盖这段需求增长。
 
 分别建模后，可以知道成本花在什么风险上，也能在紧急时选择降级哪一项。
 
@@ -544,13 +538,13 @@ Dense 模型的 TP/PP profile 不能直接用于 MoE。每个 token 只激活部
 长周期 planner 根据预测流量设置 capacity floor：
 
 $$
-N_{floor}=CapacityModel(\widehat W_{t:t+T})
+N_{\text{floor}}=\text{CapacityModel}(\widehat W_{t:t+T})
 $$
 
 短周期 controller 根据 queue/KV/estimated SLO 添加 burst replicas：
 
 $$
-N_{target}=\max(N_{floor},N_{reactive})
+N_{\text{target}}=\max(N_{\text{floor}},N_{\text{reactive}})
 $$
 
 这比单一 reactive HPA 稳定：
@@ -564,12 +558,12 @@ Dynamo Planner 当前文档也区分较长周期的 throughput/prediction 与较
 
 ## Worker Ready Time 必须实测
 
-扩容延迟可以分解：
+在完全串行的基线下，扩容就绪延迟可以拆解为以下各段之和（优化加载器中部分读取、反序列化与拷贝可流水重叠，实测时应以启动依赖关键路径为准）：
 
 $$
-T_{ready}=
-T_{schedule}+T_{image}+T_{weight}
-+T_{init}+T_{compile/graph}+T_{health}
+T_{\text{ready}}=
+T_{\text{schedule}}+T_{\text{image}}+T_{\text{weight}}
++T_{\text{init}}+T_{\text{compile/graph}}+T_{\text{health}}
 $$
 
 每段优化方法不同：
@@ -725,7 +719,7 @@ Offline batch 能提前知道所有请求并构造满 batch，没有到达、排
 
 ## 小结
 
-LLM 推理容量规划不是用 GPU 峰值 tokens/s 除以业务 QPS，而是从请求 trace 推导四种约束：未命中输入决定 prefill compute，输出长度和驻留时间决定 decode work，完整 active context 决定 KV memory，P/D 或 external cache 决定数据移动。
+LLM 推理容量规划不是用 GPU 峰值 tokens/s 除以业务 QPS，而是从请求 trace 拆清五笔硬账：模型权重与运行时固定开销决定显存起点，完整 active context 决定 KV 显存占用，未命中输入决定 prefill compute，输出长度和驻留时间决定 decode work，P/D 或 external cache 决定跨节点/跨层数据移动。
 
 正确流程先定义 TTFT、ITL/TPOT、E2E 与 attainment，再保存 arrival、ISL/OSL joint distribution、prefix、模型和功能身份。权重与 runtime 固定显存决定 KV budget；每 token KV 公式给出 active token 上界；长度/batch profile 给出 P/D service curves；open-loop replay 最终找到满足 SLO 的最大 request rate。
 

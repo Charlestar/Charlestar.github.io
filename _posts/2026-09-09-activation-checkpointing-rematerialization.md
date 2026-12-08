@@ -3,7 +3,7 @@ layout: post
 title: "Activation Checkpointing：反向传播需要的张量，何时保存、何时重算"
 subtitle: "沿着梯度依赖推导分段重计算，理解显存收益、执行等价性与并行训练中的真实代价"
 date: 2026-09-09
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -21,13 +21,13 @@ Activation Checkpointing 改变的不是梯度公式，而是满足这些依赖�
 
 ## 反向传播究竟要借用哪些前向结果
 
-先看一个没有 bias 的两层 MLP。输入各样本按行排列，设 $$X\in\mathbb R^{B\times H}$$、$$W_1\in\mathbb R^{H\times D}$$、$$W_2\in\mathbb R^{D\times O}$$：
+先看一个没有 bias 的两层 MLP。输入各样本按行排列，设输入 $$X\in\mathbb R^{B\times H}$$（$$B$$ 为 batch size，$$H$$ 为输入维度）、权重 $$W_1\in\mathbb R^{H\times D}$$、$$W_2\in\mathbb R^{D\times O}$$，$$\phi$$ 为逐元素非线性激活函数：
 
 $$
 Z=XW_1,\qquad A=\phi(Z),\qquad Y=AW_2
 $$
 
-给定损失对输出的梯度 $$G=\partial\mathcal L/\partial Y$$，链式法则得到：
+给定损失对输出的梯度 $$G=\partial\mathcal L/\partial Y\in\mathbb R^{B\times O}$$，由链式法则得到（$$\odot$$ 表示逐元素乘法）：
 
 $$
 \frac{\partial\mathcal L}{\partial W_2}=A^TG,
@@ -69,7 +69,7 @@ x0 ── 层 1..4 ── x4 ── 层 5..8 ── x8 ── 层 9..12 ── x
 从 x0 重建 1..4  的内部状态 → 反传 1..4  → 完成
 ```
 
-重点在于一次只为当前反向区域恢复内部状态，而不是在反向之前把全网络所有 activation 一次性重建出来。后者重新产生原来的峰值，无法实现预期节约。[Training Deep Nets with Sublinear Memory Cost §4.1](https://arxiv.org/html/1604.06174v2#S4.SS1)给出了这种分段调度；本文的 2016 技术年份指这篇神经网络代表工作，而不是说自动微分的重计算思想起源于这一年。
+重点在于**一次只为当前反向区域恢复内部状态**，而不是在反向开始前把全网络所有 activation 一次性重建出来——后者只会重现原本的显存峰值，白白多算一遍。尽管自动微分领域的重计算思想出现更早，但深度学习训练中广为人知的次线性显存分段调度源自 2016 年的 [Training Deep Nets with Sublinear Memory Cost §4.1](https://arxiv.org/html/1604.06174v2#S4.SS1)。
 
 框架中的“释放”通常意味着不再持有对应 storage 的活跃引用，并不需要调用清空显存缓存的接口。若 Python 列表还收集着每层 hidden states，或区域返回了大量中间张量让外部保存，那么它们仍然存活。Checkpoint 包装不会推翻外部引用所要求的生命周期。
 
@@ -101,7 +101,7 @@ $$
 | 每段 8 层 | 8 份 | 8 份 | 512 MiB |
 | 每段 16 层 | 4 份 | 16 份 | 640 MiB |
 
-这些数字是公式代入，不是 GPU 显存测量；端点、共享 storage、反向临时梯度以及不同算子的保存需求都会改变实际峰值。逐 Transformer block 启用 checkpoint 通常仍要保留各 block 的输入，也不能直接宣称它实现了上述最优分段。
+上表给出的是理想模型的解析估算，真实 GPU 峰值还会受端点张量、共享 storage、反向临时梯度以及各算子实际保存需求的共同影响。此外，逐 Transformer block 开启 checkpoint 时每个 block 的输入边界仍需长期保留，其显存占用取决于层数 $$n$$ 与块内激活量的比值，并不能自动等同于上述 $$\sqrt n$$ 最优分段。
 
 若每个边界大小为 $$A_b$$，区域内每层保存量为 $$A_i$$，更合理的近似是：
 
@@ -147,13 +147,13 @@ $$
 
 现代后端改变了这份账单。[FlashAttention]({% post_url 2026-03-17-FlashAttention原理与实现详解 %})本来就不把完整 $$S\times S$$ 概率矩阵写成长期保存的张量，而会利用保存的统计量在反向按 tile 重建概率。若外层再包装 activation checkpoint，不能把一个不存在的 1 GiB 矩阵重复扣减一次。
 
-此时应该重新观察真实 saved tensors：Q/K/V 是否保留，norm 保存哪些统计，SwiGLU 分支是否 materialize，MLP 扩展维度在哪里形成峰值。与其沿用旧文章中的固定字节系数，不如先核对目标后端的 forward/backward 接口。NVIDIA 的 [Megatron Bridge 重计算说明](https://docs.nvidia.com/nemo/megatron-bridge/latest/training/activation-recomputation.html)也把 full、selective 与 FlashAttention 后端的关系分别处理；该动态文档于 2026-09-09 查阅，配置应以部署版本为准。
+此时应该重新观察真实 saved tensors：Q/K/V 是否保留，norm 保存哪些统计，SwiGLU 分支是否物化（materialize），MLP 扩展维度在哪里形成峰值。与其套用旧文献中的固定字节系数，不如直接核对目标后端的 forward/backward 实现。NVIDIA 的 [Megatron Bridge 重计算说明](https://docs.nvidia.com/nemo/megatron-bridge/latest/training/activation-recomputation.html)也把 full、selective 与 FlashAttention 后端的关系分别处理（具体配置项会随框架演进，实际部署以目标版本文档为准）。
 
 “大张量适合丢掉”还不充分。若重建它需要昂贵 GEMM，代价可能很高；某个元素级操作输出虽大，但上游输入必须因此继续保存，实际峰值也未必下降。真正要比较的是保存与重算对整段依赖和同时存活状态的改变。
 
 ## 把重算区域变成一个明确的函数边界
 
-下面展示一个边界包装，不是完整训练程序。代码显式使用非重入模式，并保留 RNG 状态；具体行为以 [PyTorch v2.8.0 的 checkpoint 实现](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/utils/checkpoint.py)为本文核对基准：
+以 [PyTorch v2.8.0 的 `torch.utils.checkpoint` 实现](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/utils/checkpoint.py)为例，下面用一段最小边界包装展示如何显式启用非重入（non-reentrant）模式并保留 RNG（随机数生成器）状态：
 
 ```python
 import torch
@@ -177,7 +177,7 @@ class CheckpointedBlock(nn.Module):
         return self.block(x)
 ```
 
-区域输入形成重建起点，模块参数通过该模块引用访问；内部适合重建的反向保存状态不再全部长时间驻留。非重入实现仍记录 autograd graph，并支持按需求提前终止重算。不能用“checkpoint 就是在 `no_grad` 里跑前向”概括它；传统重入实现才采用另一套执行方式，并对梯度接口和嵌套输入等存在不同限制。
+区域输入作为重建起点，模块参数通过该模块引用访问，内部适合重建的中间状态则不再长期驻留显存。这里要区分重入与非重入两种执行机制：早期的重入模式（`use_reentrant=True`）在 `no_grad` 下执行首次前向并依赖自定义 autograd Function 回调，对嵌套输入、梯度钩子和 `torch.autograd.grad` 限制较多；而推荐的非重入模式（`use_reentrant=False`）通过 saved-tensor hooks 拦截中间张量保存，首次前向仍正常构建 autograd graph，反向重算时一旦重建出所需全部张量即可提前终止（early-stop）。因此，“checkpoint 就是在 `no_grad` 里跑前向”只符合传统重入路径，并不适用于现代非重入实现。
 
 选择边界时先让它可解释：传入什么、返回什么、读取哪些参数、是否访问外部状态。随后再扩大区域或引入选择性策略。多个小包装也不自动等于手工分成几大段；包装边界本身会成为长期保存的一部分。
 
@@ -187,9 +187,9 @@ class CheckpointedBlock(nn.Module):
 
 若反向重建时错误采到 $$D'=0$$，用原来的上游梯度乘新的局部导数，就会得到 0。前向 loss 没变，但梯度已经不是这次计算的梯度。这说明保持随机路径不是复现实验的装饰条件，而是重算正确性的组成部分。
 
-框架的 RNG 保存并不是整个进程状态快照。对于本文核对版本，它处理 Torch CPU 与所选择设备类型的 RNG 状态；Python `random`、NumPy、自定义 generator，以及区域内部新引入设备上的随机源，需要另外核对和管理。不能为了省少量开销就默认关闭保存，然后只用“loss 看起来正常”判断正确。
+框架的 RNG 保存并不是整个进程状态的完整快照。在 PyTorch v2.8.0 中，它默认只保存与恢复 Torch CPU 及所选设备（如 CUDA）的 RNG 状态；Python 标准库 `random`、NumPy、自定义 generator，以及区域内部新涉及设备的随机源，仍需另外管理。不要为了省下少量状态切换开销而贸然关闭 RNG 保存，更不能仅凭“loss 曲线看起来正常”就推断梯度无误。
 
-编译模式也有版本边界：PyTorch v2.8.0 的接口说明明确指出，在 `torch.compile` 下 `preserve_rng_state=False` 不会关闭 RNG 保存。显式参数表达调用意图，但仍应核对 eager 与编译路径分别如何执行它。
+编译模式也有需要注意的版本边界：PyTorch v2.8.0 的接口说明明确指出，在 `torch.compile` 下 `preserve_rng_state=False` 不会真正关闭 RNG 保存。显式传参虽然清晰表达了意图，但仍需分别确认 eager 模式与编译路径下的实际行为。
 
 还有几类状态不能被 RNG 恢复覆盖：
 
@@ -201,17 +201,17 @@ class CheckpointedBlock(nn.Module):
 
 非重入 early-stop 还意味着副作用既可能重复，也可能只重复函数的前半段；不能把它理解成严格调用两遍的函数协议。更稳妥的边界是只做张量计算，把日志、统计提交和外部状态变更放在区域之外。
 
-同样，`determinism_check="default"` 在本文核对版本中主要比较重建张量的 shape、dtype 与 device，不比较全部数值，更不是梯度等价性证明。通过这道检查之后，仍然要运行数值对照。
+同样需要注意的是，`determinism_check="default"` 在 PyTorch v2.8.0 中主要校验重建张量的 shape、dtype 与 device 是否匹配，并不逐元素核对数值，因此通过这道检查之后，仍必须进行梯度与数值对照测试。
 
 ## Selective Checkpointing 选择的是依赖，不只是算子名单
 
 把整个 Transformer block 都重算很容易理解，但它可能重复最昂贵的矩阵乘。Selective Activation Checkpointing 尝试保留某些操作的结果，同时允许其他操作重算。例如保存昂贵 matmul 的输出、重建较便宜的逐元素操作，可以探索更细的时间—空间折中。
 
-[PyTorch 对 AC、SAC 与编译重算的说明](https://pytorch.org/blog/activation-checkpointing-techniques/)区分了这些层次：SAC 允许设置操作级保存偏好；编译器则可以在联合前向/反向图中选择分割位置，调整哪些值跨边界保存、哪些操作重新执行。后者并不等价于“所有 GEMM 保存、所有逐元素操作重算”的固定规则。
+[PyTorch 对 AC（Activation Checkpointing）、SAC（Selective Activation Checkpointing）与编译重算的说明](https://pytorch.org/blog/activation-checkpointing-techniques/)区分了这些层次：SAC 允许设置操作级保存偏好；编译器则可以在联合前向/反向图中自动寻找割点，决定哪些张量跨边界保留、哪些操作重新执行，而不是机械套用“所有 GEMM 保存、所有逐元素操作重算”的固定规则。
 
-原因是依赖会传递。保存某个小结果，可能切断一大片昂贵上游的重建需求；保存一个很大的结果，也可能让多个分支共享它。Kernel fusion、不同后端暴露的算子粒度和原地别名，都会改变可选择的图。SAC 缓存的也是真实操作输出及关联状态，不是只记录一个算子名字。
+原因是算子之间的依赖会传递。保存某个很小的中间结果，可能切断一大片昂贵上游的重建需求；保存一个较大的张量，也可能让多个下游分支同时受益。Kernel fusion、不同后端暴露的算子粒度和原地别名（in-place aliasing），都会改变可切割的计算图。SAC 缓存的是真实的算子输出及关联状态，而不是简单的算子名单。
 
-可以观察某候选区域带来的峰值下降 $$\Delta M_i$$ 和额外时间 $$\Delta T_i$$，但 $$\Delta M_i/\Delta T_i$$ 不是可独立相加的物品价值。两个区域可能释放同一峰值时刻的不同张量，也可能一个只是把峰值移到另一个时刻；简单贪心没有全局最优保证。
+评估候选区域时，虽然可以记录它带来的峰值下降 $$\Delta M_i$$ 和额外耗时 $$\Delta T_i$$，但单位时间收益 $$\Delta M_i/\Delta T_i$$ 不能像普通背包问题那样线性叠加。显存峰值取的是整个训练时间轴上的最大值：两个区域可能同时压低同一峰值时刻的不同张量，也可能其中一个只是把峰值转移到了另一时刻，因此简单贪心策略并没有全局最优保证。
 
 内存预算驱动的自动选择很有吸引力，不过上述官方说明中的 Memory Budget 接口仍带实验性边界。应把它理解成按预算搜索保存策略的方向，而不是可以跨版本照抄的稳定开关。手工 region、SAC 与编译器重算叠加后，也应重新检查实际图与代价，不能把三种预估节约直接相加。
 
@@ -219,7 +219,7 @@ class CheckpointedBlock(nn.Module):
 
 Activation Checkpointing 主要减少 activation，[ZeRO/FSDP]({% post_url 2026-08-06-data-parallel-zero-fsdp-memory-sharding %})主要切分模型状态，两者可以组合。但它们的执行时间线不是完全独立的：参数何时 unshard、何时释放，与哪个区域正在重建有关。
 
-若重算边界把 FSDP wrapper 一起包进去，参数 all-gather 的触发行为可能与只包装内部纯计算区域不同；不能只把“多算一次前向”理解成多做本地 GEMM。类似地，TP 的 collective、CP 的跨 rank 数据交换，如果属于区域的执行路径，也可能被重放。应核对目标框架的 wrapping 顺序、预取与 reshard 策略，而不是凭两种技术各自的公式相乘。
+若重算边界把 FSDP wrapper 一起包进去，参数临时聚合（all-gather / unshard）的触发行为就可能与只包装纯计算区域不同，此时多出来的不只是本地 GEMM 计算，还可能多出一轮网络通信。类似地，张量并行（TP）的集合通信与上下文并行（CP）的跨 rank 交换，只要落在重算区域内部，都可能随反向一起被重放。因此必须结合目标框架的 wrapping 顺序、预取与 reshard 策略实测验证，而不是简单把各项显存或耗时公式相乘。
 
 [Pipeline Parallel]({% post_url 2026-08-11-pipeline-parallel-microbatch-1f1b %})又加入了同时存活的 micro-batches。每个 micro-batch 保存得更少，确实可能降低 stage 峰值；但重算会拉长部分 stage 的反向时间，改变原来的均衡与气泡。局部最省显存的边界，未必带来最佳全流水线吞吐。
 
@@ -229,9 +229,9 @@ Offload 则是另一个选择：把张量搬到 host 或其他存储，反向再
 
 首先建立同一初始状态的两条路径：相同参数、输入、RNG、dtype、mask 与 loss reduction，一条不重算，一条开启目标策略。比较 forward loss、输入梯度、各参数梯度以及一次 optimizer 更新后的参数；再用短训练轨迹检查累积差异。只比较 loss 会漏掉前面 dropout 反例中的梯度错误。
 
-对浮点实现采用与 dtype、后端相适应的容差，不把 bitwise equality 当作所有 kernel 的通用要求。若出现差异，应先缩小 region，定位第一个重建或梯度分歧，再加入随机操作、并行通信和编译优化。本文提供的是推导和验证路径，没有声称完成真实 GPU 训练复现。
+浮点实现应按 dtype 与后端选择合理的数值容差，而不宜把逐比特一致（bitwise equality）当作所有 GPU kernel 的通用要求。若发现分歧，应先缩小重算区域以定位第一个出现偏差的重建或梯度节点，再逐步加回随机操作、并行通信和编译优化。
 
-博客仓库的 `node scripts/reviews/new-activation-examples.mjs` 可以先复算内存表、两层 MLP 梯度、纯函数链的分段重算与有限差分，以及 dropout 的错误重建反例。它只使用标准库，不执行上面的 PyTorch 包装，因此通过这些检查也不代表目标框架或并行训练路径已获验证。
+对于本文中的解析算例，可以通过仓库中的 `node scripts/reviews/new-activation-examples.mjs` 在 CPU 上独立复算显存表、两层 MLP 矩阵梯度、纯函数链分段重算与有限差分，以及 dropout 错误重建反例。该脚本仅基于标准库校验数值与梯度等价性，真实部署前仍需在目标 PyTorch 版本、GPU 后端和并行配置上完成端到端对照。
 
 测显存时必须覆盖完整 forward 与 backward，并处理 optimizer 首次初始化产生的持久状态。Warmup 后分别报告活跃分配峰值与 allocator 保留峰值；两者含义不同，保留给以后复用的空间不等于当前仍被张量使用的空间。模型本体、通信和外部库分配也需要与框架内统计对齐。
 

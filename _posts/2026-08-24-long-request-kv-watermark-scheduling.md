@@ -3,7 +3,7 @@ layout: post
 title: "长请求治理：Chunked Prefill 之后，KV Cache 怎样避免被长输出占满"
 subtitle: "从输入公平调度、动态 KV 准入到高水位保护，理解长尾请求的完整生命周期"
 date: 2026-08-24 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -42,12 +42,12 @@ Chunked Prefill 能把长输入拆成多个有界片段，让短请求穿插执�
 - 一次长 Kernel 会同时推高一批 Decode 请求的 TPOT；
 - 多个长请求在同一实例相遇，会产生局部热点。
 
-排队系统的尾部由服务时间分布和资源相关性决定。仅用平均 ISL/OSL 配容量，会漏掉“长输入与长输出是否出现在同一请求”“是否集中到同一租户”“是否在同一时间 Burst”等关键结构。
+排队系统的尾部由服务时间分布和资源相关性决定。仅用平均 ISL/OSL（Input/Output Sequence Length，输入/输出序列长度）配容量，会漏掉“长输入与长输出是否出现在同一请求”“是否集中到同一租户”“是否在同一时间 Burst”等关键结构。
 
 工作负载至少要保存联合分布：
 
 $$
-P(ISL,OSL,arrival,tenant,priority,prefix\_hit)
+P(\mathrm{ISL}, \mathrm{OSL}, \mathrm{arrival}, \mathrm{tenant}, \mathrm{priority}, \mathrm{prefix\_hit})
 $$
 
 而不是分别采样两个边缘平均值。
@@ -57,22 +57,22 @@ $$
 TTFT 应按首 token 真正对客户端可见之前的关键路径计量。把各项定义为不重叠、且确实位于这段路径内的时间，可粗略写成：
 
 $$
-TTFT=T_{queue}+T_{prefill}+T_{post\_prefill\to first\_token}
+\mathrm{TTFT} = T_{\text{queue}} + T_{\text{prefill}} + T_{\text{post\_prefill}\to\text{first\_token}}
 $$
 
-普通自回归模型在 Prefill 的最后位置就得到首 token 的 logits，不必再做一次完整 Decode 前向。最后一项包括尚未计入的采样与发送；只有架构确实把 handoff、D 侧排队或额外计算放在首 token 发出前时，才计入这些开销。若 P 侧已返回首 token，随后 KV 传输影响的是后续 ITL，不能再次加进 TTFT。
+普通自回归模型在 Prefill 的最后位置就得到首 token 的 logits，不必再做一次完整 Decode 前向。最后一项包括尚未计入的采样与发送；在 Prefill/Decode 分离（P/D 分离）架构中，只有当系统确实把 P→D 移交（handoff）、D 侧排队或额外计算放在首 token 发出前时，才计入这些开销。若 P 节点已直接返回首 token，随后的 KV 传输影响的是后续 ITL，不能重复计入 TTFT。
 
 长输入主要增加 Prefill 计算与排队。如果同一 GPU 上还有 Active Decode，一个完整长 Prefill 还会让这些请求等待更久才得到下一 Token。
 
 TPOT/ITL 则依赖每轮 Decode 的排队与执行：
 
 $$
-TPOT_i\approx
-\frac{T_{last\_token,i}-T_{first\_token,i}}
-{N_{output,i}-1}
+\mathrm{TPOT}_i =
+\frac{T_{\text{last\_token},i} - T_{\text{first\_token},i}}
+{N_{\text{output},i} - 1}
 $$
 
-这一定义只适用于 $N_{output,i}\ge2$，衡量的是该请求的平均相邻 token 间隔，而不是每个间隔都满足 SLO。只输出一个 token 的请求没有可观测的生成间隔，应记录 TPOT 为 `N/A`，不能除以零或用 0 参与平均。
+这一定义只适用于 $N_{\text{output},i} \ge 2$，衡量的是该请求的平均相邻 token 间隔，不代表每个单步间隔都满足 SLO。只输出 1 个 token 的请求没有可观测的生成间隔，应记录 TPOT 为 `N/A`，不能除以零或用 0 参与平均。
 
 长输出本身未必让单轮变慢，但它长期留在 Active Batch 中，KV Length 持续增加；达到较大并发时，每轮 Attention 读取的总 KV 更多，其他请求也会受到影响。
 
@@ -80,20 +80,24 @@ $$
 
 ## 3. 一条请求应有显式状态机
 
-长请求治理很容易在多个队列中失去一致状态。可以先把生命周期写清楚：
+长请求治理很容易在多个队列中失去一致状态，因此先把生命周期的状态转移画清楚：
 
 ```text
 WAITING_ADMISSION
-  → PREFILL_READY
-  → PREFILL_RUNNING
-  → PREFILL_PAUSED
-  → DECODE_READY
-  → DECODING
-  → DECODE_PREEMPTED
-  → FINISHED / CANCELLED / REJECTED / ABORTED
+  ├─(reject)──────────────────────► REJECTED
+  └─(admit)──► PREFILL_READY ◄──► PREFILL_RUNNING ──► PREFILL_PAUSED
+                                         │                  │
+                                         │ (prefill done)   └──(resume)──► PREFILL_READY
+                                         ▼
+                                    DECODE_READY ◄──► DECODING ──► FINISHED
+                                         ▲               │
+                                         │(restore KV)   ▼ (KV pressure)
+                                         └─────── DECODE_PREEMPTED ──(recompute)──► PREFILL_READY
+
+* 任一活动状态遇到客户端取消、超时或故障，均可转入 CANCELLED / ABORTED
 ```
 
-上面列出的是状态集合与总体方向，不是每条请求必须依次经过所有节点：`PREFILL_RUNNING` 可以直接进入 `DECODE_READY`，也可经 `PREFILL_PAUSED → PREFILL_READY` 恢复；`DECODING` 可直接结束，只有被抢占时才进入 `DECODE_PREEMPTED`，之后按保存 KV 或重算策略回到 Decode/Prefill。取消和故障还应有从各活动态退出的边。
+`PREFILL_RUNNING` 可以直接完成并进入 `DECODE_READY`，也可因配额让出经 `PREFILL_PAUSED → PREFILL_READY` 恢复；`DECODING` 正常情况下直接进入 `FINISHED`，只有触发显存抢占时才转入 `DECODE_PREEMPTED`，随后按保留 KV（恢复回 `DECODE_READY`）或释放重算（回到 `PREFILL_READY`）继续执行。
 
 每个状态至少绑定：
 
@@ -160,10 +164,10 @@ memory budget：本轮最多新增多少 KV Block
 可以定义一个简单 Aging Score：
 
 $$
-priority_i
-=base_i
-+\alpha\cdot wait_i
-+\beta\cdot yields_i
+\mathrm{priority}_i
+= \mathrm{base}_i
++ \alpha \cdot \mathrm{wait}_i
++ \beta \cdot \mathrm{yields}_i
 $$
 
 其中 `base` 由业务优先级决定，`wait` 防止长时间排队，`yields` 补偿已经多次主动让出的请求。
@@ -196,25 +200,25 @@ request A: 30K prefix hit + 2K uncached
 request B: 0 prefix hit + 32K uncached
 ```
 
-调度优先级和 Chunk 数量应基于 `uncached_tokens`，而不是原始 ISL。Cache-Aware Router 还要把命中位置与实例负载一起考虑：为了多命中 2K Token，把请求送到已经严重拥塞的 Worker，可能反而恶化 TTFT。
+调度优先级和 Chunk 数量应基于 `uncached_tokens`，而不是原始 ISL。感知前缀缓存位置的路由器（Cache-Aware Router）还要把命中收益与实例负载一起权衡：为了多命中 2K Token，把请求送到已经严重拥塞的 Worker，反而可能恶化 TTFT。
 
-Prefix Cache 命中减少 Prefill Compute，却不会消除最终 Active Context 的 KV 容量。如果命中的 Block 需要重新 Onboard 到 HBM，Admission 仍要为它们分配可读位置。
+Prefix Cache 命中减少 Prefill Compute，却不会消除最终 Active Context 的 KV 容量。如果命中的 Block 位于远端或主机内存、需要重新加载（onboard）回 GPU HBM，Admission 仍要为它们分配可读显存。
 
 ## 9. Prefill 结束不是内存压力结束
 
-以保存完整上下文的标准自回归 Attention 为例，Prefill 为 $$N_{in}$$ 个输入位置建立 KV，并产生第一个输出 token。这个刚采样的 token 还没有作为模型输入处理，因此没有它自己的 KV。若在每次前向与采样完成后观察，令 $$N_{generated}(t)$$ 包含首 token、且不采用推测解码，则已物化的有效 KV 位置数为：
+以保存完整上下文的标准自回归 Attention 为例，Prefill 为 $N_{\text{in}}$ 个输入位置建立 KV，并产生第一个输出 token。这个刚采样的 token 还没有作为模型输入处理，因此没有它自己的 KV。若在每次前向与采样完成后观察，令 $N_{\text{generated}}(t)$ 包含首 token、且不采用推测解码，则已物化的有效 KV 位置数为：
 
 $$
-N_{KV}(t)=N_{in}+\max\bigl(N_{generated}(t)-1,0\bigr)
+N_{\text{KV}}(t) = N_{\text{in}} + \max\bigl(N_{\text{generated}}(t) - 1,\, 0\bigr)
 $$
 
-下一次 Decode 把刚采样的 token 作为输入，补齐它的 KV，再采样一个新 token。对一条输出上限为 $$O_{max}$$ 的请求，普通路径在生成结束前最多还会物化 $$\max(O_{max}-1,0)$$ 个输出位置；32K 的上限仍意味着接近 32K 的后续增长。推测验证临时槽位、下一步预分配、物理 Block 向上取整及共享前缀另行计数，不能把此处的有效 KV 游标直接当成 allocator 的已占用字节。多个请求同时增长时，当前空闲 Block 并不能代表未来安全。[Transformers 的缓存生成循环](https://huggingface.co/docs/transformers/main/cache_explanation)也明确先前向、再采样并将结果作为下一轮输入。
+下一次 Decode 把刚采样的 token 作为输入，补齐它的 KV，再采样一个新 token。对一条输出上限为 $O_{\max}$ 的请求，普通路径在生成结束前最多还会物化 $\max(O_{\max}-1, 0)$ 个输出位置；32K 的上限依然意味着接近 32K 的后续增长。推测验证临时槽位、下一步预分配、物理 Block 向上取整及共享前缀另行计数，不能把这里的有效 KV 游标直接当成 allocator 的已占用字节。多个请求同时增长时，当前空闲 Block 并不能代表未来安全。[Transformers 的缓存生成循环](https://huggingface.co/docs/transformers/main/cache_explanation)也明确先前向、再采样并将结果作为下一轮输入。
 
 这正是长输出与长输入治理的分界：Chunked Prefill 可以控制“输入 KV 多快建立”，却不能阻止 Decode 在几千轮内把 Pool 推向满载。
 
 ## 10. 为什么不能为 `max_tokens` 全额预留
 
-一种保守方案是在请求进入时按 `input_tokens + max_tokens` 再向物理 Block 边界取整，预留整个请求的 KV 增长空间。它对上述普通路径略有余量，但整体不 OOM 仍要求额外计入 workspace、推测槽位、其他请求与 allocator 开销。这种全额预留会严重降低并发：大量请求会提前 EOS，预留空间长期闲置。
+一种保守方案是在请求进入时按 `input_tokens + max_tokens` 再向物理 Block 边界取整，预留整个请求的 KV 增长空间。它比普通路径实际最多需要的 $N_{\text{in}} + O_{\max} - 1$ 略多 1 个槽位，但要确保系统整体不 OOM，仍需额外计入 kernel workspace、推测槽位、其他请求与 allocator 开销。更重要的是，这种全额预留会严重压低并发：大量请求会提前生成 EOS，预留显存长期闲置。
 
 完全不考虑未来增长则走向另一端：当前 Batch 可以装下，但几十轮后所有请求一起增长，Scheduler 只能频繁抢占。
 
@@ -231,7 +235,7 @@ Near-term Reserve 可以按未来若干 Scheduler Iteration、长度分位数、
 
 ## 11. 把 KV Pool 划成多个压力区间
 
-可以用三个水位表达逐级压力，约定 $0<low<high<emergency<1$，$usage$ 是同一 KV pool 的占用比例。先检查 allocator 能否为当前动作分配所需 blocks；若不能，优先进入 Exhausted 分支。仍能分配时，再按以下互斥区间分类：
+可以用三个水位表达逐级压力，约定 $0 < \text{low} < \text{high} < \text{emergency} < 1$，$u$（`usage`）是同一 KV pool 的占用比例。调度器先检查 allocator 能否为当前动作分配所需 blocks；若不能，优先进入 Exhausted 分支。仍能分配时，再按以下互斥区间分类：
 
 ```text
 normal       : 0 <= usage < low
@@ -249,9 +253,14 @@ exhausted    : required blocks cannot be allocated (checked first)
 | Pressure | 降低新 Prefill/Sequence 准入，偏向完成 Active Request |
 | Critical | 停止低优先级准入，路由分流，选择性抢占/Offload |
 | Emergency | 停止新增准入，使用预留空间推进可完成请求；不足以安全增长时，强制执行受支持的抢占/Offload 或按契约终止 |
-| Exhausted | Fail closed；不得无 Block 继续写 KV |
+| Exhausted | 失败关闭（Fail closed）；不得无 Block 继续写 KV |
 
-例如水位为 0.6、0.8、0.9 时，$usage=0.95$ 且仍能满足本轮分配属于 Emergency，不能落在无动作的区间。混合 KV groups、预留和异步释放可能使 allocator 在总占用低于 100% 时就无法满足某次申请，因此 Exhausted 以实际分配能力为准。阈值需要留出 Kernel Workspace、异步释放延迟和 Block 对齐，不能把理论 100% 容量当作安全终点。
+例如水位为 0.6、0.8、0.9 时，$u = 0.95$ 且仍能满足本轮分配属于 Emergency，不会落入无动作的空档。混合 KV groups、预留和异步释放可能使 allocator 在总占用低于 100% 时就无法满足某次申请，因此 Exhausted 以实际分配能力为准；阈值还必须为 Kernel Workspace、异步释放延迟和 Block 对齐留出余量，不能把理论 100% 容量当作安全终点。
+
+要真正防止 OOM 抖动，水位线还必须配合两条边界机制：
+
+- **迟滞回差（Hysteresis）防准入震荡**：不要用同一个阈值同时决定“进入高压”和“恢复放行”。如果 ≥ 80% 进入 `Critical`，而在刚跌到 79.9% 时就立刻重新放开准入，几条排队请求一拥而入又会把水位瞬间顶回 80% 以上，造成反复进出高压区的抖动。工程上应将退出阈值设低于进入阈值（例如 ≥ 80% 进入 `Critical`，待回落至 ≤ 75% 才恢复常规准入）。
+- **打破 KV 死锁与活锁**：如果在 `Emergency` 下所有运行中的 Decode 请求下一轮都需要新 Block，而可用 Block 已归零，此时若拒绝抢占任何请求，整批序列都会互相卡住形成 **KV 死锁**；反过来，若抢占释放空间后又立刻接纳新请求或马上拉回同一受害请求，则会陷入反复驱逐/重算的**活锁（thrashing）**。因此 `Emergency` 必须严格封死新准入，先靠预留空间把接近完成的请求送出系统，仍不足时果断按 Victim Score 抢占或卸载最低价值请求，并限制单请求的重复抢占次数。
 
 ## 12. 高水位时先做什么，后做什么
 
@@ -285,7 +294,7 @@ prefix cache locations
 watermark state
 ```
 
-如果 Engine 已进入 Critical，Router 仍根据旧指标持续发请求，本地 Admission 再聪明也只能堆积或拒绝。Cache Event、Load Event 和 Endpoint Lease 要有版本与过期时间，避免控制面把失联 Worker 当成低负载节点。
+如果 Engine 已进入 Critical，Router 仍根据旧指标持续发请求，本地 Admission 再聪明也只能堆积或拒绝。Cache Event、Load Event 和实例租约（Endpoint Lease）都要带版本号与过期时间，避免控制面把失联 Worker 误判成低负载节点。
 
 ## 14. Decode 抢占有三种不同成本
 
@@ -297,7 +306,7 @@ KV 不足时，可以对某条 Active Request 采取不同策略。
 
 ### 14.2 Swap/Offload
 
-把 KV 移到 CPU/SSD，恢复时再 Onboard。它保留计算结果，却消耗 PCIe/网络与 Host Memory，可能干扰前台请求。
+把 KV 卸载（Offload）到 CPU/SSD，恢复时再重新载入（Onboard）。它保留计算结果，却消耗 PCIe/网络与 Host Memory，可能干扰前台请求。
 
 ### 14.3 Migrate
 
@@ -306,11 +315,11 @@ KV 不足时，可以对某条 Active Request 采取不同策略。
 选择可以基于成本：
 
 $$
-C_{recompute}
-\quad vs \quad
-C_{offload}+C_{onboard}
-\quad vs \quad
-C_{migrate}
+C_{\text{recompute}}
+\quad\text{vs}\quad
+C_{\text{offload}} + C_{\text{onboard}}
+\quad\text{vs}\quad
+C_{\text{migrate}}
 $$
 
 并加入 Deadline 与目标端排队。不存在对所有长度和互联都最优的固定模式。
@@ -329,7 +338,7 @@ Victim Score 可以综合：
 - 客户端是否允许重试；
 - 目标 Worker 的 Prefix/Adapter Locality。
 
-系统还应限制同一请求的抢占次数。反复释放、恢复、再释放会产生 Thrashing，既不完成请求，也持续消耗资源。
+系统还应限制同一请求的抢占次数。反复释放、恢复、再释放会产生反复颠簸（Thrashing），既完不成请求，又持续空耗算力与带宽。
 
 ## 16. “异常长输出”必须由接口契约定义
 
@@ -381,16 +390,16 @@ memory entitlement：请求可以长期占用多少可抢占状态
 
 静态 High/Low Priority 简单，却不反映请求离 Deadline 还有多远。一个低等级请求可能已经等了很久，而一个高等级请求刚刚到达且余量充足。
 
-先计算剩余预算 $b_i=deadline_i-now$，并把时间统一为同一时钟上的秒。只对 $b_i>0$、预测剩余服务时间 $s_i=predicted\_remaining\_service_i\ge0$ 的可服务请求定义无量纲紧迫度：
+先计算剩余预算 $b_i = \mathrm{deadline}_i - \mathrm{now}$，并把时间统一到同一单调时钟的秒为单位。只对 $b_i > 0$ 且预测剩余服务时间 $s_i \ge 0$（即估算的 `predicted_remaining_service`）的可服务请求定义无量纲紧迫度：
 
 $$
-urgency_i
-=\frac{s_i}{b_i},\qquad b_i>0
+\mathrm{urgency}_i
+= \frac{s_i}{b_i}, \qquad b_i > 0
 $$
 
 值越大，越可能错过目标；当比值超过 1 时，按当前预测，即使立即执行也来不及在剩余预算内完成。预测要考虑当前 KV Length、所在 Worker、Batch Shape 与可能的抢占成本。
 
-对 $b_i\le0$ 必须先走过期分支，不能继续做除法：有硬取消或降级契约的请求按契约处理；已经违反软 SLO 但仍需完成的请求进入单独的过期队列。过期队列使用明确的容量份额、租户权重与 Aging，兼顾继续完成和防饥饿，避免负紧迫度把它们永久排到队尾，也避免无限大的分数占满所有资源。已经完成的请求则直接回收，不再参与排序。
+对 $b_i \le 0$ 必须先走过期分支，不能继续做除法：有硬取消或降级契约的请求按契约处理；已经违反软 SLO 但仍需完成的请求进入单独的过期队列。过期队列使用明确的容量份额、租户权重与 Aging，兼顾继续完成和防饥饿，避免负紧迫度把它们永久排到队尾，也避免无限大的分数占满所有资源。已经完成的请求则直接回收，不再参与排序。
 
 硬业务优先级仍可作为权重或保留容量，而不是完全被模型预测取代。若预测失效，Scheduler 应回退到可解释的 Priority + Aging 策略。
 
@@ -417,12 +426,12 @@ Router 常把请求送到 Prefix 命中最多的 Worker。但一个拥有长 Pre
 更完整的成本函数是：
 
 $$
-Cost_j=
-C_{uncached\_prefill,j}
-+C_{queue,j}
-+C_{transfer,j}
-+C_{future\_KV,j}
-+C_{SLO\_risk,j}
+\mathrm{Cost}_j =
+C_{\text{uncached\_prefill},j}
++ C_{\text{queue},j}
++ C_{\text{transfer},j}
++ C_{\text{future\_KV},j}
++ C_{\text{SLO\_risk},j}
 $$
 
 命中价值只是其中一项。Router 还应对持续偏向同一 Worker 设置 Load Penalty 和 Max Wait，防止 Cache Locality 制造热点。
@@ -544,7 +553,7 @@ Continuous Batching → 请求怎样逐轮加入/离开 Batch
 Chunked Prefill     → 长输入怎样切成可调度片段
 FairBatching        → TTFT/TPOT 时间余量怎样形成 Batch
 PagedAttention      → KV Block 怎样按需分配
-Mooncake/NIXL       → KV 怎样跨内存层和 Worker 移动
+Mooncake/NIXL       → 分布式 KV 传输与分层缓存（跨内存层和 Worker 移动）
 本文                → 长输入与长输出如何形成统一保护闭环
 ```
 

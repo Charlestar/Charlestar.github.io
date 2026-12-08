@@ -3,7 +3,7 @@ layout: post
 title: "W4A8：4-bit Weight 怎样喂给 8-bit Tensor Core"
 subtitle: "从两级整数表示、119 保护范围与 byte lane 到 QServe 的 GEMM 和 SmoothAttention"
 date: 2026-08-04 09:00:00 +0800
-last_modified_at: 2026-10-15
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-quantization
@@ -13,64 +13,66 @@ mathjax: true
 tags: [模型量化, GPU优化, LLM推理]
 ---
 
-4-bit 权重首先节省的是存储与读取字节数，但读取出来的 nibble，不一定就是矩阵乘指令能够直接消费的操作数。QServe 的整数 W4A8 路线选择了一条明确的桥：把 packed UINT4 在寄存器中恢复成 signed INT8，与 INT8 激活相乘、用 INT32 累加，最后结合尺度输出 FP16。
+把权重压到 4-bit 首先省下的是显存占用与读取字节数，但从显存搬进芯片的 4-bit 半字节（nibble），并不是主流 GPU 矩阵乘指令能直接吃下的操作数。**QServe** 的整数 **W4A8** 路线为此架起了一座专为硬件定制的桥：将紧缩存储的 4-bit 无符号权重（UINT4）在寄存器里高速还原成 8-bit 有符号整数（signed INT8），与 INT8 激活值送入 Tensor Core 做整数矩阵乘、用 INT32 累加，最后在输出阶段乘回缩放系数转为 FP16。
 
-这条桥不能只在数学上成立。恢复每组权重的移位、乘法、零点修正如果太昂贵，Tensor Core 就会等待操作数，省下的带宽反而被转换开销吃掉。因此，QServe 把量化规则、权重布局和 CUDA 指令放在一起设计。
+这座桥光在数学上等价还不够。如果在矩阵乘主循环里逐组解包、乘尺度、减零点的指令开销太重，Tensor Core 就会干等操作数，省下来的显存带宽反而被解包算术消耗殆尽。因此，QServe 把两级渐进量化算法、权重重排布局与底层 CUDA 寄存器指令捆绑在一起联合设计。
 
-下面讨论的是 QServe 论文在 A100/L40S 上研究的整数 W4A8，以及一个固定版本的官方 kernel。它不是所有名为 W4A8 的实现都采用的通用路线；后面会看到，FP8 activation 的同名 recipe 就有另一套数值合同。
+下文聚焦 QServe 论文在 A100/L40S 等架构上提出的**整数 W4A8** 路线及其固定版本官方源码；至于业内同样叫“W4A8”但采用 FP8 激活的另一套方案，将在第 8 节对照区分。
 
 ## 1. 同一层计算中有四种不同的精度
 
-沿用本系列的布局：
+沿用本系列的矩阵维度约定：
 
 $$
 Y_{M\times N}=X_{M\times K}W_{K\times N}.
 $$
 
-$$M$$ 是本次参与计算的 token 行数，$$K$$ 是输入与 reduction 维，$$N$$ 是输出通道。decode 的小 $$M$$ 计算往往需要反复读大权重；prefill 或更高并发使 $$M$$ 增大，同一权重被更多行复用，计算吞吐就更重要。
+其中 $$M$$ 是本批次参与计算的 token 行数，$$K$$ 是输入通道与归约维，$$N$$ 是输出通道。在 LLM 推理中，Decode 阶段（小 $$M$$）往往受限于反复读取庞大权重，而 Prefill 阶段或高并发（大 $$M$$）下同一份权重被大量 token 复用，算力吞吐变得至关重要。
 
-W4A16 减少权重流量，但典型路径要把权重恢复为 FP16/BF16；W8A8 能利用 INT8 计算，权重流量却仍是 8-bit。整数 W4A8 希望兼顾两者，但必须把格式转换成本算进去。QServe 论文的 Roofline 是这个设计的动机，不是对所有 GPU 和 shape 的速度保证。[QServe v3，§3.1–3.2](https://arxiv.org/html/2405.04532v3#S3)
+对比两条前序路线：**W4A16**（如 AWQ）把权重压到 4-bit 省了带宽，但计算前必须反量化为 FP16/BF16；**W8A8**（如 SmoothQuant）用上了翻倍算力的 INT8 Tensor Core，但权重流量仍停留在 8-bit。整数 **W4A8** 的野心在于兼得“4-bit 权重带宽”与“INT8 计算吞吐”，前提是把 `UINT4 → INT8` 的转换代价压到足够低（论文中的 Roofline 分析解释了这一硬件协同动机，实际收益仍随 GPU 架构和矩阵形状而变）。[QServe v3，§3.1–3.2](https://arxiv.org/html/2405.04532v3#S3)
 
-具体到本文的固定 GEMM 路径，可以分清四层：
+拆解 QServe 固定 GEMM 路径的完整数据流，可以看到四个各司其职的精度层次：
 
-| 层次 | 表示 | 作用 |
+| 层次 | 数值表示 | 核心作用 |
 | --- | --- | --- |
-| 权重存储 | packed UINT4 | 降低权重容量和读取流量 |
-| 乘法操作数 | INT8 激活与恢复出的 INT8 权重 | 交给目标 MMA 指令 |
-| 点积累加 | INT32 | 容纳整数乘加的部分和 |
-| 输出 | 结合尺度转换为 FP16 | 交给后续浮点算子 |
+| 权重存储 | 打包的 UINT4 | 压缩权重显存容量与片外读取流量 |
+| 乘法操作数 | INT8 激活 + 寄存器还原的 INT8 权重 | 直接喂给目标整数 MMA 矩阵乘指令 |
+| 点积累加 | INT32 | 容纳长归约整数乘加的部分和 |
+| 最终输出 | 结合浮点尺度转换为 FP16 | 交给后续归一化/激活等浮点算子 |
 
-沿 $$K$$ 迭代的 GEMM main loop 会反复加载和处理操作数。随 group 改变的参数不能随意拖到最后再处理；可以延后的参数，则应尽量避免在这个循环里重复支付。这正是两级表示与 per-channel/per-group 路径差异的出发点。
+理解后面所有设计的关键，在于盯紧沿归约维 $$K$$ 迭代的 **GEMM 主循环（main loop）**：任何随 $$K$$ 上分组变化的尺度都必须在主循环里处理，而只在输出通道维变化的参数则可以拖到循环结束后的尾声阶段（epilogue）只算一次。
 
 ## 2. 两级量化的目标是恢复 INT8 而不是恢复 FP16
 
-对每个输出通道，先用浮点尺度 $$s^{(0)}_n$$ 得到一个 INT8 中间目标 $$q^{(0)}_{kn}$$。第二级把这个目标按 $$K$$ 轴分组，压成 UINT4 code $$u_{kn}$$：
+普通 W4A16 分组量化会在主循环里直接用 FP16 尺度把 UINT4 还原成 FP16；而 QServe 的主循环要的是 **INT8** 操作数。如果在主循环里先把权重还原成 FP16 再量化成 INT8，既慢又多余。QServe 给出的解法叫做 **QoQ（Quantization-on-Quantization，两级渐进量化）**：先把浮点权重压到 INT8，再把 INT8 压到 UINT4——推理主循环只需反着走第二步的**纯整数运算**，就能直接拿到合法 INT8 权重！
+
+形式化地说，对每个输出通道 $$n$$，第一级用浮点尺度 $$s^{(0)}_n$$ 将权重映射到 INT8 中间目标 $$q^{(0)}_{kn}$$；第二级沿归约维 $$K$$ 分组（记第 $$k$$ 维所在组为 $$g(k)$$），用整数分组尺度 $$s^{(1)}_{g(k),n}$$ 和整数零点 $$z_{g(k),n}$$ 把它进一步压成无符号 4-bit 编码 $$u_{kn}\in\{0,\ldots,15\}$$：
 
 $$
 W_{kn}\approx s^{(0)}_n q^{(0)}_{kn},\qquad
 q^{(0)}_{kn}\approx s^{(1)}_{g(k),n}\left(u_{kn}-z_{g(k),n}\right).
 $$
 
-其中 $$s^{(1)}$$ 是整数 group scale，$$z$$ 是整数零点，$$u\in\{0,\ldots,15\}$$。因此最终重建为：
+两级合并后的最终重建权重为：
 
 $$
-\widehat W_{kn}
+\widehat{W}_{kn}
 =s^{(0)}_n s^{(1)}_{g(k),n}\left(u_{kn}-z_{g(k),n}\right).
 $$
 
-$$g(k)$$ 表示输入通道所在组。两个尺度的轴不一样：$$s^{(0)}$$ 沿输出通道定义，$$s^{(1)}$$ 随 $$K$$ 上的组变化。第二级也不保证无损恢复第一次的 INT8 codes，所以不能因为公式中间出现过 INT8，就把最终权重称为第一次量化的精确结果。[QServe v3，§4.1](https://arxiv.org/html/2405.04532v3#S4.SS1)
+请留意两把尺子的不同分工：浮点尺度 $$s^{(0)}_n$$ 按**输出通道**定义，整个 $$K$$ 维保持不变；整数尺度 $$s^{(1)}_{g(k),n}$$ 随**归约维分组**变化。由于第二级是再次有损压缩，最终重建出的整数 $$\widetilde{q}_{kn}$$ 与第一级目标 $$q^{(0)}_{kn}$$ 之间存在二次量化误差。[QServe v3，§4.1](https://arxiv.org/html/2405.04532v3#S4.SS1)
 
-若激活已经表示为 $$\widehat X_{mk}=s^X_m a_{mk}$$，其中 $$a$$ 是 INT8 codes，则 per-group 路径计算：
+现在把已量化的激活值 $$\widehat{X}_{mk}=s^X_m a_{mk}$$（$$a_{mk}$$ 为 INT8 激活编码，$$s^X_m$$ 为逐 token 行尺度）代入线性层点积：
 
 $$
-\widehat Y_{mn}
-=s^X_m s^{(0)}_n\sum_k a_{mk}\widetilde q_{kn},\qquad
-\widetilde q_{kn}=s^{(1)}_{g(k),n}\left(u_{kn}-z_{g(k),n}\right).
+\widehat{Y}_{mn}
+=s^X_m s^{(0)}_n\sum_{k=1}^{K} a_{mk}\widetilde{q}_{kn},\qquad
+\widetilde{q}_{kn}=s^{(1)}_{g(k),n}\left(u_{kn}-z_{g(k),n}\right).
 $$
 
-主循环只需形成合法的 signed INT8 $$\widetilde q$$，不用完整恢复浮点权重。INT32 累加结束后，$$s^X_m s^{(0)}_n$$ 才进入 epilogue。
+主循环瞬间变得极其清爽：只需用纯整数乘减把 4-bit 编码 $$u_{kn}$$ 恢复成合法的有符号 INT8 权重 $$\widetilde{q}_{kn}$$，与 $$a_{mk}$$ 做 INT8×INT8→INT32 乘加；直到整条 $$K$$ 维归约全部结束，才在 epilogue 里一次性乘上两个外层浮点尺度 $$s^X_m s^{(0)}_n$$。
 
-算一组具体数值。取浮点权重 $$[-1.19,-0.40,0.30,1.19]$$，第一级尺度为 $$s^{(0)}=0.01$$，得到目标 codes $$[-119,-40,30,119]$$。为说明第二级，暂采用独立的简化整数编码规则：
+我们手算一组四元素小例来走通全程。取浮点权重 $$[-1.19,-0.40,0.30,1.19]$$，第一级尺度 $$s^{(0)}=0.01$$，得到中间整数目标 $$q^{(0)}=[-119,-40,30,119]$$。为透明说明第二级机制，此处采用一套简化的教学整数编码规则（设组内目标的最小、最大值为 $$l,h$$，$$\operatorname{RNE}$$ 为最近偶数舍入）：
 
 $$
 s=\max\!\left(1,\operatorname{RNE}((h-l)/15)\right),\qquad
@@ -79,37 +81,39 @@ $$
 
 $$
 u_i=\operatorname{clip}\!\left(\operatorname{RNE}(q_i/s)+z,0,15\right),\qquad
-\widetilde q_i=(u_i-z)s,
+\widetilde{q}_i=(u_i-z)s.
 $$
 
-这里 $$l,h$$ 是本组目标 codes 的最小、最大值，RNE 为 ties-to-even。这个例子中 $$s=16,z=7$$：
+代入计算得 $$s=\operatorname{RNE}(238/15)=16$$，$$z=\operatorname{RNE}(119/16)=7$$，四个元素的两级映射如下：
 
-| 项目 | 四个元素 |
+| 阶段 | 四个元素 |
 | --- | --- |
 | 第一级目标 $$q^{(0)}$$ | $$[-119,-40,30,119]$$ |
-| 第二级 UINT4 $$u$$ | $$[0,5,9,14]$$ |
-| 恢复后的 INT8 $$\widetilde q$$ | $$[-112,-32,32,112]$$ |
-| 最终浮点权重 | $$[-1.12,-0.32,0.32,1.12]$$ |
+| 第二级 UINT4 编码 $$u$$ | $$[0,5,9,14]$$ |
+| 主循环恢复的 INT8 $$\widetilde{q}$$ | $$[-112,-32,32,112]$$ |
+| 乘回 $$s^{(0)}$$ 后的浮点权重 | $$[-1.12,-0.32,0.32,1.12]$$ |
 
-再给定激活 codes $$a=[2,-1,3,4]$$、尺度 $$s^X=0.25$$，整数点积为 $$352$$，输出是 $$352\times0.25\times0.01=0.88$$。原始浮点权重与这组重建激活的点积为 $$0.92$$。这既展示了尺度怎样回到输出，也展示了第二级量化确实引入了误差。
+再配上一组激活编码 $$a=[2,-1,3,4]$$、激活尺度 $$s^X=0.25$$，整数累加和为 $$2(-112)+(-1)(-32)+3(32)+4(112)=352$$，乘以外层尺度后输出 $$352\times0.25\times0.01=0.88$$（对比原始浮点权重与同组重建激活的点积 $$0.92$$，差值正源于第二级 4-bit 量化）。
 
-上述规则是用于手算和证明范围的教学合同，不是完整的 QoQ 参数搜索器。例如纯正窄组 $$[100,119]$$ 在这套规则下会严重截断成 $$[15,15]$$，不能据此承担一般的质量优化。真实校准还涉及 clipping、通道变换和参数搜索；也不能把这几行 RNE 编码器当成官方转换器在任意原始权重上的逐位复现。
+需要说明，这套几行式子的 RNE 规则用于教学推导与范围证明，而非完整的 QoQ 离线优化器（例如面对纯正窄区间 $$[100,119]$$，按此极简公式会算出 $$s=1,z=0$$，从而把两个值截断到 $$[15,15]$$）。实际生产校准还会结合权重裁剪、通道平滑和网格搜索来优化精度。
 
 ## 3. 为什么第一级要给第二级预留范围
 
-即使第一级 codes 本身合法，第二级重建也可能越界。例如目标范围 $$[-113,120]$$，按上述规则得到 $$s=16,z=7$$。对 $$120$$ 先做 $$\operatorname{RNE}(120/16)=8$$，再加零点得到 $$u=15$$，重建就是 $$128$$，超过 signed INT8 的上界。
+上一节有个乍看很奇怪的数字：第一级明明是 INT8（范围 $$[-128,127]$$），为什么例子里只用到 $$[-119,119]$$，白白“浪费”了 8 个边界值？
 
-这里的顺序尤其重要：$$\operatorname{RNE}(7.5)+7=15$$，而 $$\operatorname{RNE}(7.5+7)=\operatorname{RNE}(14.5)=14$$。把零点移进 round，在 ties-to-even 下不总是同一规则。后者会重建成 $$112$$，不能用来替前者证明安全。
+答案是为了防止**第二级重建时冲破 INT8 上下界发生溢出**。看一个反例：假设某组第一级目标落在 $$[-113,120]$$，虽然 $$120$$ 是合法 INT8，但按上面规则算出 $$s=\operatorname{RNE}(233/15)=16$$、$$z=\operatorname{RNE}(113/16)=7$$。对 $$120$$ 编码时，$$\operatorname{RNE}(120/16)=\operatorname{RNE}(7.5)=8$$，加上零点得 $$u=15$$；到了推理主循环，重建值 $$(15-7)\times16=128$$，直接溢出了有符号 INT8 的最大上界 $$127$$！
 
-QServe 把第一级对称范围收紧为 $$[-119,119]$$。对刚才声明的简化规则，可以给出一个把 clamp 也考虑进去的完整证明，而不依赖随机测试：
+这里也顺带验证了舍入顺序的微妙之处：在 ties-to-even 规则下，$$\operatorname{RNE}(7.5)+7=15$$，而把零点移进舍入内部会得到 $$\operatorname{RNE}(7.5+7)=\operatorname{RNE}(14.5)=14$$（重建为 $$112$$）。两种写法在半格点处并不等价，必须严格按实际编码顺序证明范围安全性。
 
-1. 第一阶段整数 $$q\in[-119,119]$$，所以组跨度至多 $$238$$，按本例舍入规则有 $$1\le s\le16$$。
-2. 先不考虑 UINT4 clamp，令 $$r=\operatorname{RNE}(q/s)s$$。最近值舍入给出 $$\lvert r-q\rvert\le s/2\le8$$，因此 $$r\in[-127,127]$$。
-3. 实际重建 $$\widetilde q=(\operatorname{clip}(\operatorname{RNE}(q/s)+z,0,15)-z)s$$，等于把 $$r$$ 投影到 $$[-zs,(15-z)s]$$。因为 $$0\le z\le15$$，这个区间包含零；投影只会把越界的 $$r$$ 向零推，不会将其推到更远的同号极值。因此 $$\widetilde q$$ 仍在 $$[-127,127]$$。
+QServe 的保护策略是将第一级对称码域收紧到 **$$[-119,119]$$**（Protective Quantization Range）。针对前文的简化规则，只需三步即可给出覆盖 clamp 边界的严格证明：
 
-注意，半步误差界对应第二步的**未 clamp 重建**；clamp 后不能无条件沿用同一个误差界。范围安全不等于误差必然很小，也不证明任意给定的 $$u,s,z$$ 组合都安全。例如 $$u=15,s=16,z=0$$ 重建为 $$240$$，就不满足最终 signed INT8 合同。保护范围必须与产生参数和 codes 的具体规则一起理解。[QServe v3，Protective Quantization Range](https://arxiv.org/html/2405.04532v3#S4.SS1)
+1. **界定分组步长**：因为 $$q\in[-119,119]$$，组跨度 $$h-l\le238$$，由 $$\operatorname{RNE}(238/15)=16$$ 保证 $$1\le s\le16$$。
+2. **界定未截断重建值**：记未做 UINT4 截断时的重建值为 $$r=\operatorname{RNE}(q/s)s$$。最近值舍入保证 $$\lvert r-q\rvert\le s/2\le8$$，因此 $$r$$ 必落在 $$[-119-8,119+8]=[-127,127]$$ 之内。
+3. **验证截断不扩界**：实际重建 $$\widetilde{q}=(\operatorname{clip}(\operatorname{RNE}(q/s)+z,0,15)-z)s$$ 等价于把 $$r$$ 投影到区间 $$[-zs,(15-z)s]$$。由于 $$0\le z\le15$$，该区间始终包含 $$0$$，因此截断只会把越界的 $$r$$ 往 $$0$$ 的方向拉回，绝不会将其推向更远的同号极值。于是 $$\widetilde{q}\in[-127,127]$$ 恒成立。[QServe v3，Protective Quantization Range](https://arxiv.org/html/2405.04532v3#S4.SS1)
 
-下面的标准库例子完成两级数值计算，并枚举所有整数端点及组内整数值。整数 RNE 使用 `divmod`，避免把有限枚举的判断建立在浮点除法的巧合上。它只检查本节的教学合同，不运行 LMQuant 或 CUDA kernel；小 group 也不是下文固定 dispatch 所支持的原生形状。
+这个证明确立的是“范围绝不溢出”，并不自动保证所有组都误差极小（如前面提到的窄组 $$[100,119]$$），也不代表任意外部凑出来的 $$(u,s,z)$$ 三元组都安全（例如 $$u=15,s=16,z=0$$ 会算出 $$240$$）。安全保证始终绑定于“上游保护区间 + 配套编码规则”这一整套契约。
+
+下面的纯 Python 标准库代码一方面复算四元素算例，另一方面用精确整数 `divmod` 穷举 $$[-119,119]$$ 内所有可能的端点组合与组内取值（共计 2,303,960 个情形），实测验证全部重建结果均严格落在 $$[-127,127]$$ 之内（实测最大幅值为 $$\pm 121$$）。
 
 <!-- example: w4a8-two-level-reference-and-protected-range -->
 ```python
@@ -180,65 +184,63 @@ print("enumerated cases / observed range:", count, observed_min, observed_max)
 
 ## 4. 一个 byte 中间值可以大于 127
 
-安全范围还要和寄存器里的运算顺序对应。固定 per-group kernel 并不是先对每个 nibble 做 signed 减法、再逐个乘尺度，而是先展开为 byte lane，计算 $$u\times s$$，再加已经缩放的零点偏移 $$-zs$$。
+搞定数学安全范围后，再看寄存器里如何用极少的 CUDA 指令把 4 个 UINT4 一次还原成 4 个 signed INT8。
 
-在本节范围合同里 $$u\le15,s\le16$$，所以乘积至多是 $$240$$。**240 不是合法 signed INT8，但它是合法 unsigned byte。** 四个 UINT4 先分别放入一个 32-bit word 的四个 byte，同乘同一个小标量；只要每个乘积小于 256，就不会从一个 byte 乘出进位污染旁边的 lane。
+GPU 的一个 32-bit 寄存器正好装得下 4 个 8-bit 字节，就像四条并排的车道，称为 **byte lane（字节通道）**。为了跑满吞吐，固定 per-group kernel 并不先做有符号减法 `(u-z)` 再逐个乘 `s`，而是把 4 个 UINT4 分别展开进四条 byte lane，**先整体乘以标量 $$s$$，再逐字节加上预乘好的零点偏移 $$-zs$$**。
 
-随后用逐 byte 加法加入 $$(-zs)\bmod256$$。CUDA 的 `__vadd4` 分别对四个 byte 相加、忽略各自溢出，既不是饱和加法，也不是允许进位穿到相邻 byte 的普通 32-bit 加法。只有最终数学重建值在 signed INT8 域内，所得 byte 的有符号解释才对应预期的 MMA 操作数。[固定 per-group kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_group/gemm_cuda.cu)、[CUDA 12.8 SIMD 文档](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__SIMD.html)
+这里藏着一个精妙的二进制巧思：在上一节的范围契约下，$$u\le15$$ 且 $$s\le16$$，因此单条车道上的中间乘积 $$u\times s$$ 至多为 $$15\times16=240$$。**240 虽然超过了 signed INT8 的上界 127，但它依然是一个合法的无符号字节（unsigned byte，上限 255）**！正因每条车道的乘积都严格小于 256，一条普通的 32-bit 标量乘法就能同时完成 4 条车道的 $$u\times s$$，绝不会产生跨字节进位去污染旁边车道。
 
-例如仅检查 lane 算术，取 $$u=15,s=16,z=8$$：先得到 unsigned $$240$$，再加偏移 byte $$128$$，按模 256 得到 $$112$$，正好等于 $$(15-8)16$$。这组局部参数用于说明 byte 运算，并不声称它们来自上一节简化编码器的某个实际 group。
+紧接着，kernel 用 CUDA 的 SIMD 逐字节加法指令 `__vadd4` 给每条车道加上预存的偏移字节 $$(-zs)\bmod256$$。`__vadd4` 的语义非常关键：它对 4 个字节**各自独立按模 256 相加、丢弃进位、不做饱和截断**（绝不能换成普通 32-bit 加法，否则低字节溢出的进位会串到高字节里）。因为上节已经证明最终数学值 $$(u-z)s$$ 必落在 $$[-127,127]$$ 内，所以模 256 得到的最终字节按二补码（有符号 INT8）解读时，分毫不差地还原出预期的 MMA 操作数。[固定 per-group kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_group/gemm_cuda.cu)、[CUDA 12.8 SIMD 文档](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__SIMD.html)
 
-真实 artifact 也不是“4-bit zero point 另占半个 byte”那么简单。固定版 Python 类的 per-group 分支里：
+算一个极端字节边界来印证：取 $$u=15,s=16,z=8$$（局部演示 lane 算术），先算出无符号中间值 $$15\times 16=240$$，加上偏移字节 $$(-8\times 16)\bmod256=128$$，按模 256 得 $$(240+128)\bmod256=112$$，恰好等于 $$(15-8)\times 16=112$$。
 
-| 字段 | 数学含义 | 实际容器 |
+这种寄存器算术直接决定了真实模型产物（artifact）的字段格式。在固定版官方 Python 类的 per-group 分支中，元数据并非“顺手存一个 4-bit 零点”，而是：
+
+| 字段 | 数学含义 | 实际存储容器 |
 | --- | --- | --- |
-| `qweight` | 重排后打包的 UINT4 codes | int8 tensor，两个 nibble 一 byte |
-| `s1_scales` | 本文的第一级 $$s^{(0)}$$ | 每输出通道 FP16 |
-| `s2_scales` | 本文的整数 $$s^{(1)}$$ | 每组一 byte |
-| `s2_zeros` | $$(-zs^{(1)})\bmod256$$，不是 raw $$z$$ | 每组一 byte 的二补码位模式 |
+| `qweight` | 重排并紧缩打包后的 UINT4 编码 | `int8` 张量（每字节装 2 个 nibble） |
+| `s1_scales` | 本文的第一级浮点尺度 $$s^{(0)}$$ | 每输出通道一个 FP16 |
+| `s2_scales` | 本文的整数分组尺度 $$s^{(1)}$$ | 每组 1 byte |
+| `s2_zeros` | 预乘零点偏移 $$(-zs^{(1)})\bmod256$$（非原始 $$z$$） | 每组 1 byte（二补码位模式） |
 
-名称中的 `s1/s2` 与本文数学上从 0 开始的层级不同，读代码时不能错一层。[固定版 w4a8_linear.py](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
+读源码时尤其要留意命名习惯：代码里的 `s1`/`s2` 从 1 开始编号，正好对应本文数学推导中的 $$s^{(0)}$$/$$s^{(1)}$$。[固定版 w4a8_linear.py](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
 
-布局还为目标 kernel 的消费顺序服务。该版本以 $$32\times32$$ 的逻辑权重 tile 重排、打包，scale 与 scaled-zero 也相应重排。按源码的 $$W_{\mathrm{store}}[n,k]$$ 方向看，一个 tile 开头的部分 byte 对应：
+此外，为了配合 GPU warp 线程读取与 Tensor Core 寄存器排布，权重与元数据都经过了离线重排：源码按 $$32\times32$$ 的逻辑块（tile）将权重矩阵 $$W_{\mathrm{store}}[n,k]$$ 重新交错打包。看一个 $$32\times32$$ tile 开头几个字节的映射就会发现，物理相邻的两个半字节并非逻辑相邻的两个输入通道：
 
-| tile 内 byte 下标 | low nibble | high nibble |
+| tile 内 byte 下标 | 低 4 位（low nibble） | 高 4 位（high nibble） |
 | --- | --- | --- |
 | 0 | $$W_{\mathrm{store}}[0,0]$$ | $$W_{\mathrm{store}}[16,0]$$ |
 | 4 | $$W_{\mathrm{store}}[8,0]$$ | $$W_{\mathrm{store}}[24,0]$$ |
 | 8 | $$W_{\mathrm{store}}[0,16]$$ | $$W_{\mathrm{store}}[16,16]$$ |
 
-所以第一个 byte 并不是逻辑矩阵里相邻输入通道的两个权重。数学公式正确而解包布局错误，仍会得到完全错误的矩阵。Python 构造器有 `group_size` 参数，也不代表 kernel 支持任意组大小：该固定 per-group dispatch 明确使用 $$G=128$$，packing 还有 tile 整除要求，不能把本文的小数值示例直接送进这个 kernel。
+因此，公式全对但解包索引错一位，算出来的矩阵就会彻底面目全非。还要留意代码入口的真实支持范围：虽然 Python 类构造器接收 `group_size` 参数，但该固定 per-group CUDA 分发路径明确绑定 $$G=128$$ 并要求维度按 tile 整除，不能把任意小尺寸组直接送进该 kernel。
 
-固定两条 GEMM 路径使用的指令包含：
+最终进入 Tensor Core 的两条固定 GEMM 路径都调用了整数矩阵乘加（MMA）指令：
 
 ```text
 mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32
 ```
 
-这明确区分了 INT4 存储、signed INT8 乘法和 INT32 累加。epilogue 再把累加值与尺度转成浮点输出，而不是从名字 W4A8 推断存在 UINT4×INT8 的直接乘法。[固定 per-group kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_group/gemm_cuda.cu)、[固定 per-channel kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_chn/gemm_cuda.cu)
+指令后缀本身就是最好的契约说明书：`m16n8k32` 表示单条指令计算 $$16\times32$$ 与 $$32\times8$$ 的分片，`.s32.s8.s8.s32` 明确表示两个操作数均为有符号 INT8（`s8`）、乘加结果累加到有符号 INT32（`s32`）——并不存在什么“UINT4×INT8 原生硬件乘法”，而是靠寄存器把 4-bit 解包成 `s8` 后再送入该指令。[固定 per-group kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_group/gemm_cuda.cu)、[固定 per-channel kernel](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/qgemm/w4a8_per_chn/gemm_cuda.cu)
 
 ## 5. 哪些修正可以移到 epilogue
 
-该实现的 per-channel 分支不使用前面的整数第二级 group scale，而是直接表示整条输出通道的 UINT4 权重。如果一个输出通道共享同一个零点和权重尺度，代数展开是：
+除了 per-group 分支，QServe 源码还提供了 **per-channel** 路径：整条输出通道只共享同一对零点 $$z$$ 与权重尺度 $$s_W$$（不再做两级分组）。这时把零点展开，就能发现一个大幅减轻主循环负担的代数学捷径：
 
 $$
-\sum_k\widehat x_k(u_k-z)s_W
-=s_W\sum_k\widehat x_ku_k-zs_W\sum_k\widehat x_k.
+\sum_{k=1}^{K}\widehat{x}_k(u_k-z)s_W
+=s_W\sum_{k=1}^{K}\widehat{x}_k u_k - z s_W\sum_{k=1}^{K}\widehat{x}_k.
 $$
 
-前一项可以先做 INT8 dot product，后一项用该 token 的输入行和修正。这里的精确恒等式使用的是**量化重建输入的行和** $$\sum_k\widehat x_k$$。
+主循环只需将 UINT4 编码 $$u_k$$（范围 $$0\sim 15$$，可直接作为非负 signed INT8 送入 MMA）与激活做整数点积，零点修正项 $$-z s_W\sum_k\widehat{x}_k$$ 仅依赖当前 token 的输入行和，可以整个挪到 epilogue 里减一次！
 
-QServe 的 per-channel 路径还做了一步额外选择：用未量化输入的行和 $$\sum_k x_k$$ 替代它。二者通常接近，却不是同一个数，所以从论文式 (12) 到式 (13) 不能整段称为严格等价。[QServe v3，§5.2.2](https://arxiv.org/html/2405.04532v3#S5.SS2.SSS2)
+这里藏着一个非常精细的近似差别：上面严格恒等式要求减去的是**量化重建输入的行和** $$\sum_k\widehat{x}_k$$；而 QServe 的 per-channel 路径为了复用上游 LayerNorm 算子顺手融合算出的行和，改用了**量化前原始浮点输入的行和** $$\sum_k x_k$$ 来替代。两者数值接近但并不恒等（因此论文从式 (12) 到式 (13) 引入了一步额外近似）。[QServe v3，§5.2.2](https://arxiv.org/html/2405.04532v3#S5.SS2.SSS2)
 
-取 $$X=[1/10,1/5]$$、$$\widehat X=[1/8,1/4]$$、$$u=[2,3]$$、$$z=1,s_W=1/2$$。严格针对重建输入的结果为 $$5/16$$；保留第一项却改用原始 $$X$$ 行和修正后，结果为 $$7/20$$，差了 $$3/80$$。这个额外误差与 UINT4 的重建误差需要分开看。
+看一组分数算例就能精确量出这步替代的差值：取 $$X=[1/10,1/5]$$、$$\widehat{X}=[1/8,1/4]$$、$$u=[2,3]$$、$$z=1,s_W=1/2$$。用精确的重建输入行和算出 $$5/16$$；改用原始 $$X$$ 行和修正后算出 $$7/20$$，两者相差 $$3/80$$（即 $$z s_W(\sum\widehat{x}_k-\sum x_k)$$）。固定版 `generalLayerNorm_fuse_sum` 正是在 INT8 量化之前累加归一化输出的行和并传入 per-channel GEMM。[固定版 layernorm_kernels.cu](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/layernorm_kernels.cu)
 
-固定版 `generalLayerNorm_fuse_sum` 的相关路径在 INT8 转换前累计归一化输出的行和，再传入后续 per-channel GEMM；这支持“不是 INT8 codes 行和”的读法，也不意味着浮点累计与存储是无舍入的精确实数运算。[固定版 layernorm_kernels.cu](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/kernels/csrc/layernorm_kernels.cu)
+反观 **per-group** 路径，这种外提零点修正的捷径就走不通了：因为 $$s_g$$ 和 $$z_g$$ 都沿归约轴 $$K$$ 逐组变化，无法把整条通道合并成一次全局缩放或单次行和减法（例如 $$x=[1,2]$$、$$u-z=[1,1]$$，两组尺度分别为 $$2,3$$ 时，真实结果是 $$1\times 2+2\times 3=8$$，若错提第一组尺度会算出 $$2(1+2)=6$$）。正因如此，固定版 per-group kernel 选择在主循环内通过 byte lane 逐组恢复 signed INT8，只把外层 $$s^X_m s^{(0)}_n$$ 留在 epilogue；其接口里的 `input_sum` 参数仅用于保持与 per-channel 路径签名统一，实际并不参与分组计算。[固定版 Linear 两个 forward 入口](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
 
-per-group 路径则不同：$$s_g,z_g$$ 都沿 $$K$$ 改变，不能只减一次全局零点修正，也不能把所有 group scale 一起提到 GEMM 外面。最小的例子是 $$x=[1,2]$$、$$u-z=[1,1]$$，两个组的尺度分别为 $$2,3$$，结果是 $$1\times2+2\times3=8$$；错误地提取第一组尺度会得到 $$2(1+2)=6$$。
-
-所以该固定 group kernel 在主循环中按组恢复 INT8，最后仅把 $$s^X_m s^{(0)}_n$$ 放到 epilogue。它的 `input_sum` 参数只是为了接口一致，并不用于这条 group 路径；不能拿 per-channel 行和修正替代实际 group 解码。[固定版 Linear 两个 forward 入口](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
-
-下面分别验证单个 $$32\times32$$ tile 的布局映射、byte lane 运算和上述修正差异。tile 示例只说明这份固定布局的局部索引，不是完整 checkpoint exporter，也不证明其他尺寸和内核可直接使用。
+下面用标准库依次验证三件事：单个 $$32\times32$$ tile 的精确重排/解包映射、4 条 byte lane 的无进位乘法与 `__vadd4` 模加，以及 per-channel 行和替代与 per-group 尺度不可外提的数值差。
 
 <!-- example: w4a8-tile-bytes-lanes-and-correction -->
 ```python
@@ -321,28 +323,33 @@ print("channel correction, exact / original-row-sum:", exact, extra_approximatio
 
 ## 6. SmoothAttention 为什么要尊重 RoPE 的二维配对
 
-W4A8 是 Linear 的路径，KV4 则压缩 Attention 的历史状态。启用其中一个，不代表另一个自动获得同样的容量或计算收益。QServe 为低比特 Key 引入 SmoothAttention，把 Key 的部分幅度迁移给未量化的 Attention Query：
+QServe 的完整方案写作 `W4A8KV4`：其中 **W4A8** 优化线性层权重与激活，**KV4** 则独立压缩注意力模块里的 4-bit KV Cache 历史状态。把 Key 压到 4-bit 同样会遭遇通道异常值难题；为此 QServe 引入 **SmoothAttention**，借鉴 SmoothQuant 的思路，把 Key 中大幅度通道的缩放难度迁移给注意力点积中未量化的 Query：
 
 $$
 Q'=Q\Lambda,\qquad K'=K\Lambda^{-1},\qquad
 \Lambda=\operatorname{diag}(\lambda),\quad \lambda_i>0.
 $$
 
-因为 $$\Lambda$$ 是正的可逆对角矩阵：
+因为正对角矩阵 $$\Lambda$$ 可逆，注意力打分在量化前严格保持不变：
 
 $$
 Q'(K')^T=QK^T.
 $$
 
-这里 Query 不量化，指 Attention 点积所用的 Query 表示，不是说生成 Query 的投影层输入也没有 A8 量化。论文的 block 边界保持 FP16，相关 Linear 输入仍有自己的 INT8 路径；KV4 的压缩与读取转换需要独立处理。[QServe v3，§4.2 与 §5.1](https://arxiv.org/html/2405.04532v3#S4.SS2)
+这里说“Query 未量化”，指的是注意力 $$QK^T$$ 计算使用的 Query 向量维持较高精度（生成 Query 的线性投影层本身仍按 W4A8 执行，层间 block 边界维持 FP16，KV4 读写则由独立注意力路径处理）。[QServe v3，§4.2 与 §5.1](https://arxiv.org/html/2405.04532v3#S4.SS2)
 
-若在 RoPE **之后**执行上述互逆缩放，任意正的对角 $$\Lambda$$ 都能在点积中抵消。但若想把缩放融合进 RoPE 之前的 Q/K 投影权重，就要求它与位置旋转交换。RoPE 的每个二维旋转对必须共享同一个 $$\lambda$$。
+为了避免推理时额外增加乘除算子，QServe 希望把 $$\Lambda$$ 与 $$\Lambda^{-1}$$ 离线融合进前序 Q/K 线性投影权重中。但 Q/K 投影之后紧接着就是 **RoPE（旋转位置编码，Rotary Position Embedding）**——它把每个注意力头维度内的特征两两配对做二维平面旋转。
 
-论文所用的 split-half 布局配对 $$i$$ 与 $$i+D/2$$，所以约束是 $$\lambda_i=\lambda_{i+D/2}$$；使用相邻通道配对的实现则应按它实际的配对关系处理，不能机械复制 split-half 下标。论文据配对通道的 Key 幅度共同选择尺度，常用迁移指数为 $$0.5$$。若统计全零，教学参考还需显式使用正下界，不能令 $$\lambda=0$$ 后再求逆。[QServe v3，SmoothAttention](https://arxiv.org/html/2405.04532v3#S4.SS2)
+几何直觉立刻给出了融合条件：在二维平面上，把一个向量**先旋转再按坐标轴不同比例拉伸**（把圆压成椭圆），与**先拉伸再旋转**的结果截然不同；唯有当配对两维的缩放比例完全相同（即各向同性标量缩放 $$\lambda I_2$$）时，缩放才与任意角度的旋转满足交换律！
 
-这一点与 [QuaRot/SpinQuant]({% post_url 2026-10-15-quarot-spinquant-rotation %}) 很适合对照：一般 Hadamard 不能穿过不同位置的 RoPE，所以在那里把 Q/K 配对旋转放到位置编码后；SmoothAttention 使用对角缩放，并约束每个二维对为同一标量，从而可以满足交换条件。这不是“任何变换都能融合”，而是为融合选择了特定结构。
+- 如果把互逆缩放放在 RoPE **之后**执行，任意正对角矩阵 $$\Lambda$$ 都能在点积中抵消；
+- 如果要把缩放提前融合进 RoPE **之前**的 Q/K 投影权重，则每个 RoPE 二维旋转对必须共享同一个 $$\lambda$$。
 
-仍取二维 Query $$[1,0]$$、Key $$[0,1]$$，两位置分别不旋转与旋转 90 度。原点积为 $$-1$$。在位置变换之后用 $$\operatorname{diag}(2,3)$$ 互逆缩放，点积不变；若把它提前，结果却是 $$-2/3$$。提前使用配对等值的 $$\operatorname{diag}(2,2)$$ 才仍为 $$-1$$。这个有限浮点小例拒绝非有限中间值、非零分量缩放成零等超出参考范围的情形，不是任意动态范围的 exporter。
+设单个注意力头（head）的维度为 $$D$$。论文采用的 split-half 布局把维度 $$i$$ 与 $$i+D/2$$ 配成旋转对，因此约束条件为 $$\lambda_i=\lambda_{i+D/2}$$（若模型采用相邻通道配对 `(2i, 2i+1)`，则应改为 $$\lambda_{2i}=\lambda_{2i+1}$$，不可机械照搬）。论文据此取配对两维 Key 幅度的共同统计（常用迁移指数 $$0.5$$）构造缩放；教学参考对全零配对通道也需加正下界防除零。[QServe v3，SmoothAttention](https://arxiv.org/html/2405.04532v3#S4.SS2)
+
+这一约束非常适合与 [QuaRot/SpinQuant]({% post_url 2026-10-15-quarot-spinquant-rotation %}) 对照：一般的正交 Hadamard 变换无法跨过不同 token 位置的 RoPE，因此 QuaRot 只能把 Q/K 旋转放在 RoPE 之后；SmoothAttention 则主动限定为“配对等值的对角缩放”，换取了离线融合进 Q/K 权重的资格。
+
+来看一个最小二维算例验证交换条件：取 Query $$[1,0]$$（位置 0 不旋转）、Key $$[0,1]$$（位置 1 逆时针旋转 $$90^\circ$$ 得 $$[-1,0]$$），原始点积为 $$-1$$。在 RoPE 之后施加非等值缩放 $$\operatorname{diag}(2,3)$$，点积仍是 $$-1$$；若直接把 $$\operatorname{diag}(2,3)$$ 提前到 RoPE 之前，点积就错变成了 $$-2/3$$；只有改用配对等值的 $$\operatorname{diag}(2,2)$$ 提前缩放，点积才精准回到 $$-1$$。下面用标准库复现这一对比。
 
 <!-- example: w4a8-smoothattention-rope-pairing -->
 ```python
@@ -397,39 +404,39 @@ print("original / post / invalid pre / paired pre:", original,
       dot(post_q, post_k), dot(pre_q, rope90(pre_k)), dot(paired_q, rope90(paired_k)))
 ```
 
-这些点积恒等式不等于 KV4 无损：Key 与 Value 之后的实际量化仍会引入误差。它们只说明，如果缩放位置和配对条件正确，就没有在量化之前额外改错 Attention 函数。
+点积恒等式保证的是**量化前没有改坏注意力函数**；后续对 Key 和 Value 执行实际 KV4 量化时，依然会引入正常的低比特舍入误差。
 
 ## 7. 真实转换器接收的不是任意原始 FP 权重
 
-有了前面的数值参考，很容易误以为官方 `from_linear` 会接收任意 FP16/BF16 权重，自动搜索两级尺度并执行本文全部 RNE、clamp。这个理解不符合固定代码的输入流程。
+看懂了前文的两级量化原理，读官方工程代码时容易产生一个误会：以为 `from_linear` 会直接吃进任意原始 FP16/BF16 权重，自动完成全部尺度搜索与保护范围截断。实际上，固定版代码将“参数搜索”与“算子打包”拆成了上下游两段流水线：
 
-该版本 `checkpoint_converter.py` 读取的是 LMQuant 已经导出的 fake-quant `model.pt` 与 `scale.pt`，从中获取两级尺度和零点，再传入 `W4A8OF16LinearDynamicInputScale.from_linear`。`from_linear` 的职责包括从已有浮点重建参数恢复 codes、检查范围、转换类型与重排打包；它的第二级恢复并没有再次完整执行本文教学编码器的 RNE+clamp 搜索。[固定版 checkpoint_converter.py](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/scripts/ckpt_converter/checkpoint_converter.py)、[固定版 from_linear](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
+- **上游搜索（LMQuant）**：离线负责完整的平滑、裁剪与两级参数搜索，导出伪量化权重 `model.pt` 以及配套的 `scale.pt`；
+- **下游打包（`checkpoint_converter.py` → `W4A8OF16LinearDynamicInputScale.from_linear`）**：读取上游已经算好的权重、两级尺度与零点，负责从中恢复整数编码、校验字节范围、转换存储类型并按 $$32\times32$$ tile 重排打包，本身并不重跑教学编码器的 RNE+clamp 搜索。[固定版 checkpoint_converter.py](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/scripts/ckpt_converter/checkpoint_converter.py)、[固定版 from_linear](https://github.com/mit-han-lab/omniserve/blob/02b2925aa6fa3b92b06316a1524b7f38922cd9c8/omniserve/modeling/layers/quantized_linear/w4a8_linear.py)
 
-特别是第一步除回浮点尺度后，输入已经包含第二级量化误差，恢复的是最终 $$\widetilde q$$，不一定是原先被保护的 $$q^{(0)}$$。代码实际检查的是 $$[-128,127]$$，不是重新验证 $$q^{(0)}\in[-119,119]$$；最终值例如 121 仍可能合法。原始保护区间与 raw zero 的有效域属于上游参数合同，也不能由这一步检查或 tensor dtype 自动认证。
-
-因此要区分“量化参数怎样搜索”和“按已知参数生成 kernel artifact”。即使旁边有一个 generic pseudo quantizer，也不能把它直接当成完整 QoQ 量化器。本文的整数证明、单 tile pack 与真实转换入口各自回答不同问题，不承诺彼此是任意输入下的逐位替代实现。
+这个分工也解释了一个细微的源码现象：在 `from_linear` 里，把伪量化权重除回第一级浮点尺度后，得到的是已经含第二级量化误差的最终 INT8 值 $$\widetilde{q}$$（而非原始的第一级目标 $$q^{(0)}$$）。因此代码检查的是完整有符号范围 $$[-128,127]$$，像前文枚举中出现过的合法最终值 `121` 同样可以通过校验；至于上游 $$q^{(0)}\in[-119,119]$$ 保护区间与原始零点 $$z\in[0,15]$$ 的合规性，则由上游搜索契约保证。
 
 ## 8. FP8 activation 的 W4A8 不是这一套整数表示
 
-`W4A8` 只告诉位宽，没有告诉整数还是浮点。一个具体例子是 ModelOpt 0.35.0 固定配置 `W4A8_AWQ_BETA_CFG`：权重配置先做 INT4 block128，再接 FP8 量化，输入 activation 使用 FP8 `(4,3)`，即 E4M3 类表示。[ModelOpt 固定版 config.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/config.py)
+名字同样叫 `W4A8`，只标明了“4-bit 权重 + 8-bit 激活”，并没有约定 8-bit 激活究竟是整数 INT8 还是浮点 FP8。例如 NVIDIA ModelOpt 0.35.0 固定版本中的 `W4A8_AWQ_BETA_CFG` 配置，权重先走 INT4（block size 128）再叠加 FP8 尺度，输入激活则采用 FP8 `(4,3)`（即 E4M3 浮点格式）；[ModelOpt 固定版 config.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/config.py) TensorRT-LLM 1.1.0 文档也列出了 W4A8 AWQ 等对应 recipe。[TensorRT-LLM 1.1.0 Quantization](https://nvidia.github.io/TensorRT-LLM/1.1.0/features/quantization.html)
 
-它与本文的 UINT4→整数 group scale→signed INT8 operand，不是同一个数值流水线。TensorRT-LLM 1.1.0 文档也列出了 W4A8 AWQ 等 recipe，但模型与硬件支持要按该版本的表格阅读，不能把名字相同理解为 checkpoint、activation dtype 或 kernel 可以互换。这些是固定版本的例子，不是对当前推荐配置或所有后端支持的宣告。[TensorRT-LLM 1.1.0 Quantization](https://nvidia.github.io/TensorRT-LLM/1.1.0/features/quantization.html)
+这套 FP8 W4A8 与本文讨论的“UINT4 → 整数分组尺度 → signed INT8 MMA”属于完全不同的数值体系。工程对接时，务必核对激活数据类型、模型硬件支持矩阵与打包格式，避免仅凭 `W4A8` 简称混用产物。
 
 ## 9. 把格式合同与执行收益分开核对
 
-对前面的固定 per-group artifact，忽略 bias 与 padding，权重主体和 metadata 的平均成本是：
+最后算一笔存储与验证的总账。对于上述固定 per-group 产物（暂不计可选偏置与对齐 padding），权重主体加上每组 1 byte 整数尺度、1 byte `s2_zeros` 以及每输出通道 2 bytes 的 FP16 第一级尺度，平均每权重占用为：
 
 $$
-\frac12+\frac2G+\frac2K\quad\text{bytes/weight}.
+\frac{1}{2}+\frac{2}{G}+\frac{2}{K}\quad\text{bytes/weight}.
 $$
 
-其中每组有一 byte 整数尺度、一 byte scaled-zero，每个输出通道还有一份 FP16 的第一级尺度。取 $$G=128,K=4096$$，结果是 $$0.51611328125$$ bytes/weight，而不是只看权重 nibble 的 $$0.5$$。这笔预算也不包含 KV Cache、临时 workspace 和其他浮点模块。
+代入常见的 $$G=128,K=4096$$，平均成本为 $$0.51611328125$$ bytes/weight（约 4.13 bits/weight），略高于单看权重半字节的 $$0.5$$ bytes/weight；端到端显存规划还需另行计入 KV Cache、运行时 workspace 与保持高精度的层。
 
-数值与布局检查可以直接围绕本文链条展开：第一级目标与第二级重建是否符合声明规则，最终 signed byte 是否对应数学值，真实 tile 与 scale/zero 是否同步重排，实际 kernel 是否消费同一套元数据。真实 GEMM 还要使用它支持的 $$M/N/K$$ 和 group size，与对应的浮点重建参考比较；单 tile 往返并不能证明整个 kernel 正确。
+落地验证可以沿着整条链路分两步验收：
 
-性能则要再看目标 GPU、shape 与动态激活量化的代价。小 $$M$$ 节省权重流量的收益，可能被大 $$M$$ 下的转换吞吐、寄存器占用和调度改变；KV4 的容量变化也不能全部归到 Linear W4A8 GEMM。本文的标准库执行没有运行官方 converter、Torch、CUDA kernel 或模型推理，不将论文的任务质量与吞吐结果当作本机结果。
+1. **数值与布局对齐**：逐项核验两级编码规则、最终 signed INT8 字节值、$$32\times32$$ tile 与缩放元数据同步重排，最后在 kernel 原生支持的 $$M/N/K$$ 与 $$G=128$$ 形状上，拿真实 CUDA GEMM 输出对照浮点重建参考。
+2. **分场景性能实测**：在目标 GPU 上拆分小 $$M$$（Decode 权重带宽主导）与大 $$M$$（Prefill 算力与解包吞吐主导）负载，同时把动态激活量化开销计入单层延迟，并将 Linear W4A8 与 KV4 的容量/延迟收益独立归因。
 
-W4A8 的关键不只是把两个权重装进一个 byte，而是规定这个 byte 怎样变成合法、可高效供应的 8-bit 操作数。两级整数范围、逐 byte 算术、group 与 channel 修正位置、SmoothAttention 的融合条件，以及真实 converter 的输入假设，必须共同成立。只有把这些细节连起来，4-bit 存储与 8-bit 计算才是一条明确的执行路线，而不只是两个位宽标签。
+归根结底，整数 W4A8 的精妙之处远不止“一个字节塞进两个 4-bit 权重”，而在于为这颗字节设计出一套**零溢出、无进位污染、可紧贴 MMA 指令供应**的完整硬件通道。只有当两级保护范围、byte lane 算术、epilogue 修正位置、SmoothAttention 配对约束以及上游转换契约全部咬合，4-bit 存储与 8-bit 算力才能真正汇流成一条高效的推理路径。
 
 ## 参考资料
 

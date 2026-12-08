@@ -3,7 +3,7 @@ layout: post
 title: "NVIDIA Dynamo：把多套推理引擎组织成一个系统"
 subtitle: "从请求路由、KV 状态到 P/D 扩缩容与 Kubernetes 编排"
 date: 2026-07-08 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -17,9 +17,9 @@ vLLM、SGLang 与 TensorRT-LLM 能把一组 GPU 上的模型执行得很快，�
 
 NVIDIA Dynamo 位于这层。它不是另一个 attention kernel，也不是要替换现有 inference engine；它把不同 backend 变成可发现、可路由、可分离、可扩缩和可恢复的分布式推理系统。引擎继续负责模型 forward、Paged KV Cache、continuous batching 与 sampling，Dynamo 负责跨实例的 request、control 和 state 协作。
 
-2025 年最初发布时，Dynamo 的核心被概括为 Planner、Smart Router、Distributed KV Cache Manager 与 NIXL。此后开源项目持续演进，增加了 Kubernetes Operator、KVBM、更多路由/部署模式和故障处理。具体 CRD 字段与命令会变化，但架构问题相对稳定。
+2025 年最初发布时，Dynamo 的核心被概括为 Planner、Smart Router、Distributed KV Cache Manager 与高速传输库 NIXL（NVIDIA Inference Transfer Library）。此后开源项目持续演进，陆续引入 Kubernetes Operator、KV Block Manager（KVBM）、更多路由/部署模式与故障处理能力。具体自定义资源定义（CRD）字段与命令会随版本迭代，但底层的架构问题相对稳定。
 
-本文不按组件逐项抄文档，而是沿一条请求经过的三条路径理解 Dynamo：
+与其按组件清单逐项罗列功能，不如沿一条请求经过的三条路径来理解 Dynamo：
 
 ```text
 request path   谁接收请求、选择 worker、执行 P/D 并返回 token
@@ -86,7 +86,7 @@ Control path 在秒到分钟尺度观察：
 
 - 请求率、input/output length；
 - P queue token、D active KV 与 step latency；
-- TTFT/ITL SLO；
+- 首 token 延迟（TTFT）与 token 间延迟（ITL）SLO；
 - worker 数量和 GPU 拓扑；
 - 扩容冷启动时间与成本。
 
@@ -116,7 +116,7 @@ Request Path ──────────────────────�
 
 ## Request Path 从 Frontend 开始
 
-Dynamo Frontend 可以直接作为 OpenAI-compatible 入口，也可以与 Kubernetes Gateway API Inference Extension 组合：外部 Gateway 负责认证、限流和边缘策略，Endpoint Picker Plugin 选择目标，再把流量送到相应 worker sidecar/Frontend。
+Dynamo Frontend 可以直接作为 OpenAI-compatible 入口，也可以与 Kubernetes Gateway API Inference Extension 组合：外部 Gateway 负责认证、限流和边缘策略，Endpoint Picker Plugin（EPP）选择目标，再把流量送到相应 worker sidecar/Frontend。
 
 两种拓扑的差别在 routing boundary：
 
@@ -132,23 +132,24 @@ client → Gateway → EPP worker selection → Frontend sidecar → workers
 
 ## Smart Router 的目标不是“命中最长前缀”
 
-对请求 $r$ 与 worker $i$，设：
+对请求 $r$ 与候选 worker $i$，设：
 
-- $P_r$ 为 prompt block 数；
-- $H_{ri}$ 为该 worker 已有的可复用 prefix blocks；
-- $Q_i$ 为当前 prefill/decode 负载；
-- $C_i$ 为 worker 容量与设备能力。
+- $P_r$ 为请求 prompt 的 block 总数；
+- $H_{ri}$ 为 worker $i$ 上已命中的可复用前缀 block 数（因此未命中量为 $P_r - H_{ri}$）；
+- $\widehat{\text{DecodeLoad}}_i$ 为该 worker 当前预估的活跃 decode 负载；
+- $\widehat{\text{Queue}}_i$ 为其排队等待负载；
+- $w_p, w_d, w_q$ 为对应各项的代价权重（在异构集群中，各项负载通常会先按 worker 容量与算力规格归一化）。
 
-可以构造简化成本：
+可以构造简化的路由代价函数：
 
 $$
-Cost(r,i)=
+\text{Cost}(r,i)=
 w_p(P_r-H_{ri})
-+w_d\widehat{DecodeLoad}_i
-+w_q\widehat{Queue}_i
++w_d\,\widehat{\text{DecodeLoad}}_i
++w_q\,\widehat{\text{Queue}}_i
 $$
 
-Router 选择较低成本 worker。实际 Dynamo cost model 和可调参数随版本演进，这个式子只表达原则：未命中的 prefill 计算、active decode 与排队都要计价。
+Router 选择代价更低的 worker。实际 Dynamo 的代价模型与可调参数会随版本演进，这个式子表达的是核心原则：未命中的 prefill 计算、活跃 decode 占用与排队等待都必须统一计价。
 
 ### 只看 Cache 会形成热点
 
@@ -172,7 +173,7 @@ Least-loaded 每次把请求发往空闲 worker，多轮会话可能在副本间
 
 ### Event-backed Index
 
-Worker 在 KV block 写入或移除时发布 `stored` / `removed` 事件；Router 另通过请求生命周期跟踪 active block，Indexer 再用这些状态维护全局 prefix registry，常以 radix/prefix structure 进行匹配：
+Worker 在 KV block 写入或移除时发布 `stored` / `removed` 事件；Router 另通过请求生命周期跟踪 active block，Indexer 再用这些状态维护全局 prefix registry，常以基数树（radix tree）或前缀树结构进行匹配：
 
 ```text
 worker A: block stored(hash h1, h2, h3)
@@ -184,7 +185,7 @@ worker B: block removed(hash h1, h2)
 new prompt hashes ─┴─► per-worker overlap
 ```
 
-事件需要 worker epoch 和顺序信息。若 A 重启后重新使用同一名字，旧实例迟到的 `store` 事件不能污染新实例状态；event gap 也要通过 snapshot/reconciliation 修复。
+事件必须携带 worker 的实例世代号（epoch，每次重启递增）与顺序信息。若 A 重启后复用同一名称，旧实例迟到的 `stored` 事件才不会污染新实例状态；遇到事件丢失时，系统再通过全量 snapshot/reconciliation 修复视图。
 
 ### Prediction-based Index
 
@@ -209,7 +210,7 @@ Router 要比较 KV overlap，所有 worker 必须对相同执行输入得到相
 - 多模态输入的内容 identity；
 - KV layout/dtype compatibility namespace。
 
-如果 Python 进程使用随机化 hash seed，而系统直接依赖进程 hash，两个 worker 对同一 token block 可能得到不同结果。官方部署文档会对相关 backend 给出一致性配置；更稳妥的原则是使用显式、稳定、带版本的内容哈希。
+如果 Python 进程启用了默认的随机化哈希种子（`PYTHONHASHSEED`），而系统又直接依赖内置 `hash()`，两个 worker 对同一 token block 就会算出不同键。官方部署文档通常会对相关 backend 给出固定种子等一致性配置；更稳妥的做法是采用显式、跨进程稳定、带版本命名空间的内容哈希。
 
 ## Aggregated 与 Disaggregated 是两种 Request Graph
 
@@ -252,9 +253,9 @@ Prefill 完成后，D 需要：
 - stop、grammar 与 request deadline；
 - source worker identity 与 transfer epoch。
 
-NIXL 负责 memory transfer，Dynamo/engine connector 负责这些 request metadata。两端必须具有兼容的模型权重、token/position 与 KV 语义；KV dtype、block size、layout、TP 分片及所需转换必须符合具体 engine/connector 版本的契约并通过握手验证。未启用受支持的重映射/转换时，应使用相同 block size 和 layout，否则可能出现 bytes 已复制、attention 却按错误 stride/head 分片解释的问题。
+NIXL 负责显存数据搬运，Dynamo 与 engine connector 负责同步这些请求元数据。P 与 D 两端必须具备兼容的模型权重、token/position 定义和 KV 语义；KV dtype、block size、内存排布（layout）、TP 分片及所需的格式转换都须符合对应 engine/connector 版本的契约并通过握手校验。未启用受支持的重映射或转换路径时，两端应保持一致的 block size 与 layout，避免字节虽然复制成功，attention 却按错误的 stride 或 head 分片去解读。
 
-截至 2026-09-09 的 [vLLM NixlConnector 兼容矩阵](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/)已列出非 HMA 配置下受限的异构 block size，以及实验性 layout 转换。这说明“物理布局始终相同”不是 NIXL 传输的普遍必要条件，但也不代表 Dynamo 会自动为 SGLang、TensorRT-LLM 或其他版本实现相同转换；各后端仍须按自己的兼容矩阵验证。
+具体兼容边界取决于各引擎的实现：例如 [vLLM NixlConnector 兼容矩阵](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/)已支持非混合内存分配器（non-HMA）场景下受限的异构 block size 以及实验性 layout 转换，但这属于特定后端的适配能力，不会自动覆盖 SGLang、TensorRT-LLM 或其他版本；生产部署前必须逐一核对所选后端版本的兼容矩阵。
 
 同节点可以走 CUDA IPC/NVLink 等路径，跨节点通常需要 RDMA-capable fabric 与正确 device plugin/网络配置。传输 backend 的选择是 NIXL 层问题，P/D request 生命周期属于 runtime。
 
@@ -290,25 +291,21 @@ KVBM 关心：
 
 ## 多层 KV 的价值与代价
 
-设请求有可复用前缀 $H$ 和未计算后缀 $U$，从某层加载前缀的 KV 耗时：
+从慢速存储层取回 KV 并不是无代价的：系统需要先查索引（$T_{\text{lookup}}$），再从远端/SSD/CPU 拉取块数据（$T_{\text{load}}$），最后载入 GPU HBM（$T_{\text{onboard}}$），才能省下前缀重算。
 
-$$
-T_{load}(tier,H)
-$$
-
-令 $f(H,U)$ 表示固定模型、硬件、批次下的增量 prefill 时间；即使前缀已缓存，后缀 query 仍需访问它。完全重算与复用后的计算成本分别是：
+设请求有 $H$ 个可复用前缀 token 和 $U$ 个未计算后缀 token，令 $f(H,U)$ 表示在固定模型、硬件与批次条件下，已有 $H$ 个前缀 KV 时计算 $U$ 个新 token 的增量 prefill 时间。完全重算与复用前缀后的计算耗时分别是：
 
 $$
 f(0,H+U),\qquad f(H,U)
 $$
 
-只有：
+注意，复用省下的时间是 $f(0,H+U)-f(H,U)$，而不是孤立计算前 $H$ 个 token 的时间 $f(0,H)$——因为后缀 query 在做注意力计算时，仍然要读取历史 $H$ 个 token 的 K/V。在两路径排队时间相同、且 $T_{\text{load}}$ 与 $T_{\text{onboard}}$ 对应互不重叠的搬运阶段时，只有满足：
 
 $$
-T_{lookup}+T_{load}+T_{onboard}+f(H,U)<f(0,H+U)
+T_{\text{lookup}}+T_{\text{load}}+T_{\text{onboard}}+f(H,U)<f(0,H+U)
 $$
 
-复用才在这个简化模型下降低 TTFT。这里假定两条路径的公共排队和后续工作相同、load 与 onboard 不重复计同一段搬运；若 worker 不同或存在重叠，要比较包含各自排队的实测关键路径。命中 SSD/remote storage 不一定比短 prompt 重算快，也不能把孤立计算前 $H$ 个 token 的时间直接当作必然节省量。
+复用慢层 KV 才能真正降低 TTFT。如果候选 worker 不同，或者搬运与计算存在流水线重叠，就应以包含各自排队在内的实测关键路径为准；对短 prompt 而言，直接重算往往比跨 SSD 或远端存储拉取 KV 更快。
 
 多层 cache 还要决定：
 
@@ -325,7 +322,7 @@ $$
 
 通用 HPA 常用 CPU/GPU utilization 或 request count。LLM 服务真正约束的是 TTFT 与 ITL，它们受序列长度、KV capacity、P/D queue 和 transfer 共同影响。
 
-两个流量窗口即使 request/s 相同：
+两个流量窗口即使每秒请求数（RPS）相同，但输入序列长度（ISL，Input Sequence Length）与输出序列长度（OSL，Output Sequence Length）组合不同，瓶颈就会彻底反转：
 
 ```text
 Window A: ISL 500,  OSL 2000  → Decode-heavy
@@ -361,21 +358,21 @@ Kubernetes/runtime connector applies scaling
 更完整的 workload vector 是：
 
 $$
-W_t=(\lambda_t,
-E[ISL_t],E[OSL_t],
-Q_{P,t},U_{KV,D,t},
-TTFT_t,ITL_t)
+W_t=\bigl(\lambda_t,
+E[\text{ISL}_t],E[\text{OSL}_t],
+Q_{P,t},U_{\text{KV},D,t},
+\text{TTFT}_t,\text{ITL}_t\bigr)
 $$
 
 其中：
 
-- $\lambda$：到达率；
-- ISL/OSL：输入/输出长度分布；
-- $Q_P$：prefill queue/token work；
-- $U_{KV,D}$：decode active KV utilization；
-- TTFT/ITL：实际 SLO 反馈。
+- $\lambda_t$：当前窗口的请求到达率；
+- $E[\text{ISL}_t], E[\text{OSL}_t]$：输入/输出序列长度统计特征；
+- $Q_{P,t}$：prefill 队列与待算 token 工作量；
+- $U_{\text{KV},D,t}$：decode 池活跃 KV 显存利用率；
+- $\text{TTFT}_t, \text{ITL}_t$：实测 SLO 延迟反馈。
 
-Planner 可以用预部署 profile/AIConfigurator 的性能模型估计不同拓扑，也可以用在线观测校正预测。目标不是让所有 GPU 100% 利用，而是在 SLA 与成本之间选择容量。
+Planner 可以结合预部署 profile 与配置寻优工具 AIConfigurator 提供的性能模型来评估不同拓扑，再用在线观测误差持续校正预测。目标不是把所有 GPU 推到 100% 利用率，而是在 SLA 达标与资源成本之间取得平衡。
 
 ## 扩缩容延迟让控制器必须预测
 
@@ -418,7 +415,7 @@ DynamoGraphDeployment
 Pods / Services / EndpointSlices / worker metadata
 ```
 
-多节点 tensor/pipeline/expert parallel worker 不是一组可以任意独立重启的 Pod。它们需要 gang scheduling、共同 readiness 和 topology-aware placement。Dynamo 文档中的 Grove/PodClique 一类资源用于表达这些 worker group 和 scaling group。
+多节点 tensor/pipeline/expert parallel worker 不是一组可以任意独立重启的 Pod。它们需要成组调度（gang scheduling）、共同 readiness 和拓扑感知放置（topology-aware placement）。Dynamo 文档中的 Grove/PodClique 一类资源正是用于表达这些 worker group 和扩缩容单元。
 
 这里的关键原则是：**扩的是一个可工作的分布式 instance，而不是零散 GPU Pod 数。** 只启动部分 rank 的 replica 会占用资源却无法接收请求。
 
@@ -436,7 +433,7 @@ Connector/integration 至少要适配：
 - health、metrics 与 graceful drain；
 - structured output、LoRA、speculative decode 等能力。
 
-现行架构既有 integrated backend（Dynamo worker 与 engine 同进程），也探索 sidecar 连接 stock engine 的方式。同进程能深度访问 KV 与 scheduler，升级耦合更强；sidecar 隔离版本并复用原生 server，能暴露的内部状态较少。
+现行架构既有 integrated backend（Dynamo worker 与 engine 同进程），也探索 sidecar 连接原生引擎（stock engine）的方式。同进程能深度访问 KV 与 scheduler，升级耦合更强；sidecar 隔离版本并复用原生 server，能暴露的内部状态较少。
 
 所以选择 backend 时应查对应版本的 feature/compatibility matrix，而不是只看首页列出的名称。
 
@@ -475,7 +472,7 @@ Planner/Operator 短暂不可用时，现有 request path 应尽量继续运行�
 
 ### Overload
 
-故障减少容量时，盲目继续接收会把排队扩散到全部 worker。load shedding/admission control 应在 deadline 已不可满足前拒绝或降级，而不是让请求超时后才释放资源。
+故障减少容量时，盲目继续接收会把排队扩散到全部 worker。负载脱落（load shedding）与准入控制（admission control）应在请求 deadline 已不可满足前快速拒绝或降级，而不是等请求排到超时后才白白释放资源。
 
 ## Dynamo 与 llm-d 的边界
 
@@ -576,7 +573,7 @@ GPU-hours and cost per qualified request
 
 ### 6. 最后启用 Planner 自动应用
 
-先让 Planner shadow mode 输出建议，与人工 capacity model 对比；误差可控后再自动 scale-up，最后谨慎开放 scale-down。所有变更都要有上下限和回滚。
+先让 Planner 以影子模式（shadow mode，只输出扩缩容建议而不实际执行变更）运行，与人工 capacity model 对比；误差可控后再自动 scale-up，最后谨慎开放 scale-down。所有变更都要有上下限和回滚。
 
 这种顺序让每层的正确性和收益可归因。一次性部署完整 stack，遇到 TTFT 波动时很难知道是 Router、KV、transfer、Planner 还是 engine。
 

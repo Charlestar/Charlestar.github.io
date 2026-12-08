@@ -3,7 +3,7 @@ layout: post
 title: "FairBatching：面向 LLM 推理的公平批次形成"
 subtitle: "从延迟契约、进度余量到 Prefill Admission Budget"
 date: 2026-05-17 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -19,7 +19,7 @@ FairBatching 讨论的是一个更具体的问题：**当 prefill 与 decode 同
 
 这篇文章沿着一次真实调度决策展开。先建立延迟指标，再解释固定优先级为什么会失效，最后还原 FairBatching 的 deadline、slack、批次时间预算和 Prefill Admission Budget。
 
-> FairBatching 目前来自 2025 年 10 月提交的研究预印本，论文原型基于 vLLM 0.10.1.1。下文会区分论文提出的机制、便于理解的示例，以及当前 vLLM 已公开的能力，避免把研究原型误写成稳定 API。
+> FairBatching 出自 2025 年 10 月提交的研究预印本，论文原型基于 vLLM 0.10.1.1。下文将清晰区分论文机制、教学示例与当前 vLLM 公开能力，方便结合实际版本评估落地路径。
 
 ## 从一次请求到一串 token
 
@@ -35,31 +35,29 @@ FairBatching 讨论的是一个更具体的问题：**当 prefill 与 decode 同
 - **TBT/ITL（Time Between Tokens / Inter-Token Latency）**：相邻输出 token 之间的时间；
 - **TPOT（Time Per Output Token）**：从开始生成到当前进度的平均每 token 时间。
 
-对请求 $i$，论文把第 $j$ 个输出 token 的时刻记作 $OutputTime_{i,j}$，到达时刻记作 $ArrivalTime_i$。于是：
+对请求 $i$，论文把第 $j$ 个输出 token（从 $j=0$ 开始计数）的产出时刻记作 $\mathrm{OutputTime}_{i,j}$，到达时刻记作 $\mathrm{ArrivalTime}_i$。于是首 token 延迟为：
 
 $$
-TTFT_i = OutputTime_{i,0} - ArrivalTime_i
+\mathrm{TTFT}_i = \mathrm{OutputTime}_{i,0} - \mathrm{ArrivalTime}_i
 $$
 
-相邻 token 间隔为：
+对于后续生成的每个 token（$j \ge 1$），相邻 token 间隔为：
 
 $$
-TBT_{i,j} = OutputTime_{i,j} - OutputTime_{i,j-1}
+\mathrm{TBT}_{i,j} = \mathrm{OutputTime}_{i,j} - \mathrm{OutputTime}_{i,j-1}
 $$
 
 TTFT 描述“多久开始回答”，TBT 描述“回答是否卡顿”，TPOT 则描述请求从整体上是否跟得上目标进度。三者不能互相替代。
 
 ## 冲突发生在同一个 GPU 批次里
 
-假设某一时刻队列中有三个请求：
+用一个简化的假设场景来看清冲突。假设某一时刻队列中有三个请求：
 
 | 请求 | 当前状态 | 延迟目标 | 眼前风险 |
 | --- | --- | --- | --- |
 | $P$ | 等待 8K token 的 prefill | TTFT 不超过 500 ms | 再不执行就会超时 |
 | $D_1$ | 已输出 20 个 token | 平均每 50 ms 一个 token | 已经领先目标进度 |
 | $D_2$ | 刚输出第一个 token | 平均每 50 ms 一个 token | 余量较少 |
-
-这是用于解释的假设场景，不是论文实验数据。
 
 如果调度器永远优先 decode，$D_1$ 与 $D_2$ 会很流畅，但 $P$ 的 TTFT 可能不断增长。如果立即执行完整的 8K prefill，$P$ 可以开始生成，两个 decode 请求却可能出现明显停顿。
 
@@ -81,7 +79,7 @@ TTFT 描述“多久开始回答”，TBT 描述“回答是否卡顿”，TPOT 
 
 这能保护流式输出，却存在一个容易忽略的问题：**decode 请求可能在空闲时期提前积累了大量进度，而固定优先级不会把这部分“领先”让给新到达的 prefill。**
 
-回到前面的例子。假设 $D_1$ 的目标是平均每 50 ms 生成一个 token，但在过去 500 ms 内已经生成了 20 个 token。它相当于领先了约 10 个 token。此时短暂放慢 $D_1$，未必会破坏它的整体延迟契约；若调度器仍机械地每轮优先它，$P$ 就可能在本可利用的余量面前违反 TTFT。
+回到前面的例子。假设 $D_1$ 的目标是平均每 50 ms 生成 1 个 token，但它在过去 500 ms 内已经生成了 20 个 token——按目标节奏原本约需 1000 ms，现已提前了约 500 ms，相当于领先约 10 个 token 的进度。此时短暂放慢 $D_1$，未必会破坏它的整体延迟契约；若调度器仍机械地每轮优先它，$P$ 就可能在本可利用的余量面前违反 TTFT。
 
 FairBatching 所说的 prefill starvation，重点正是这种**没有利用历史进度造成的等待**，而不是系统永远不执行 prefill 的字面意义。
 
@@ -111,30 +109,30 @@ token 3: 150 ms
 
 ## 用时间包络描述服务目标
 
-设请求 $i$ 的 TTFT 目标为 $ttft\_slo_i$，之后每个输出 token 的平均时间目标为 $tpot\_slo_i$。为避免序号产生 off-by-one，下面严格沿用调度器的零基 output index：$j=0$ 表示第 1 个输出 token，$j=1$ 表示第 2 个。索引为 $j$ 的 token deadline 是：
+设请求 $i$ 的到达时刻为 $a_i$，TTFT 服务等级目标（SLO）为 $S^{\text{TTFT}}_i$（对应字段 `ttft_slo`），之后每个输出 token 的平均时间目标为 $S^{\text{TPOT}}_i$（对应字段 `tpot_slo`）。为避免序号产生 off-by-one 误差，下面严格沿用调度器的零基输出索引：$j=0$ 表示第 1 个输出 token，$j=1$ 表示第 2 个。索引为 $j$ 的 token 截止时刻（deadline）定义为：
 
 $$
-token\_ddl_{i,j}
-= arrival_i + ttft\_slo_i + tpot\_slo_i \cdot j
+\mathrm{token\_ddl}_{i,j}
+= a_i + S^{\text{TTFT}}_i + S^{\text{TPOT}}_i \cdot j
 $$
 
-这条直线就是请求的进度包络。请求当前需要生成的下一个 token 对应一个 deadline，距离这个 deadline 的时间为：
+这条直线就是请求的进度包络。若请求 $i$ 下一个待生成的输出 token 索引为 $j$，其当前截止时刻记为 `request_ddl`（即上式中的第 $j$ 项 `token_ddl`；等待 prefill 的请求对应 $j=0$，即首 token deadline）。当前时刻距离这个 deadline 的剩余时间，就是进度余量（slack）：
 
 $$
-slack_i = request\_ddl_i - current\_time
+\mathrm{slack}_i = \mathrm{request\_ddl}_i - \mathrm{current\_time}
 $$
 
-- slack 很小或为负，请求接近或已经违反目标；
-- slack 很大，请求此前进展较快，可以暂时把资源让给更紧迫的工作；
-- 每成功生成一个 token，下一个 deadline 沿包络向后移动一个 TPOT。
+- slack 很小或为负，说明请求已接近或超出目标包络；
+- slack 很大，说明请求此前进展较快，可以暂时把计算资源让给更紧迫的工作；
+- 每成功生成一个 token，下一个 deadline 就沿包络向后移动一个 $S^{\text{TPOT}}_i$。
 
-假设请求在 0 ms 到达，TTFT 目标为 300 ms，TPOT 目标为 50 ms。第 1 个输出 token 的索引是 $j=0$，deadline 为 300 ms；第 6 个输出 token 的索引是 $j=5$，所以 deadline 是：
+举个具体例子：假设请求在 0 ms 到达，$S^{\text{TTFT}}_i = 300\ \text{ms}$，$S^{\text{TPOT}}_i = 50\ \text{ms}$。第 1 个输出 token 的索引是 $j=0$，deadline 为 300 ms；第 6 个输出 token 的索引是 $j=5$，对应 deadline 为：
 
 $$
 300 + 5 \times 50 = 550\ \text{ms}
 $$
 
-若前 6 个 token 已经完成，调度器接下来要生成的是第 7 个 token，此时 $next\_output\_idx=6$，对应 deadline 为 600 ms。若当前时间为 430 ms，它还有 170 ms slack。即使它在本轮没有被调度，只要之后仍能在包络内追上，就不等于体验目标已经受损。
+若前 6 个 token 已经完成，调度器接下来要生成第 7 个 token，此时零基索引 $j=6$（代码中的 `next_output_idx = 6`），对应 deadline 为 600 ms。如果当前时间为 430 ms，它还握有 $600 - 430 = 170\ \text{ms}$ 的 slack。即使本轮暂时不调度它，只要后续仍能在包络内追上，就不等于整体体验契约受损。
 
 这种定义把公平从“每一轮都分到相同资源”改成了“每个请求都沿着自己的延迟契约推进”。
 
@@ -142,53 +140,53 @@ $$
 
 仅用 `max_num_batched_tokens` 限制批次并不够。相同的新 token 数，在不同上下文长度下可能有完全不同的执行时间：
 
-- FFN 和投影层的成本主要随本轮新 token 数增加；
-- attention 还要读取历史 KV，成本受上下文总长度影响；
-- 模型、并行方式和 GPU 会改变两部分的比例。
+- FFN（前馈网络）和投影层的成本主要随本轮新 token 数增加；
+- attention 还要读取历史 KV Cache，成本受上下文总长度影响；
+- 模型结构、并行方式和 GPU 型号会改变两部分的比例。
 
 FairBatching 使用一个经过离线 profiling 校准的线性估计器：
 
 $$
-batch\_time = a
-+ b \cdot total\_new\_tokens
-+ c \cdot total\_context
+\mathrm{batch\_time} = a
++ b \cdot \mathrm{total\_new\_tokens}
++ c \cdot \mathrm{total\_context}
 $$
 
-其中 `total_new_tokens` 表示批次中新处理的 prefill/decode token 总量，`total_context` 汇总与 attention 相关的上下文规模，$a,b,c$ 则由具体部署环境拟合。
+其中 `total_new_tokens` 表示批次中新处理的 prefill/decode token 总量，`total_context` 汇总与 attention KV 读取相关的上下文总规模；回归系数 $a, b, c$ 由具体部署环境拟合得到——直觉上，$a$ 对应每步的固定开销（调度、kernel 启动与权重读取基线），$b$ 对应每个新 token 的计算成本，$c$ 对应上下文 KV 读取成本。
 
-它不是宣称所有内核都严格线性，而是在调度热路径中用一个足够便宜的模型回答：**再加入这个请求后，批次是否还能在紧迫请求的 deadline 前结束？**
+它并不是宣称所有 GPU kernel 都严格线性，而是在调度热路径中用一个极低开销的模型回答：**再加入这个请求后，本轮批次预计是否还能在紧迫请求的 deadline 前结束？**
 
-线上若更换 GPU、量化格式、并行策略或 attention backend，都应重新校准，而不能直接沿用另一套环境的系数。
+线上若更换 GPU、量化格式、并行策略或 attention backend，都应重新校准系数，而不能直接沿用另一套环境的拟合结果。
 
 ## 自适应确定本轮时间预算
 
-在形成批次前，调度器先查看所有 decode 请求的 slack。论文给出的初始时间预算可概括为：
+在形成批次前，调度器先查看所有正在运行的 decode 请求的 slack。论文给出的初始时间预算可概括为：
 
 $$
-init\_time\_budget =
+\mathrm{init\_time\_budget} =
 \max\left(
-\min_i slack_i,
-\min_i tpot\_slo_i
+\min_i \mathrm{slack}_i,\
+\min_i S^{\text{TPOT}}_i
 \right)
 $$
 
-第一项让预算感知最紧迫 decode 的剩余 slack，第二项则给预算设置下限，避免批次被切得极碎。因为二者取的是 **max**，这并不是硬 deadline 保证：若最小 slack 为 10 ms、最小 TPOT SLO 为 50 ms，预算仍为 50 ms，已经超过前者。论文在这里权衡 SLO 紧迫度与有效执行粒度；执行时间预测误差还会带来额外违约风险。
+第一项让预算感知最紧迫 decode 的剩余 slack，第二项则用最小 TPOT SLO 给预算托底：因为如果某条请求已经轻微逾期（最小 slack 很小甚至为负），强行把预算压到 $\min_i \mathrm{slack}_i$ 会让批次时间预算归零、拖垮整个调度循环；设下限既避免批次被切得过碎，又配合后续“紧迫 decode 优先”顺序让最紧急的请求排在最前面。由于二者取的是 **max**，它本质上是柔性的效率与紧迫度权衡，而非硬实时 deadline 保证——例如最小 slack 为 10 ms、最小 TPOT SLO 为 50 ms 时，预算仍会取 50 ms（已超过前者），且执行时间预测误差也会带来额外违约风险。
 
-这不是一个固定的 prefill 比例：
+由此得到的不是静态 prefill 比例，而是随负载自适应伸缩的时间预算：
 
 - decode 请求普遍领先时，时间预算变大，可以接纳更多 prefill；
-- 某个 decode 接近 deadline 时，预算收紧；
-- 极端高负载下 slack 普遍不足，策略自然趋近 decode 优先，以保护已有请求。
+- 某个 decode 接近 deadline 时，预算自动收紧；
+- 极端高负载下 slack 普遍不足，策略自然趋近 decode 优先，优先保护已有请求。
 
 ## 一个批次怎样形成
 
 FairBatching 把候选工作分成三组：
 
-1. **紧迫 decode**：slack 已小到需要优先保护；
-2. **prefill**：等待建立 KV Cache的新请求或尚未完成的 prefill chunk；
-3. **非紧迫 decode**：已经积累一定进度余量的生成请求。
+1. **紧迫 decode**：slack 已小到经不起本轮跳过，需要立即保护；
+2. **prefill**：等待建立 KV Cache 的新请求或尚未完成的 prefill chunk；
+3. **非紧迫 decode**：已经积累足够进度余量的生成请求。
 
-组内按 slack 从小到大排序，然后依次尝试加入批次：先紧迫 decode，再 prefill，最后用剩余时间接纳非紧迫 decode。每加入一项，都用执行时间模型重新估计批次是否超过预算与系统容量。
+组内按 slack 从小到大排序，然后依次尝试加入批次：先紧迫 decode，再 prefill，最后用剩余时间接纳非紧迫 decode。每加入一项，都用执行时间模型重新估计批次是否超过预算与显存容量。
 
 下面的伪代码只表达论文机制，不对应当前 vLLM 的可复制接口：
 
@@ -223,9 +221,11 @@ def form_batch(running_decodes, waiting_prefills, capacity):
     return batch
 ```
 
-这里为 prefill 设置的 `next_deadline` 是首 token deadline，为 decode 设置的则是下一输出 token deadline；所有 slack 都使用同一份 `step_now`。`form_prefill_only_batch` 是教学占位函数：在没有 decode 时，按 prefill 的 deadline、chunk 和容量约束形成批次，队列为空返回空批次，不能对空 decode 集合求最小值。它不是论文或 vLLM 的公开函数。
+为什么划分紧迫与非紧迫 decode 的阈值是 `time_budget + min_tpot`？直觉很直接：如果某条 decode 在本轮被跳过，本轮执行最多会消耗 `time_budget`，而它要在下一轮补上这个 token 至少还要留出约 `min_tpot` 的余量。因此，只有满足 `slack(req) >= time_budget + min_tpot` 的请求才经得起本轮暂缓；低于这个阈值的请求必须立刻归入 `urgent` 优先保护。
 
-真实实现不会如此简短。它还需要处理 chunk 大小、KV block 分配、抢占、已计算 token 数、并行 worker 同步和空批次等边界。这里最重要的是三段顺序背后的含义：
+上面的代码里，`waiting_prefills` 的 `next_deadline` 对应首 token deadline，`running_decodes` 的则对应下一输出 token deadline，所有 slack 均基于同一份 `step_now` 计算；`form_prefill_only_batch` 示意无 decode 时的纯 prefill 批次构造（按 deadline、chunk 与容量约束填充，队列为空时返回空批次），避免对空 decode 集合求最小值。
+
+真实实现不会如此简短：对于等待中的长 prefill，调度器会按剩余 `time_budget` 切出合适大小的 chunk，而不是整段要么全进要么全拒；同时还必须处理 KV block 分配、抢占、已计算 token 数、并行 worker 同步与空批次等边界。这里最重要的是三段顺序背后的含义：
 
 - 先守住已经接近违约的生成请求；
 - 再让等待首 token 的请求使用可消费的余量；
@@ -287,7 +287,7 @@ PAB 可以被理解为“本实例此刻对新 prompt 的可承诺容量”，�
 
 ### 对照策略
 
-- FCFS；
+- FCFS（先来先服务）；
 - prefill-first；
 - decode-first；
 - chunked prefill 的固定 token budget；

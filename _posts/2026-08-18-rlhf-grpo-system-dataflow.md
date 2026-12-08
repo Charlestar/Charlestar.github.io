@@ -3,7 +3,7 @@ layout: post
 title: "RLHF/GRPO 系统数据流：一次训练迭代里四类模型怎样协作"
 subtitle: "从 Policy Snapshot、Rollout 与 Reward，到 Advantage、参数更新和一致性边界"
 date: 2026-08-18 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,7 +13,7 @@ mathjax: true
 tags: [分布式训练, LLM推理, 工程实践]
 ---
 
-监督微调的数据流很直接：读取一批 token，执行 Forward/Backward，更新一次参数。到了 RLHF 或基于可验证奖励的 GRPO，训练程序突然同时出现 Actor、Rollout、Reference、Reward、Critic 等名字，GPU 也不再只做训练：同一份策略参数可能先以 FSDP shards 存在于训练引擎，再以 Tensor Parallel 权重进入推理引擎，生成结果随后被多个只做 Forward 的模型重复读取，最后才回到 Actor 参与反向传播。
+监督微调（SFT）的数据流很直接：读取一批 token，执行 Forward/Backward，更新一次参数。到了 RLHF（基于人类反馈的强化学习）或基于可验证奖励的 GRPO，训练程序突然同时出现 Actor、Rollout、Reference、Reward、Critic 等多个角色，GPU 也不再只做训练：同一份策略参数可能先以 FSDP（全分片数据并行）分片存在于训练引擎，再重排为张量并行（TP）权重进入推理引擎；生成结果随后被多个只做前向计算的模型重复读取，最后才回到 Actor 参与反向传播。
 
 表面上，这是“多放了几份模型”；实质上，它是一张带版本语义的分布式数据流图：
 
@@ -38,9 +38,9 @@ prompt
 
 ## 先把 RLHF 看成一张分布式数据流图
 
-传统 RL 可以画成 Actor 与 Environment 交互、Critic 估值、Optimizer 更新的图。LLM 把图中每个“小网络节点”放大成了一个分布式程序：Actor 训练可能使用 DP、TP、PP、FSDP 或 ZeRO；Rollout 可能使用另一组 TP/PP 和 Continuous Batching；Reward、Reference 与 Critic 又各有自己的模型大小、吞吐模式和显存压力。
+传统 RL 可以画成 Actor 与 Environment 交互、Critic 估值、Optimizer 更新的图。LLM 把图中每个“小网络节点”放大成了一个分布式程序：Actor 训练可能组合使用数据并行（DP）、张量并行（TP）、流水线并行（PP）以及 FSDP 或 ZeRO；Rollout（采样生成）可能使用另一组 TP/PP 和连续批处理（Continuous Batching，请求完成后立即腾出槽位接纳新请求）；Reward、Reference 与 Critic 又各有自己的模型规模、吞吐模式和显存压力。
 
-HybridFlow 对这个问题的概括很准确：RLHF 图中的节点是分布式 LLM computation，边则可能是不同并行布局之间的 many-to-many data resharding。于是系统有两个尺度：
+HybridFlow（后来演化为 verl 框架的核心架构论文）对这个问题的概括很准确：RLHF 图中的节点是分布式 LLM 计算，边则往往对应不同并行布局之间的多对多数据重分片（many-to-many data resharding）。于是系统有两个尺度：
 
 - **图内节点**负责一次完整的分布式 Forward、Generation 或 Update；
 - **图间控制器**负责依赖顺序、资源映射、数据重分片和失败处理。
@@ -83,13 +83,13 @@ Rollout 做的是推理，但目标不是服务用户：它生产的是训练数
 
 ### Reference 是约束坐标系，不是 Old Policy
 
-Reference policy 常由 SFT 初始模型复制而来，用于衡量当前策略偏离初始行为分布的程度。对 response token $a_t$，系统需要得到：
+Reference policy 常由 SFT 初始模型复制而来，用于衡量当前策略偏离初始行为分布的程度。对第 $t$ 个 response token $a_t$ 及其前文上下文状态 $s_t$（由 prompt 与已生成前缀 $a_{<t}$ 构成），系统需要得到：
 
 $$
 \log \pi_{ref}(a_t\mid s_t)
 $$
 
-它通常只做 teacher-forced Forward，不需要 KV Cache 长期驻留，也不持有 optimizer。Reference 是否永久冻结取决于算法；例如原始 DeepSeekMath 的 iterative GRPO 会在外层迭代更新 reference。无论采用哪种方案，更新节奏都必须是显式配置，不能由 worker 重启或权重加载顺便决定。
+它通常只做 teacher-forced Forward——即把完整的 prompt 与 response 拼成整条序列一次性并行前向计算各位置概率，而不是逐 token 自回归解码，因此不需要长期驻留 KV Cache，也不持有 optimizer。Reference 是否永久冻结取决于算法；例如原始 DeepSeekMath 的 iterative GRPO 会在外层迭代更新 reference。无论采用哪种方案，更新节奏都必须是显式配置，不能由 worker 重启或权重加载顺便决定。
 
 ### Reward 把行为结果变成训练信号
 
@@ -125,7 +125,7 @@ $$
 \right)
 $$
 
-其中 $\pi_{\theta_{old}}$ 是产生这批 response 的 behavior policy。在同步 PPO 或原始 GRPO 中，每轮采样开始前通常执行一次精确快照 $\pi_{\theta_{old}}\leftarrow\pi_\theta$，随后在这批 experience 的生成和全部 update epochs 内保持不变。Actor 开始更新后，两者才产生差异；这里不是 EMA，也不表示允许一个含混的渐进同步过程。
+其中 $\pi_{\theta_{old}}$ 是产生这批 response 的行为策略（behavior policy）。在同步 PPO 或原始 GRPO 中，每轮采样开始前通常执行一次精确快照 $\pi_{\theta_{old}}\leftarrow\pi_\theta$，随后在这批经验的生成和全部 update epochs 内保持冻结；只有当 Actor 开始参数更新后，两者才产生差异。也就是说，$\pi_{\theta_{old}}$ 是一次离散冻结的快照版本，而非用指数移动平均（EMA）缓慢追赶的平滑副本，更不允许在同步途中处于模糊的半更新状态。
 
 Reference $\pi_{ref}$ 则服务于 KL regularization。先定义采样 action 上的有符号 log-ratio：
 
@@ -152,7 +152,7 @@ $$
 =D_{KL}(p\Vert q)
 $$
 
-因为第一项的期望为 $\sum_a q(a)=1$。但 rollout 来自 $\pi_{old}$，多轮更新后一般已有 $\pi_\theta\ne\pi_{old}$，此时直接在旧样本上取平均，不再严格无偏估计当前策略的这个 KL。固定状态下可以用 $p/\pi_{old}$ 做 importance weighting 来恢复上述期望，前提是支持集覆盖；这又不等于自动修复整条轨迹的状态分布或得到相同的梯度估计。原始 [DeepSeekMath §4.1.1、Algorithm 1](https://arxiv.org/html/2402.03300v3#S4.SS1.SSS1)把该项用于旧 rollout 上的 GRPO surrogate，理解原算法时应保留这层区别，不擅自把它改成另一种 loss。
+因为第一项的期望为 $\sum_a p(a)\frac{q(a)}{p(a)}=\sum_a q(a)=1$，与末尾的 $-1$ 抵消后正好剩下 $D_{KL}(p\Vert q)$。但 rollout 样本来自 $\pi_{\theta_{old}}$，经过多轮 minibatch 更新后通常已有 $\pi_\theta\ne\pi_{\theta_{old}}$，此时直接在旧样本上取平均，不再严格无偏估计当前策略的这个 KL。在固定状态下，虽然可以用 $p/\pi_{\theta_{old}}$ 做重要性加权来恢复单步期望（前提是支持集覆盖），但这并不能自动消除整条轨迹上的状态分布偏移，也不会产生与重采样等价的梯度估计。原始 [DeepSeekMath §4.1.1、Algorithm 1](https://arxiv.org/html/2402.03300v3#S4.SS1.SSS1) 正是直接把该项作为旧 rollout 上的 GRPO surrogate 正则项来使用；复现原算法时应忠实保留这一设计口径，并在需要替换成其他 KL 形式时明确按新目标验证。
 
 这个非负估计量与有符号的 $\ell_t$ 不能互换。两条路径都依赖 reference log-prob，但 shaping 的位置和优化目标不同。现在再看 old 与 reference 的职责：
 
@@ -231,17 +231,17 @@ PPO 可以每个 prompt 只采一条，也可以采多条，但它不天然要�
 
 Rollout 结束后应保留 response tokens 与必要的行为统计，通常不应把生成 KV 当作训练数据跨阶段搬运。Actor、Reference 与 Critic 通常会对完整 token 序列执行 teacher-forced Forward；神经 Reward Model 可能按自己的 tokenizer 重新编码后 Forward，而规则、verifier 或 environment 则读取各自的语义输入与执行记录。它们都不需要直接复用 rollout KV；搬运整份 KV 不但代价高，还会把推理引擎的 layer layout 和精度细节泄漏到训练协议中。
 
-此外，权重更新后旧 KV 必须失效。即使 prompt token 完全相同，KV 也是具体 policy version 的函数：
+此外，权重更新后旧 KV 必须失效。即使 prompt token 完全相同，对长度为 $t$ 的已处理前缀 $x_{\le t}$ 而言，KV Cache 本质上是具体策略权重 $\theta_v$ 的确定性函数：
 
 $$
 KV = f_{\theta_v}(x_{\le t})
 $$
 
-把 $\theta_v$ 产生的 KV 交给 $\theta_{v+1}$ 延续 decode，会构造一个不存在于任何完整模型中的混合执行。Prefix Cache、远端 KV Store 和本地 block cache 都要参与 version invalidation。
+把 $\theta_v$ 产生的 KV 交给 $\theta_{v+1}$ 延续 decode，相当于前半段用旧模型投影、后半段用新模型计算注意力，会构造一个不存在于任何完整模型中的混合执行。Prefix Cache、远端 KV Store 和本地 block cache 都要参与 version invalidation。
 
 ## 阶段四：Reward Evaluation 需要保留可解释的分量
 
-最简单的 outcome reward 对整条 response 返回一个 scalar：
+最简单的 outcome reward 对整条 prompt $q$ 及其第 $i$ 条候选回答 $o_i$ 返回一个标量分：
 
 $$
 R_i=r_\phi(q,o_i)
@@ -287,7 +287,7 @@ Reference 与 Actor 如果结构相同，可以通过 LoRA base、权重共享�
 
 ## 阶段六：PPO Critic 怎样产生 Values 与 Returns
 
-Critic 对序列状态 $s_t=(q,o_{<t})$ 预测 $V_\psi(s_t)$。令 $d_t=1$ 表示该 action 后到达真正的 terminal，配合每步 reward $r_t$，GAE 可写成：
+Critic 对序列状态 $s_t=(q,o_{<t})$（其中 $q$ 为 prompt，$o_{<t}$ 为已生成的回答前缀）预测价值 $V_\psi(s_t)$。令 $d_t=1$ 表示执行第 $t$ 步动作后到达真正的终止态（terminal），配合每步 reward $r_t$、折扣因子 $\gamma\in(0,1]$ 与平滑系数 $\lambda\in[0,1]$（用于折中估计偏差与方差），广义优势估计（GAE）从序列末尾向前递推：
 
 $$
 \delta_t
@@ -299,7 +299,7 @@ A_t^{GAE}
 =\delta_t+\gamma\lambda(1-d_t)A_{t+1}^{GAE}
 $$
 
-return target 则可写成：
+其中 $\delta_t$ 是一步时序差分残差（TD residual），表示“实际获得的即时奖励加后续估值”相对当前基线 $V_\psi(s_t)$ 的意外惊喜。对应的价值训练目标（return target）可写成：
 
 $$
 \hat{R}_t=A_t^{GAE}+V_\psi(s_t)
@@ -313,7 +313,7 @@ Critic update 与 Actor update 可以使用不同 micro-batch size，因为二�
 
 ## 阶段七：PPO Actor Update 实际读取哪些字段
 
-对每个有效 response token，clipped surrogate objective 为：
+对每个有效 response token，PPO 的截断替代目标（clipped surrogate objective，训练时最小化其负值）为：
 
 $$
 L_t^{clip}(\theta)
@@ -323,6 +323,8 @@ L_t^{clip}(\theta)
 \operatorname{clip}(\rho_t(\theta),1-\epsilon,1+\epsilon)A_t
 \right)
 $$
+
+其中 $\epsilon$ 是截断阈值（常见取 $0.1$–$0.2$）。取 $\min$ 的直觉很明确：当优势 $A_t>0$ 时，策略应提高该动作概率，但比率超过 $1+\epsilon$ 后的收益会被截平；当 $A_t<0$ 时，比率低于 $1-\epsilon$ 后的增益同样被截平，从而防止单批经验把策略拉得过远。
 
 Actor update 至少读取 `input_ids`、position/attention 信息、`response_mask`、`old_log_probs` 与 `advantages`。若 KL 已在 reward shaping 阶段进入 returns，这里读取的是已处理后的 advantage；若 KL 直接进入 loss，还需要 `ref_log_probs`，并按选定的 estimator 单独计算 regularization。Actor 以当前 $\theta$ 计算 `new_log_probs`，再构造 ratio、clip fraction 与 policy loss。
 
@@ -429,7 +431,7 @@ rollout layout:
 
 Actor 到 Rollout 的更新因此不是简单 `state_dict` 复制，而是 logical parameter name、global shape、训练 shard、推理 shard 与 fused layout 之间的转换。QKV fusion、gated MLP 的 gate/up 拼接、vocab padding、MoE expert placement 和 tied embedding 都需要显式规则。
 
-HybridFlow 的 3D-HybridEngine 展示了一种做法：训练和生成在同一组设备上使用不同并行组，通过参数重分片切换阶段。verl 也把 trainer-to-rollout update 视为显式的 engine/checkpoint transfer 阶段，而不是普通的 `state_dict` 复制；具体 worker 与 sharding-manager 名称在不同版本间已有变化，因此部署文档还应固定框架版本或源码 commit。无论框架名称如何，正确性条件相同：Rollout version 的每个 logical tensor 都必须来自同一个 committed Actor version。
+HybridFlow 的 3D-HybridEngine 展示了一种做法：训练和生成在同一组设备上使用不同并行组，通过参数重分片切换阶段。verl 也把 trainer-to-rollout update 视为显式的 engine/checkpoint transfer 阶段，而不是普通的 `state_dict` 复制；由于具体 worker 与 sharding-manager 命名在不同版本间常有演进，工程部署时应锁定框架版本或源码 commit。无论框架接口如何演变，正确性条件始终一致：Rollout version 的每个 logical tensor 都必须来自同一个 committed Actor version。
 
 ## 参数、Optimizer、Gradient、KV 与 Experience 的生命周期
 
@@ -539,15 +541,15 @@ $$
 T_{checkpoint,amortized}\approx\frac{C}{k}
 $$
 
-例如每 10 轮增加 100 秒 checkpoint 成本，平均每轮就是 10 秒。这个摊销项不会在“不保存的轮次”变为零；单轮实际耗时需要另一种口径。在同步阻塞保存且成本均为 $C$ 的简化条件下，令 $I_i$ 在第 $i$ 轮保存时为 $1$、否则为 $0$，则：
+例如每 10 轮增加 100 秒 checkpoint 成本，摊销到每轮就是 10 秒。这里要区分**窗口平均口径**与**单轮实际口径**：前者把周期性开销均摊进平均每轮耗时 $\bar T_{iter}$；若要分析某一轮的实际墙钟耗时，在同步阻塞保存且每次成本均为 $C$ 的简化条件下，令指示变量 $I_i$ 在第 $i$ 轮触发保存时为 $1$、否则为 $0$，则：
 
 $$
 T_{iter,i}\approx T_{base,i}+C I_i
 $$
 
-这里 $T_{base,i}$ 是该轮不含保存的阶段成本。未保存轮次的实际增量为零，保存轮次的实际增量为 $C$；先对实际时长取平均后，就不要再加一次 $C/k$。
+这里 $T_{base,i}$ 是该轮不含保存的阶段成本。未保存轮次的实际增量为零，保存轮次的实际增量为 $C$；统计窗口平均值时，若已直接对每轮实际时长 $T_{iter,i}$ 取平均，就已经包含了保存开销，不可再额外叠加一次 $C/k$。
 
-异步 checkpoint 的 $C$ 应只计入暴露在训练关键路径上的增量，例如 snapshot/staging、资源争用和等待未完成保存的 backpressure，不能直接取整个后台写盘时长。PyTorch 的 [DCP 异步保存教程](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html) 分别讨论了 staging 和后台写盘，并展示了等待前一保存任务完成再发起下一次保存的做法。若影响跨越多轮，应在覆盖完整保存周期的窗口内统计总增量再摊销，而不要强行把全部影响归给触发保存的那一轮。
+异步 checkpoint 的 $C$ 应只计入暴露在训练关键路径上的增量，例如 snapshot/staging（内存拷贝暂存）、资源争用和等待前一次未完成保存引起的背压（backpressure），而不是整个后台写盘时长。PyTorch 的 [DCP 异步保存教程](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html) 分别讨论了 staging 和后台写盘，并展示了等待前一保存任务完成再发起下一次保存的做法。若异步保存的影响跨越多轮，应在覆盖完整保存周期的窗口内统计总增量再摊销，而不要把全部影响硬算在触发保存的那一轮头上。
 
 阶段本身的重叠也必须按依赖关系建模。若 Reference、Reward 与 Critic Forward 并行，第 $i$ 轮的 $T_{prepare,i}$ 更接近各分支的最大值加上 join/transfer，而不是简单求和：
 
@@ -558,7 +560,7 @@ T_{prepare,i}
 +T_{reshard/join,i}
 $$
 
-平均准备时间应对这些逐轮关键路径取平均；一般不能把它替换成三个分支平均耗时的最大值。
+平均准备时间应对这些逐轮关键路径取平均。由于每轮拖后腿的最慢分支可能轮流出现（由 Jensen 不等式可知 $\mathbb{E}[\max(\cdot)] \ge \max(\mathbb{E}[\cdot])$），实际平均准备时间通常会大于三个分支平均耗时的最大值。
 
 Colocation 会让多个阶段串行，从而降低峰值显存但延长 critical path；Standalone 能 overlap，却可能让 Actor 等待最后一条长 rollout 或慢 reward。单看平均 GPU utilization 会掩盖这种依赖：一组 GPU 100% 忙于生成，并不说明 Actor training 没在空等。
 
@@ -589,7 +591,7 @@ Profiler timeline 应同时标注 `iteration_id`、role、policy version、sampl
 
 - policy/value loss、entropy、approximate KL 与 reference KL；
 - ratio mean/tails、clip fraction、gradient norm；
-- Actor/Critic microbatch time、collective time 与 MFU；
+- Actor/Critic microbatch time、collective time 与 MFU（模型算力利用率）；
 - optimizer overflow/skipped step；
 - rollout-to-update policy lag 与 experience age。
 

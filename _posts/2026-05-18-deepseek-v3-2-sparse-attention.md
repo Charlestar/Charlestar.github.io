@@ -3,7 +3,7 @@ layout: post
 title: "DeepSeek V3.2 稀疏注意力：Lightning Indexer 与 Top-k 选择"
 subtitle: "从 MLA 全量访问到内容相关的细粒度稀疏化"
 date: 2026-05-18 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: attention-long-context
@@ -13,7 +13,7 @@ mathjax: true
 tags: [注意力机制, KV Cache, LLM推理]
 ---
 
-长上下文让模型能够阅读完整代码库、长文档和多轮代理轨迹，也让 attention 成为越来越显眼的计算瓶颈。对长度为 $L$ 的序列，dense causal attention 需要考虑约 $L(L+1)/2$ 个 query-key 关系；序列翻倍，关系数量接近四倍。
+长上下文让模型能够阅读完整代码库、长文档和多轮代理轨迹，也让 attention 成为越来越显眼的计算瓶颈。对长度为 $L$ 的序列，dense causal attention 需要计算 $L(L+1)/2$ 个 query-key 关系；序列翻倍，关系数量接近四倍。
 
 DeepSeek V3.2 的思路不是把注意力限制在固定窗口，而是先问一个更有针对性的问题：**对当前 query 来说，历史上究竟哪些 token 值得进入正式 attention？**
 
@@ -32,14 +32,14 @@ MLA 解决“每个历史 token 保存多少 KV”，DSA 解决“当前计算�
 
 ## Dense attention 的成本从哪里来
 
-标准 attention 可以写为：
+设单个注意力头的维度为 $d$，输入矩阵 $Q, K, V \in \mathbb{R}^{L \times d}$，标准 attention 可以写为：
 
 $$
-Attention(Q,K,V)
-= Softmax\left(\frac{QK^T}{\sqrt{d}} + M\right)V
+\operatorname{Attention}(Q,K,V)
+= \operatorname{softmax}\left(\frac{QK^T}{\sqrt{d}} + M\right)V
 $$
 
-其中因果 mask $M$ 禁止 token 看到未来位置。若序列长度是 $L$，prefill 阶段的 $QK^T$ 与概率乘 $V$ 都包含 $O(L^2d)$ 量级的工作。
+其中因果掩码 $M \in \mathbb{R}^{L \times L}$ 在允许关注的位置取 $0$、在未来位置取 $-\infty$，从而禁止 token 看到后续内容。若序列长度是 $L$，prefill 阶段的 $QK^T$ 与概率乘 $V$ 都包含 $O(L^2d)$ 量级的工作。
 
 decode 阶段每次只有一个新 query，不会在单步形成完整的 $L\times L$ 矩阵，但它要扫描长度为 $L$ 的 KV Cache。生成很多 token 后，累计成本仍随上下文和输出长度增长，而且通常受显存带宽影响。
 
@@ -75,16 +75,16 @@ $$
 I_{t,s}
 = \sum_{j=1}^{H^I}
 w^I_{t,j}\cdot
-ReLU\left(\mathbf q^I_{t,j}\cdot\mathbf k^I_s\right)
+\operatorname{ReLU}\left(\mathbf q^I_{t,j}\cdot\mathbf k^I_s\right)
 $$
 
 其中：
 
-- $\mathbf q^I_{t,j}$ 是 query token 派生出的第 $j$ 个 indexer query；
-- $\mathbf k^I_s$ 是历史 token 的 index key；
-- $w^I_{t,j}$ 是当前 query 为不同 indexer head 产生的权重；
+- $\mathbf q^I_{t,j} \in \mathbb{R}^{d^I}$ 是当前 query token 派生出的第 $j$ 个 indexer query；
+- $\mathbf k^I_s \in \mathbb{R}^{d^I}$ 是历史 token 的 index key——注意它不带头下标 $j$，即所有 $H^I$ 个 indexer head 共享同一份紧凑的 index key（类似 MQA），因此每个历史 token 只需额外缓存一份小维度向量；
+- $w^I_{t,j}$ 是当前 query 为第 $j$ 个 indexer head 产生的标量权重；
 - $H^I$ 是 indexer head 数量；
-- 多个 head 的 ReLU 点积被加权汇总为每个历史位置的单一分数。
+- 多个 head 的 ReLU 点积经加权汇总，得到每个历史位置 $s$ 的单一相关性分数 $I_{t,s}$。
 
 然后取 $I_{t,:}$ 的 top-k 位置集合 $\mathcal S_t$：
 
@@ -93,19 +93,19 @@ $$
 =\operatorname{TopKIndices}\bigl((I_{t,s})_{0\le s\le t},\min(k,t+1)\bigr)
 $$
 
-这里按从 0 开始的位置计数，选出的是至多 $k$ 个**位置索引**，不是“分数属于前 k 个值”的所有位置。后者在边界同分时可能多选：分数 `[3,2,2,1]` 的 Top-2 只能保留两个位置，而按值 `3` 或 `2` 做集合过滤会得到三个。相同分数的 tie 选择以具体 kernel 规则为准，短前缀则保留全部合法位置；padding 与未来位置不参与选择。
+这里位置下标从 0 计起，在合法历史范围 $0 \le s \le t$ 内选出至多 $k$ 个位置索引（当序列前缀不足 $k$ 个时，保留全部 $t+1$ 个合法位置；padding 与未来位置不参与选择）。若第 $k$ 名处出现同分（tie），具体保留哪些位置由对应 kernel 的排序与决胜规则确定，保证选出集合大小严格不超过 $k$。
 
 主 attention 只读取这些位置：
 
 $$
 \mathbf u_t
-= Attn\left(
+= \operatorname{Attn}\left(
 \mathbf h_t,
 \{\mathbf c_s\mid s\in\mathcal S_t\}
 \right)
 $$
 
-$\mathbf c_s$ 是 MLA 保存的 latent KV 条目。Indexer score 只负责“选谁”，并不是最终的 attention probability；top-k 之后仍要用主模型的 query 与选中的 KV 重新计算正式 attention。
+其中 $\mathbf c_s$ 表示位置 $s$ 上 MLA 保存的 KV 缓存条目（包含压缩后的联合 KV latent 与解耦位置编码分量）。Indexer score 只负责“选谁”，并不是最终的 attention probability；选出 top-k 之后，仍需用主模型的 query 与选中的 KV 条目重新计算正式 attention。
 
 ## 为什么叫 Lightning Indexer
 
@@ -154,7 +154,7 @@ $$
 O(Lkd)
 $$
 
-在 DeepSeek V3.2 的稀疏训练阶段，官方报告使用 $k=2048$。当 $L=128K$ 时，$k/L$ 约为 $1.56\%$，主 attention 访问范围大幅缩小。
+在 DeepSeek V3.2 的稀疏训练阶段，官方报告使用 $k=2048$。当 $L=128\text{K}=131{,}072$ 时，单步 decode 或序列末端 token 仅访问历史中 $k/L = 1/64 \approx 1.56\%$ 的条目；即便考虑 prefill 因果三角下平均每个 token 可见约 $L/2$ 个历史位置，主 attention 的总计算量也缩减到了约 $3\%$ 量级。
 
 但完整成本还包含：
 
@@ -166,7 +166,7 @@ T_{DSA}
 + T_{sparse\_attn}
 $$
 
-Indexer 对每个 query 仍扫描历史，渐进复杂度仍可写成 $O(L^2d_I)$，只不过 $d_I$、头数和精度都显著小于主 attention。官方技术报告也明确没有把它省略，而是将 DSA 的收益归因于“低成本 indexer + 优化实现 + 主 attention 的 $O(Lk)$”。
+Indexer 对每个 query 仍需扫描全部因果历史，按多头视角写，其渐近复杂度仍为 $O(L^2 H^I d^I)$，只不过头数 $H^I$、维度 $d^I$ 和数值精度都显著小于主 attention。官方技术报告也明确没有把它省略，而是将 DSA 的收益归因于“低成本 indexer + 优化实现 + 主 attention 的 $O(Lk)$”。
 
 因此不能用 $L/k$ 直接推导端到端加速倍数。随着主 attention 被压缩，indexer、top-k 和内存访问在总时间中的比例会越来越高。
 
@@ -182,8 +182,8 @@ Indexer 对每个 query 仍扫描历史，渐进复杂度仍可写成 $O(L^2d_I)
 
 $$
 \mathcal L^I
-= \sum_t D_{KL}\left(
-p_{t,:}\ \|\ Softmax(I_{t,:})
+= \sum_t D_{\text{KL}}\left(
+p_{t,:} \parallel \operatorname{softmax}(I_{t,:})
 \right)
 $$
 
@@ -191,7 +191,7 @@ $$
 
 ### Sparse training：让整个模型适应可见集合
 
-完成 warm-up 后，训练真正启用 top-k，只让主 attention 访问 $\mathcal S_t$，同时优化全部模型参数。Indexer 继续通过自己的 KL 目标学习，主模型则通过语言建模 loss 适应稀疏访问。
+完成 warm-up 后，训练真正启用 top-k，只让主 attention 访问 $\mathcal S_t$，同时优化全部模型参数。由于此时主 attention 仅计算了选中子集 $\mathcal S_t$ 内的注意力权重，indexer 的 KL 目标也相应只在 $\mathcal S_t$ 上对齐（将主 attention 在 $\mathcal S_t$ 上的聚合权重重新归一化后，与 $\operatorname{softmax}(I_{t, \mathcal S_t})$ 计算 KL 散度），而主模型则通过语言建模 loss 适应稀疏访问。
 
 在该阶段，indexer 的输入会从主模型计算图中 detach：
 
@@ -248,7 +248,7 @@ DeepSeek 已把高性能 indexer logit kernel（包括 paged 版本）放在 Dee
 
 ## 位置编码是容易被低估的正确性边界
 
-2025 年 11 月，DeepSeek 官方仓库修正过演示代码中 indexer 的 RoPE 布局问题：indexer 输入需要 non-interleaved layout，而 MLA 模块期望 interleaved layout。两者如果复用错误的旋转方式，代码仍能运行，却可能让 index score 的语义位置错位并降低模型表现。
+2025 年 11 月，DeepSeek 官方仓库修正过演示代码中 indexer 的 RoPE 布局问题：indexer 输入需要 non-interleaved layout（将向量前半段与后半段对应维度配对旋转），而 MLA 模块期望 interleaved layout（将相邻偶数与奇数维度配对旋转）。两者如果复用错误的旋转方式，张量形状完全一致、代码仍能照常运行，却会让 index score 的相对位置语义错位并拉低模型表现。
 
 这个修复很能说明稀疏 attention 的验证难点：
 
@@ -288,7 +288,7 @@ DeepSeek 已把高性能 indexer logit kernel（包括 paged 版本）放在 Dee
 
 ### 服务层
 
-- TTFT、TPOT、吞吐和 goodput；
+- TTFT（Time To First Token，首字延迟）、TPOT（Time Per Output Token，单 token 生成延迟）、吞吐和满足服务等级目标（SLO）的有效吞吐（goodput）；
 - 短长请求混合下的调度行为；
 - prefix cache 与 continuous batching 的影响；
 - dense/masked/sparse 路径切换阈值。
@@ -310,7 +310,7 @@ DSA
   └─ 只对 2048 个候选做 sparse MLA
 ```
 
-当上下文继续增长，Indexer 仍有 $O(L^2)$ 的 prefill 关系数和 $O(L)$ 的单步 decode 扫描。后续研究自然会走向层间复用、分层检索或块级粗筛，但这些属于对 DSA indexer 的进一步改进，不应反过来写成 DeepSeek V3.2 原始机制的一部分。
+当上下文继续增长，Indexer 仍有 $O(L^2)$ 的 prefill 关系数和 $O(L)$ 的单步 decode 扫描。后续研究自然会走向层间复用、分层检索或块级粗筛，但这些属于围绕 DSA indexer 的进一步演进方向，并非 DeepSeek V3.2 本身已包含的机制。
 
 ## 小结
 

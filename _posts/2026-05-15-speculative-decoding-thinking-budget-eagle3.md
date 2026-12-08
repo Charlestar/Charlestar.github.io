@@ -3,7 +3,7 @@ layout: post
 title: "推理模型的推测解码：Thinking Budget 与 EAGLE-3"
 subtitle: "把生成工作量与执行效率分开优化"
 date: 2026-05-15 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: speculative-decoding
@@ -55,14 +55,14 @@ Thinking Budget 是服务或模型暴露的一类生成控制。不同系统可�
 
 ### 预算改变的是目标模型行为
 
-设预算为 $B$，目标模型实际生成的推理 token 数为 $R(B,x)$，任务输入为 $x$。端到端质量与耗时可写成：
+设预算为 $B$，任务输入为 $x$，目标模型实际生成的推理 token 数为 $R=R(B,x)$，最终答案 token 数为 $O=O(B,x)$。端到端质量与耗时可写成：
 
 $$
 Q=Q(B,x),\qquad
-T=T_{queue}+T_{prefill}+T_{decode}(R+O)
+T=T_{\text{queue}}+T_{\text{prefill}}+T_{\text{decode}}(R+O)
 $$
 
-$O$ 是最终答案 token。调小 $B$ 可能降低 $R$，从而减少 decode 工作；但 $Q$ 也可能变化。它属于质量—成本策略，不是语义无损的系统优化。
+其中 $T_{\text{queue}}$ 为排队等待耗时，$T_{\text{prefill}}$ 为提示词预填充耗时，$T_{\text{decode}}(R+O)$ 表示解码生成这 $R+O$ 个输出 token 的总耗时。调小 $B$ 通常会减少 $R$，从而降低解码工作量，但也可能改变答案质量 $Q$。因此 Thinking Budget 属于质量—成本权衡策略，而不是语义无损的系统加速。
 
 ### 更多思考不保证更好
 
@@ -111,7 +111,7 @@ thinking budget B small │ 少想 + 短草稿  │ 少想 + 宽验证  │
 
 这些位置的局部分布更依赖目标模型内部状态。独立小模型如果只学到表面语言风格，可能在“因此”“下一步”之类衔接词上猜对，却在关键数字、运算符或工具参数处被拒绝。
 
-这不是说推理模型一定有更低接受率。目标/drafter 配对、训练数据、temperature 和任务都可能改变结果；正确做法是按阶段与任务统计 accepted length，而不是从“reasoning”标签直接下结论。
+不过，推理轨迹复杂并不意味着接受率一定更低。实际接受长度高度依赖目标与草稿的配对质量、训练数据覆盖、采样温度以及任务类型；最可靠的做法是按阶段（思考阶段 vs 回答阶段）与任务分桶统计 accepted length（平均接受长度），而不是仅凭“reasoning”标签直接下判断。
 
 ## EAGLE 从 token 草稿转向特征草稿
 
@@ -127,13 +127,13 @@ EAGLE-3 论文针对前代方法的两个限制做了调整。
 
 ### 从受约束的 feature prediction 转向直接 token prediction
 
-前代 EAGLE 训练 drafter 去逼近目标模型的未来 feature，再从 feature 得到 token。论文观察到，仅增加训练数据时，这个 feature prediction 约束会限制扩展收益。
+前代 EAGLE 训练 drafter 去逐维逼近目标模型的未来隐藏向量（feature），再把预测出的向量送入目标 LM Head 得到 token 分布。论文发现，当训练数据规模扩大时，这一中间特征拟合约束反而会成为瓶颈：高维隐藏向量中包含大量与当前词表排序无关的细节，强迫一个极浅的草稿头去精确复刻每一个维度，反而占用了有限的模型容量。
 
-EAGLE-3 不再把精确预测目标 feature 作为中间约束，而是让 drafter 直接优化未来 token prediction。目标不是复刻教师每个内部向量，而是产生更容易被目标模型接受的候选。
+EAGLE-3 去掉了特征回归约束，让 drafter 直接优化未来 token 分布预测。草稿头不再追求复刻目标模型的内部向量，而是把全部容量集中在“生成更容易被目标模型接受的候选 token”上。
 
 ### 融合低、中、高层特征
 
-目标模型顶层表示高度服务于 next-token prediction，不一定单独包含最适合多步草稿的全部信息。EAGLE-3 将不同深度的隐藏特征融合，给 drafter 同时提供较局部和较抽象的语义信号。
+目标模型顶层表示高度服务于单步 next-token prediction，不一定单独包含最适合多步草稿的全部信息。EAGLE-3 将低、中、高不同深度的隐藏特征融合，给 drafter 同时提供局部词法句法与高层抽象语义信号。
 
 概念数据流可以写成：
 
@@ -146,15 +146,15 @@ target model forward
                                               target verification
 ```
 
-不同论文/实现选择哪些层、怎样归一化和融合，必须与训练 checkpoint 对齐；“多层融合”不是把任意几层 tensor 拼在一起就能工作。
+具体抽取哪几层、怎样归一化和融合，都与草稿 checkpoint 强绑定，部署时必须与训练侧配置严格对齐。
 
 ### Training-time Test
 
-普通 teacher forcing 训练时，模型总是看到真实历史 token；推理时却会看到自己生成的候选，错误会沿路径累积，这就是 train-test mismatch。
+普通 teacher forcing（教师强制，训练时每步都喂给模型真实历史 token）下，草稿模型永远只看到干净前缀；而在真实推理时，草稿从第二步起就会看到自己前一步生成的候选，误差会沿路径不断滚雪球，这就是 train-test mismatch（训练与推理分布偏差）。
 
-EAGLE-3 的 training-time test 在训练中模拟 drafter 的测试时自回归过程，使训练目标更接近实际会访问的候选状态。可以把它理解为：不仅教模型在标准答案前缀上预测，还让它面对自己会走到的草稿路径，再学习哪些 token 更可能被目标接受。
+EAGLE-3 的 training-time test 在训练中展开并模拟 drafter 的测试时自回归过程，让训练阶段直接面对自己可能走到的草稿状态。换言之，不仅教模型在标准答案前缀上预测下一步，还让它在自身多步生成轨迹上学会如何贴近目标分布。
 
-这也是为什么训练数据必须包含目标模型的输出/特征，并严格对应 tokenizer、chat template 与 checkpoint revision。换了 base model 的权重，hidden feature 分布和目标 token 分布都会改变，旧 drafter 不再具有相同契合度。
+这也决定了训练数据必须来自目标模型的实际输出与特征，并与 tokenizer、chat template（对话模板）和权重 revision 精确匹配。一旦底模权重更换，隐藏特征分布和目标 token 分布都会漂移，旧 drafter 的接受率便会明显下滑。
 
 ## 一棵候选树怎样被验证
 
@@ -168,15 +168,15 @@ EAGLE-3 的 training-time test 在训练中模拟 drafter 的测试时自回归�
           D    E       F
 ```
 
-每个节点表示一个候选 token，根到节点是一段完整前缀。runtime 需要：
+每个节点表示一个候选 token，从根到该节点的路径构成一段完整假设前缀。为了让标准的自回归 Transformer 一次前向就能并行验证整棵树，runtime 需要完成五步操作：
 
-1. 给节点分配 position；
-2. 构造 tree attention mask，节点可见共享的正式前缀、自己的祖先以及自身，不能看到兄弟分支或后代；
-3. 将多个节点组织进一次目标 forward；
-4. 按目标概率与采样规则确定被接受路径；
-5. 只提交路径上的 KV，释放其他分支。
+1. 将所有树节点展平为一维序列（如 `[A, B, C, D, E, F]`），并按树深度分配位置编号（同深度节点如 `B` 和 `C` 共享相同的 position ID）；
+2. 构造 tree attention mask（树注意力掩码），使每个节点只能看到共享的正式前缀、自己的祖先以及自身，看不到兄弟分支或后代（例如 `E` 可见 `A → B → E`，但屏蔽 `C`、`D`、`F`）；
+3. 将展平后的节点打包进一次目标模型 forward，并行产出每条路径上的真实分布；
+4. 从根开始按目标概率与采样规则逐层验证，确定最终被接受的单一路径；
+5. 只把接受路径上的键值缓存（KV Cache）提交进正式历史，并释放其余分支的临时缓存。
 
-树更宽可以覆盖更多候选，但验证 token 数、临时 KV、mask 与采样开销也增加。EAGLE-2/3 的高质量或动态树可以提高预算利用率，却不能消除这项折中。
+树更宽可以覆盖更多候选，但验证 token 数、临时 KV、mask 与采样开销也随之增加。EAGLE-2/3 的动态树可以提高有限节点预算的利用率，但宽度与开销之间的权衡依然存在。
 
 ## Thinking Budget 如何影响 EAGLE-3
 
@@ -212,7 +212,7 @@ EAGLE-3 的 training-time test 在训练中模拟 drafter 的测试时自回归�
 - mean accepted length；
 - drafter 与 target verify latency；
 - 临时 KV/显存；
-- TPOT、吞吐和 SLO goodput。
+- TPOT（每输出 token 耗时）、吞吐和 SLO goodput（满足服务等级目标的有效吞吐）。
 
 一个简化策略是：
 
@@ -231,7 +231,7 @@ if acceptance is stable and verification has spare capacity:
 
 ## Budget 耗尽时需要明确语义
 
-简单在第 $B$ 个 token 后硬切流，可能留下未闭合 JSON、半个工具参数或不完整答案。服务 API 应定义：
+简单在第 $B$ 个推理 token 后硬切流，可能留下未闭合 JSON、半个工具参数或不完整答案。服务 API 应明确定义：
 
 - 预算是软引导还是硬上限；
 - 是否要求模型从推理切换到最终回答；
@@ -240,7 +240,7 @@ if acceptance is stable and verification has spare capacity:
 - 耗尽后返回 `incomplete`、继续回答还是报错；
 - 多轮请求是否需要把 reasoning signature/state 带回。
 
-这些是产品与模型契约，不能由 EAGLE-3 runtime 擅自决定。推测验证还必须让 EOS、stop、grammar 和预算计数只按已提交 token 推进，不能把被拒候选也算作用户输出。
+这些属于产品与模型契约，应由上层服务策略定义，而非由 EAGLE-3 runtime 擅自截断。推测验证侧只需确保 EOS（结束符）、stop 条件、grammar 和预算计数严格按**已提交** token 推进，绝不把被拒候选计入用户输出。
 
 ## 怎样训练与配对 EAGLE-3
 
@@ -255,7 +255,7 @@ EAGLE-3 drafter 不是一个通用插件 checkpoint。它至少与以下对象�
 
 训练数据常需要由目标模型生成或捕获其 hidden features，使 drafter 学习目标实际分布。若训练全是简短聊天，线上却是长数学推理，平均 loss 尚可也不保证关键阶段的接受率。
 
-SpecForge 提供 EAGLE-3 训练和接入 SGLang 的工程路径；官方 EAGLE 仓库也发布配套实现与部分 checkpoint。选用时应检查“official/compatible”标记和目标模型 revision，不能只看模型名称相似。
+SpecForge 提供 EAGLE-3 训练和接入 SGLang 的工程路径；官方 EAGLE 仓库也发布配套实现与部分 checkpoint。选用时应核对官方兼容性标记与目标模型的精确 revision，避免仅凭模型系列名称相似就直接混用。
 
 ## 一套二维实验把两种收益分开
 
@@ -293,16 +293,16 @@ Greedy 场景验证 token 一致性；sampling 场景验证目标分布与任务
 
 ### 3. 回放真实 QPS
 
-低并发的 latency speedup 不一定转化为高并发 goodput。按线上输入、预算和到达率分布回放，寻找 EAGLE 相对 vanilla 的交叉点，并检查 drafter 权重/临时 KV 是否挤压目标并发。
+低并发的 latency speedup 不一定转化为高并发（高 QPS，每秒请求数）下的 goodput。按线上输入、预算和到达率分布回放，寻找 EAGLE 相对无推测基线的性能交叉点，并检查 drafter 权重与临时 KV 是否挤压了目标模型的并发容量。
 
-最终报告应把结论写成：
+最终报告应把两类收益分开呈现：
 
 ```text
 预算策略减少了多少目标 token，质量变化多少；
 在同一预算和目标语义下，EAGLE-3 又减少了多少执行时间。
 ```
 
-论文报告的最高 speedup 来自特定模型、硬件、任务和 tree 设置，不应当作任意 reasoning workload 的固定承诺。
+论文报告的峰值加速比来自特定模型、硬件、任务与树形配置，上线前仍需在自家推理负载与并发分布下实测确认。
 
 ## 小结
 

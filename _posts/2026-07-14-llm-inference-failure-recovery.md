@@ -3,7 +3,7 @@ layout: post
 title: "分布式 LLM 推理故障恢复：一条流式请求怎样活下来"
 subtitle: "从健康检测、请求迁移到 KV 状态、优雅下线与过载保护"
 date: 2026-07-14 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -60,7 +60,7 @@ tags: [分布式推理, Kubernetes, LLM推理]
 | KV Cache、block table | 可以，代价可能很高 | 命中则复用，失效则重算 |
 | 权重的本地副本、编译缓存 | 可以 | 从共享存储或镜像重新加载 |
 | 随机数与采样状态 | 只有显式保存才可靠 | 序列化 RNG 与 sampler 状态，或接受输出漂移 |
-| grammar / FSM 状态 | 依赖实现 | 保存状态，或从完整 token 前缀确定性重放 |
+| grammar / 有限状态机（FSM）状态 | 依赖实现 | 保存状态，或从完整 token 前缀确定性重放 |
 | beam、multi-choice 状态 | 很难只靠一条前缀恢复 | 保存完整候选树，或明确不支持迁移 |
 | 已执行的外部工具调用 | 不能靠模型重算撤销 | 幂等键、事务日志与补偿操作 |
 | 已写到客户端但未确认的数据 | 无法单方面判断 | 序号、确认点和去重协议 |
@@ -69,7 +69,7 @@ tags: [分布式推理, Kubernetes, LLM推理]
 
 ## 恢复目标需要可度量
 
-传统存储系统常用 RTO 和 RPO 描述恢复。在流式推理中可以做相似映射：
+传统存储系统常用恢复时间目标（RTO，Recovery Time Objective）和恢复点目标（RPO，Recovery Point Objective）描述恢复能力。在流式推理中可以做相似映射：
 
 - **服务 RTO**：故障发生后，多久能重新接受足够的新请求；
 - **请求 RTO**：某条受影响请求多久恢复输出；
@@ -136,7 +136,7 @@ Control Plane: autoscaler / planner / operator
 
 1. 进程与事件循环是否响应；
 2. 模型、GPU、通信组和依赖是否就绪；
-3. 在空闲或专用通道上执行一条极小的真实推理 canary。
+3. 在空闲或专用通道上执行一条极小的真实推理金丝雀探测请求（canary）。
 
 第三层能发现“服务端口正常，但 CUDA context、collective 或模型执行已经失效”的情况。NVIDIA Dynamo 的健康检查也把外部健康端点与最小推理 canary 分开处理，而不是仅检测进程可达性。
 
@@ -147,13 +147,13 @@ Control Plane: autoscaler / planner / operator
 - canary 与真实流量共用拥塞队列时，过载可能被误判为硬故障；
 - 所有探针同一时刻执行，会制造周期性抖动。
 
-可以给探针加入 jitter，区分 timeout、OOM、GPU XID、网络断连和主动 drain，并让 Router 根据故障类型决定“暂时降权”还是“立即摘除”。
+可以给探针加入随机抖动（jitter），区分 timeout、OOM、GPU 硬件/驱动错误码（XID）、网络断连和主动 drain，并让 Router 根据故障类型决定“暂时降权”还是“立即摘除”。
 
 ## 租约和 epoch 阻止故障实例复活
 
-只靠 worker 主动注销不够。进程崩溃或网络隔离时，它无法发出注销消息，因此服务发现通常需要带 TTL 的租约：worker 持续续租，续租停止后，endpoint 自动从可路由集合中移除。
+只靠 worker 主动注销不够。进程崩溃或网络隔离时，它无法发出注销消息，因此服务发现通常需要带生存时间（TTL）的租约：worker 持续续租，续租停止后，endpoint 自动从可路由集合中移除。
 
-租约解决“多久认为它死了”，epoch 解决“回来的是不是同一个执行世代”。假设 worker `decode-7` 崩溃后重启，名字与地址可能不变，但它的内存、KV block 和在途请求已经全部消失。新进程必须使用更高的 generation：
+租约解决“多久认为它死了”，单调递增的逻辑代次则解决“回来的是不是同一个执行世代”。为便于区分，下文用 `generation` 标识 worker 或并行实例的重启世代，用 `transfer_epoch` / `request_epoch` 标识单次传输或单条请求的重试世代。假设 worker `decode-7` 崩溃后重启，名字与地址可能不变，但它的内存、KV block 和在途请求已经全部消失，新进程必须启用更高的 generation：
 
 ```text
 endpoint = (worker_id, generation)
@@ -162,7 +162,7 @@ old: (decode-7, 41)
 new: (decode-7, 42)
 ```
 
-Router、KV metadata 和 transfer completion 都应携带 generation。任何来自 41 的延迟事件到达时，都必须被 42 拒绝。否则会出现典型的 ABA 问题：控制面看到同一个名字，以为旧状态仍然有效。
+Router、KV metadata 和 transfer completion 都应携带 generation。任何来自 41 的延迟事件到达时，都必须被 42 拒绝，避免经典的 ABA 问题（实例名复用导致控制面把旧世代的残留状态误认为新实例的有效状态）。
 
 generation 最好延伸到完整并行实例，而不是单个 rank。对于一个 8-way tensor parallel worker group：
 
@@ -172,7 +172,7 @@ instance_generation = 9
 rank = 0..7
 ```
 
-只有 8 个 rank 都完成同一 generation 的 rendezvous、权重加载与 canary，整个 endpoint 才能 ready。
+只有 8 个 rank 都完成同一 generation 的通信组汇合（rendezvous）、权重加载与 canary，整个 endpoint 才能 ready。
 
 ## 计划内下线：先停止路由，再停止进程
 
@@ -196,7 +196,7 @@ drain 需要一个有限 deadline。无限等待会让升级永远卡在长请�
 - 超过 drain deadline 的请求取消并返回可识别错误；
 - 到达 hard deadline 后进程必须退出。
 
-在 Kubernetes 中，`preStop` 和 `terminationGracePeriodSeconds` 可以承载这段窗口，但应用仍需主动改变 readiness 并执行 drain。PodDisruptionBudget 只限制一部分**自愿中断**的并发数量，不能防止节点掉电、硬件故障等非自愿中断，也不能替代应用层请求恢复。
+在 Kubernetes 中，`preStop` 和 `terminationGracePeriodSeconds` 可以承载这段窗口，但应用仍需主动改变 readiness 并执行 drain。Pod 中断预算（PodDisruptionBudget，PDB）只限制一部分**自愿中断**的并发数量，不能防止节点掉电、硬件故障等非自愿中断，也不能替代应用层请求恢复。
 
 ## 非预期崩溃：新流量恢复与旧请求恢复是两条线
 
@@ -235,7 +235,7 @@ $$
 P' = P \Vert (y_1, \ldots, y_k)
 $$
 
-重新送入健康 worker。新 worker 对 $P'$ 执行 Prefill，重建 KV，并用末位 logits 采样下一个输出 $y_{k+1}$；不需要先额外做一次 decode forward 才能得到它。之后才逐步送回新输出继续 decode。
+重新送入健康 worker。新 worker 对 $$P'$$ 执行 Prefill，重建 KV，并用末位 logits 采样下一个输出 $$y_{k+1}$$；不需要先额外做一次 decode forward 才能得到它。之后才逐步送回新输出继续 decode。
 
 重放请求还必须保留原始 prompt/output 分界，并把剩余输出预算改成原始 `max_new_tokens` 减去已提交数量。不能只把所有 token 当作新 prompt、重置输出计数：只针对 generated tokens 的 frequency/presence penalty、长度约束和有状态 logits processor 可能因此改变语义。[Dynamo 的 Request Migration 文档](https://github.com/ai-dynamo/dynamo/blob/main/docs/pages/fault-tolerance/request-migration.md)明确说明要随 token 累积更新剩余预算；更完整的 processor 状态是否可恢复，仍需按 backend 验证。
 
@@ -274,11 +274,11 @@ temperature、top-p、top-k 相同，不代表恢复后的随机流相同。若�
 
 ### 结构化输出
 
-JSON Schema、正则或 CFG 解码通常维护 grammar automaton 状态。如果该状态能从完整 token 序列确定性重放，就可以重建；如果 processor 还有隐藏状态，就必须显式序列化。
+JSON Schema、正则或上下文无关文法（CFG）解码通常维护语法自动机（grammar automaton）状态。如果该状态能从完整 token 序列确定性重放，就可以重建；如果 processor 还有隐藏状态，就必须显式序列化。
 
 ### 多候选和 beam
 
-`n > 1`、best-of 或 beam search 同时维护多个候选、分数和父子关系。一条最终可见前缀无法还原完整候选树。Dynamo 当前文档也把多候选和部分 guided decoding 场景列为请求迁移限制，这恰好说明“保存输出 token”并非通用恢复协议。
+`n > 1`、best-of 或 beam search 同时维护多个候选、分数和父子关系。一条最终可见前缀无法还原完整候选树。Dynamo 当前文档也把多候选和部分受约束解码（guided decoding）场景列为请求迁移限制，这恰好说明“保存输出 token”并非通用恢复协议。
 
 ### 工具调用
 
@@ -322,7 +322,7 @@ ALLOCATED → WRITING → SEALED → PUBLISHED
  destination_generation, block_range, transfer_epoch)
 ```
 
-失败后可从其他 source 重传，也可回退到 recompute。迟到的旧 transfer completion 因 generation 或 epoch 不匹配而被丢弃。但拒绝旧回执不会停止已发出的 DMA；复用目标地址或向其中写入重试数据前，必须先 drain/abort 旧传输并确认不存在迟到写入，必要时隔离旧 buffer。[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback)
+失败后可从其他 source 重传，也可回退到 recompute。迟到的旧 transfer completion 会因 generation 或 epoch 不匹配而被控制面丢弃；但拒绝旧回执并不会自动中止已在网卡或总线上发出的 DMA 写入。因此在复用目标显存地址或写入重试数据之前，必须先 drain 或 abort 旧传输，确认不存在在途写入，必要时直接隔离旧 buffer（这也是 [GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback) 强调在释放或复用已映射显存前必须撤销 DMA 映射的原因）。
 
 ### Decode 已经开始流式输出
 
@@ -348,7 +348,7 @@ KV block 是否可复用，至少取决于：
 2. **迟到删除**：旧 generation 的回收消息删掉新 block；
 3. **孤儿数据**：block 写完，但 manifest 未发布或请求已经取消。
 
-对应机制是带 generation 的引用、compare-and-delete、短 lease 加续租，以及定期 mark-and-sweep。缓存控制面不可用时，服务应优先退化为重新计算，而不是继续信任无法验证的新缓存位置。
+对应机制是带 generation 的引用、带版本比对的条件删除（compare-and-delete）、短 lease 加续租，以及定期标记-清除（mark-and-sweep）垃圾回收。缓存控制面不可用时，服务应优先退化为重新计算，而不是继续信任无法验证的新缓存位置。
 
 ## 一个 rank 失败，通常意味着整个并行实例失败
 
@@ -382,7 +382,7 @@ Planner、autoscaler 或 operator 决定未来怎样放置资源，但已经在�
 
 服务发现和消息总线本身需要高可用部署。Dynamo 的系统级故障设计也把 etcd 与 NATS 的韧性独立列出，因为 worker 自动重启无法修复一个不可用的发现平面。
 
-网络分区比直接 crash 更棘手：worker 可能仍能计算，却无法续租或上报状态。为避免 split-brain，租约失效后它必须停止接受新请求；恢复连接时以新 generation 重新注册，而不是继续沿用旧所有权。
+网络分区比直接 crash 更棘手：worker 可能仍能计算，却无法续租或上报状态。为避免脑裂（split-brain，即失联实例与控制面各自认为持有所有权），租约失效后该 worker 必须停止接受新请求；恢复连接时以新 generation 重新注册，而不是继续沿用旧所有权。
 
 ## 过载保护是故障恢复的一部分
 
@@ -462,13 +462,13 @@ cancel:  8 → 9
 
 ## 恢复容量要在故障前预留
 
-请求迁移会制造额外工作。设失败实例上有 $N_f$ 条请求需要重放，恢复输入长度为 $s_i$、可复用前缀为 $h_i$。在固定模型、硬件、并行布局与批次策略下，用 profile 估计其工作量 $g(h_i,s_i-h_i)$，单位为 GPU·秒。希望在 $T_r>0$ 秒内消化，那么可用于重放的额外 GPU 能力至少应满足以下工作守恒下界：
+请求迁移会制造额外工作。设失败实例上有 $N_f$ 条请求需要重放，每条请求的恢复输入总长度为 $s_i$、可复用前缀为 $h_i$。在固定模型、硬件、并行布局与批次策略下，通过 profile 估计单条请求的重算工作量为 $g(h_i,s_i-h_i)$（单位为 $\text{GPU}\cdot\text{s}$）。若希望在 $T_r>0$ 秒内消化这批迁移流量，集群中可用于重放的额外 GPU 数量至少应满足工作量守恒下界：
 
 $$
-C_{recovery} \ge \frac{\sum_{i=1}^{N_f} g(h_i,s_i-h_i)}{T_r}
+C_{\text{recovery}} \ge \frac{\sum_{i=1}^{N_f} g(h_i,s_i-h_i)}{T_r}
 $$
 
-右侧单位是 GPU，配置时还要向上取整到完整并行实例。只有在局部 profile 可近似线性时，才可用 $g(0,s)\approx c_ps$，其中 $c_p$ 的单位必须是 GPU·秒/token；长上下文 attention 不能全局按 token 常数估价。排队、网络、启动和 SLO 余量仍需另行计入，这不是恢复时延保证。
+右侧结果的量纲是 GPU 数量（例如需补算的 3 组请求共消耗 $4+6+10=20\ \text{GPU}\cdot\text{s}$，若要在 $T_r=5\ \text{s}$ 内消化，至少需要 $4$ 张空闲 GPU 的等效算力），实际配置时还须向上取整到完整的并行实例粒度。只有在局部长度区间内 profile 近似线性时，才可用 $g(0,s)\approx c_p s$ 粗估（其中 $c_p$ 的单位为 $\text{GPU}\cdot\text{s/token}$），长上下文场景下 attention 呈超线性增长，不能按全局 token 常数线性外推。此外，排队、网络传输、冷启动与 SLO 余量仍需另行计入，上式仅是必要下界而非恢复时延保证。
 
 如果集群平时已经以 99% 利用率运行，迁移只会把故障从一个实例扩散到其余实例。容量规划应包含：
 
@@ -531,7 +531,7 @@ failure_reason + recovery_action
 
 演练不仅看“最终恢复”，还要检查时间边界和资源泄漏：故障后多久摘流、迁移消耗多少 token、是否留下孤儿 KV、hard deadline 时还有多少请求被杀死。
 
-建议先在单组件和合成流量下验证，再进行整节点、网络分区和控制面故障。生产演练需要设定 blast radius、自动停止条件和回滚路径。
+建议先在单组件和合成流量下验证，再进行整节点、网络分区和控制面故障。生产演练需要设定爆炸半径（blast radius，即单次故障注入的最大影响范围）、自动停止条件和回滚路径。
 
 ## 一条流式请求的完整恢复过程
 

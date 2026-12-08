@@ -3,7 +3,7 @@ layout: post
 title: "QuantSpec：分层量化 KV Cache 的自推测解码"
 subtitle: "用同一份位平面同时服务 INT4 草稿与 INT8 验证"
 date: 2026-05-21 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: speculative-decoding
@@ -26,10 +26,10 @@ QuantSpec 给出的方案很有针对性：**草稿与目标使用同一模型�
 先看普通 autoregressive decode。每生成一个 token，模型都要执行所有层，并在 attention 中读取此前的 K/V：
 
 $$
-q_tK_{0:t}^{T}\quad\text{和}\quad softmax(\cdot)V_{0:t}
+q_tK_{0:t}^{T}\quad\text{和}\quad \operatorname{softmax}(\cdot)V_{0:t}
 $$
 
-当上下文很短时，模型权重往往是主要的 HBM 流量；当上下文增长到数万甚至十几万 token，KV Cache 的读取占比持续上升。论文用 arithmetic intensity 分析说明，长上下文 decode 的 attention 接近典型 memory-bound 工作：计算不一定很多，搬运 KV 的字节却很多。
+当上下文很短时，模型权重往往是高带宽显存（HBM）搬运的主力；当上下文增长到数万甚至十几万 token，KV Cache 的读取占比持续上升。论文用算术强度（arithmetic intensity，即每从显存搬运 1 字节数据所做的浮点计算量）分析指出，长上下文 decode 的注意力计算属于典型的访存受限（memory-bound）负载：实际乘加计算并不繁重，耗时主要花在反复搬运庞大的 KV 字节上。
 
 传统大小模型组合面对两个矛盾：
 
@@ -88,48 +88,55 @@ QuantSpec 的 draft path 与 target path 使用相同架构和参数语义，但
 
 QuantSpec 的核心是 hierarchical quantization。对已经量化的历史 KV，不分别保存一份 draft INT4 cache 和一份 target INT8 cache，而是拆成两个 4-bit 分量：
 
-- $C_U^{INT4}$：上 4-bit，也是草稿直接使用的粗粒度表示；
-- $C_L^{INT4}$：对上 4-bit 量化残差再次量化得到的下 4-bit；
+- $C_U^{\text{INT4}}$：上 4-bit，也是草稿直接使用的粗粒度表示；
+- $C_L^{\text{INT4}}$：对上 4-bit 量化残差再次量化得到的下 4-bit；
 - 目标路径把二者组合，得到更细的 INT8 表示。
 
-论文写作：
+论文将二者拼合为 8-bit 整数表示：
 
 $$
-C^{INT8}
-= 2^4 C_U^{INT4} + C_L^{INT4}
+C^{\text{INT8}}
+= 2^4 C_U^{\text{INT4}} + C_L^{\text{INT4}}
 $$
 
-若沿用 QuantSpec 论文的记号，把 INT8 反量化的 scale 和浮点域加性偏置分别记为 $S^{INT8}$ 与 $Z^{INT8}$（论文将后者称为 zero point）：
+沿用 QuantSpec 论文的参数化约定，把 INT8 反量化的缩放因子（scale）和浮点域加性偏置分别记为 $S^{\text{INT8}}$ 与 $Z^{\text{INT8}}$（论文称后者为 zero point），重构浮点值的公式写作：
 
 $$
-C^{FP}
-= C^{INT8}S^{INT8}+Z^{INT8}
+C^{\text{FP}}
+= C^{\text{INT8}}S^{\text{INT8}}+Z^{\text{INT8}}
 $$
 
-这里的加号不是反量化符号写错，而是 zero point 的参数化约定不同。若实现采用更常见的**整数域** zero point $z$，反量化会写成：
+如果工程实现习惯保存**整数域**零点 $z$，反量化形式则会写成：
 
 $$
-C^{FP}=(C^{INT8}-z)S^{INT8}
+C^{\text{FP}}=(C^{\text{INT8}}-z)S^{\text{INT8}}
 $$
 
-两式在 $Z^{INT8}=-zS^{INT8}$ 时完全等价。换言之，不能只把加号改成减号而仍让 $Z$ 保持原定义；对接 kernel、checkpoint 或量化工具时，必须先确认 metadata 保存的是整数 zero point $z$，还是已经乘过 scale 的浮点偏置 $Z$。
+当 $Z^{\text{INT8}}=-zS^{\text{INT8}}$ 时两式完全等价。对接 kernel、checkpoint 或量化工具时，先确认元数据里保存的是整数零点 $z$，还是已经乘过 scale 的浮点偏置 $Z^{\text{INT8}}$ 即可。
 
-代入后，draft 只加载 $C_U$，target 加载 $C_U$ 和 $C_L$。两条路径共享 bit plane，不需要在每轮开始时把 INT8 重新量化成另一份 INT4 cache。
+为什么要把两层 4-bit 设计成 $2^4 C_U^{\text{INT4}} + C_L^{\text{INT4}}$？从反量化直觉来看非常清楚：
 
-可以把同一个缓存条目想成分层图像：
+1. 上层 $C_U^{\text{INT4}}$ 使用步长 $S_U$ 和浮点偏置 $Z_U$ 做非对称（asymmetric）四舍五入量化，给出粗近似 $C_U^{\text{INT4}} S_U + Z_U$；
+2. 这一步留下的量化残差 $r = C^{\text{FP}} - (C_U^{\text{INT4}} S_U + Z_U)$ 大致以 0 为中心，幅度落在 $\pm \frac{1}{2} S_U$ 附近；
+3. 下层 $C_L^{\text{INT4}}$ 用更细的步长 $S^{\text{INT8}} = S_U / 2^4$ 对残差 $r$ 做对称（symmetric）量化，相当于把粗糙的 4-bit 网格再细分成 16 份；
+4. 把粗近似与残差补偿相加，恰好得到 $(C_U^{\text{INT4}}\cdot 2^4 + C_L^{\text{INT4}})S^{\text{INT8}} + Z_U$，令 $Z^{\text{INT8}} = Z_U$ 即与上式严丝合缝。
+
+因此，draft 路径只需读取 $C_U^{\text{INT4}}$ 就能拿到可用的 INT4 近似，target 路径同时读取 $C_U^{\text{INT4}}$ 与 $C_L^{\text{INT4}}$ 就能无额外重算地恢复出 INT8 精度。两条路径共享位平面（bit plane），不必在每轮开始时把 INT8 重新量化成另一份 INT4 cache。
+
+可以把同一个缓存条目想象成两层叠加的精度视图：
 
 ```text
 目标视图： [ upper 4-bit | lower 4-bit ]  -> INT8 reconstruction
 草稿视图： [ upper 4-bit ]                -> INT4 approximation
 ```
 
-这里的“hierarchical”描述的是**精度位平面的嵌套**，不是仅按 token 年龄设置不同 bit width。
+这里的“hierarchical（分层）”指的是**精度位平面的嵌套复用**，而不仅仅是按 token 新旧分配不同位宽。
 
 ### 为什么上、下 4-bit 的量化方式不同
 
-论文先用 asymmetric、round-to-nearest 得到 $C_U$。剩余误差大致以 0 为中心，因此 $C_L$ 使用 symmetric、round-to-nearest 更适合残差分布。
+由上面的构造可以看出：原始 KV 值本身分布往往不对称，所以上层 $C_U^{\text{INT4}}$ 采用 asymmetric round-to-nearest；扣除上层粗近似后，残差围绕 0 对称分布，因此下层 $C_L^{\text{INT4}}$ 采用 symmetric round-to-nearest 更贴合残差形态。
 
-这和随意截取一个 INT8 整数的高半字节并不完全相同：它从量化误差出发构造第二层，使上层本身就是可用的 INT4 近似，下层再补偿它遗漏的信息。
+这与直接截取普通 INT8 整数的高 4 位有所不同：QuantSpec 从四舍五入残差出发构造两层位平面，确保单独拿出上层就已经是误差受控的 INT4 近似，下层再精准补偿被舍去的小数部分。
 
 ## K 与 V 为什么采用不同量化轴
 
@@ -140,14 +147,14 @@ Key 和 Value 的异常值结构并不相同。QuantSpec 延续 KV 量化研究�
 - 两者都采用 per-group asymmetric quantization；
 - 论文实验把 group size $G$ 设为 head dimension，以平衡误差与 metadata/执行开销。
 
-一个普通对称量化公式可以帮助理解 scale：
+一个普通对称量化公式可以帮助理解 scale 的含义：
 
 $$
-s=\frac{\max |x|}{2^{b-1}-1},\qquad
-q=clip\left(round\left(\frac{x}{s}\right)\right)
+s=\frac{\max \lvert x \rvert}{2^{b-1}-1},\qquad
+q=\operatorname{clip}\left(\operatorname{round}\left(\frac{x}{s}\right)\right)
 $$
 
-但 QuantSpec 的实际方案包含 asymmetric upper quantization、symmetric residual quantization、按 K/V 不同轴分组，不能用上式替代实现细节。
+不过 QuantSpec 的实际实现还包含上层非对称量化、下层对称残差量化以及 K/V 不同轴分组，落盘和反量化需按论文细节实现。
 
 量化轴还影响缓存布局。若 scale 所属维度与 attention kernel 的读取方向不一致，反量化会产生额外转置、非连续访问或大量 metadata load，理论上的字节节省就未必能兑现。
 
@@ -187,7 +194,7 @@ $$
 - $C_{F_1}$ 保存已经确认、但暂未量化的最近一组 token；
 - $C_{F_2}$ 接收本轮及后续 decode 新产生的 token，其中可能包含未验证候选。
 
-在论文的长前缀设置下，prefill 完成后较早前缀转换为 $C_U,C_L$，最近 $G$ 到 $2G$ 个 token 保持全精度：其中 $C_{F_1}$ 容纳一组 $G$ 个，其余由 $C_{F_2}$ 容纳。Decode 时新 KV 追加到仍有空间的近期 buffer。若整个前缀不足 $G$ 个 token，就只能保留实际存在的全部 token，先走短前缀填充路径；“至少保留 G 个”不是在任意短输入下也成立的容量断言。
+在长前缀场景下，prefill（预填充）完成后较早的历史前缀会压缩为 $C_U,C_L$，最近 $G$ 到 $2G$ 个 token 保持全精度：其中 $C_{F_1}$ 固定容纳已确认的一组 $G$ 个 token，其余由 $C_{F_2}$ 容纳；decode 时新产生的 KV 追加到 $C_{F_2}$。若整个输入前缀本身不足 $G$ 个 token，则先全部留在全精度缓冲区中，等累积足够多的已确认 token 后再进入分组量化与轮换流程。
 
 一次推测轮次的状态变化可以写成：
 
@@ -209,9 +216,9 @@ $$
    否则保留 F1，继续填充 F2；不能把未确认候选当作已满的一组
 ```
 
-这里将论文的双 buffer 思路展开为带边界检查的实现示意：draft 长度还要受剩余暂存空间限制，不能越过 $2G$ 的物理容量。因为未确定状态只存在 full-precision $C_{F_2}$，回滚是一次按逻辑长度截断，不需要修改已经打包的量化历史。量化也从“每个 decode step”摊销为“大约每 $G$ 个已确认 token 一次”。
+上述流程显式加入了容量边界约束：单轮草稿长度 $\gamma$ 不能超过 $C_{F_2}$ 的剩余空间，防止越过 $2G$ 的总缓冲容量。由于所有未确认候选都隔离在全精度缓冲区 $C_{F_2}$ 中，回滚只需修改逻辑长度指针，无需触碰已经打包的量化历史；同时量化频率从“每生成一步都量化”摊销为“大约每确认 $G$ 个 token 量化一次”。
 
-当有效前缀不少于 $G$ 时，至少 $G$ 个最近 token 保持 full precision，还减小了草稿与目标在局部上下文上的差异。对自然语言生成而言，近期 token 往往对下一 token 有很强影响；但应把它视为论文设计与实验观察，而不是所有任务中“远端 KV 都不重要”的结论，因为远端 token 仍被保留在量化 cache 中。
+当有效前缀不少于 $G$ 时，最近至少 $G$ 个 token 始终保持全精度，这也能显著缩小草稿与目标在局部上下文上的 logits 差异。对自然语言生成而言，近期上下文通常对下一词影响很强；而较远的历史信息则继续完整保存在分层量化缓存中，避免了稀疏淘汰丢掉远端证据的问题。
 
 ## 一轮 QuantSpec 的完整流程
 
@@ -250,9 +257,9 @@ $$
 1. 推测算法是否严格采样自 QuantSpec target distribution；
 2. INT8 KV target distribution 与原 FP16 模型有多大差异。
 
-第一层由验证概率、修正采样和 KV rollback 保证。第二层属于量化误差，需要 perplexity、logits 和下游任务评测。论文在 Llama-2-7B 上报告 INT8 KV 的 WikiText-2/C4 perplexity 与 FP16 很接近，但这不等于对所有模型和长上下文任务都数学等价。
+第一层由验证概率、修正采样和 KV rollback 保证。第二层属于量化误差，需要通过困惑度（perplexity）、logits 偏差和下游任务评测来衡量。论文在 Llama-2-7B 上报告 INT8 KV 的 WikiText-2/C4 困惑度与 FP16 很接近，但不同模型与长上下文检索任务仍需实测确认。
 
-若工程实现为了速度又近似 target logits、跳过修正分布或让被拒绝 KV 泄漏到下一轮，就不能再声称保持目标分布。
+若工程实现为了提速而近似 target logits、跳过修正分布，或让被拒 KV 泄漏到下一轮，就不再满足第一层的分布一致保证。
 
 ## 为什么 custom kernel 不可缺少
 
@@ -260,7 +267,7 @@ $$
 
 有效实现要把以下操作融合或流式化：
 
-- 读取 packed upper/lower nibbles；
+- 读取打包后的上/下 4-bit 半字节（nibble）；
 - 加载 group scale 与 zero point；
 - 在寄存器中反量化；
 - 计算 query-key score；
@@ -284,12 +291,12 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 
 ## 如何阅读论文里的 2.49 倍
 
-论文在 RTX A6000 节点上评测 Llama-2-7B-32K-Instruct 与 LWM-Text-Chat-128k，batch size 为 1，覆盖 PG19、Multi-LexSum 和长上下文摘要数据。报告的最高约 $2.49\times$ 是 128K 特定设置相对 autoregressive target 的结果，同时 sparse-KV baselines 在该设置 OOM。
+论文在 RTX A6000 节点上评测 Llama-2-7B-32K-Instruct 与 LWM-Text-Chat-128k，batch size 为 1，覆盖 PG19、Multi-LexSum 和长上下文摘要数据。报告的最高约 $2.49\times$ 是 128K 特定设置相对自回归目标基线的结果，同时该设置下多个稀疏 KV 对比基线出现了显存溢出（OOM）。
 
 这个数字成立于论文配置，不能直接外推到：
 
-- 更大的 batch 或 continuous batching；
-- GQA/MQA 与不同 head dimension；
+- 更大的 batch 或 continuous batching（连续批处理）；
+- GQA/MQA（分组/多查询注意力）与不同 head dimension；
 - H100/Blackwell 等不同带宽和低精度指令；
 - 已经使用 paged KV、prefix cache 的服务系统；
 - 不同 weight quantization kernel；
@@ -305,7 +312,7 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 
 - K/V 重构误差及异常值分布；
 - 单层 attention output；
-- 最终 logits KL、perplexity 与长距离检索；
+- 最终 logits KL 散度、perplexity 与长距离检索；
 - 每 token 实际 KV 字节，包括 scale、zero point 和对齐 padding。
 
 ### 阶段二：验证量化 kernel
@@ -327,7 +334,7 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 - 客户端取消发生在 draft 与 verify 之间；
 - batch 中不同请求接受长度不同。
 
-每轮之后，用相同的已确认 token、target 精度、量化分组和近期 buffer 轮换历史构造参考路径，再比较后续 logits。容差应包含已知的浮点与量化误差。单纯把已确认文本重新做一次全精度 prefill 并不是严格等价的 cache reference：它可能改变历史分组、量化时机和层间激活，正常量化误差也会造成差异。与全精度重算的差异适合衡量质量；在**相同缓存数值契约**下的异常差异，才用于定位位置、回滚或 stale KV 错误。[论文 §4.2–4.3](https://arxiv.org/html/2502.10424#S4.SS2)明确区分了 INT8 历史区与全精度近期区。
+每轮结束后，验证缓存正确性的标准做法是构造一条“相同缓存数值契约”的参考路径：使用相同的已确认 token、相同的 target 量化精度、分组边界和双缓冲轮换历史，再去比对后续 logits（允许已知浮点舍入容差）。如果只是把已确认文本重新跑一遍全精度 prefill 来做对照，由于历史分组边界、量化时机和激活误差都已改变，正常量化偏差也会引发差异；全精度重算适合评估模型质量，而同契约参考路径才适合精准定位位置错乱、回滚遗漏或脏 KV（stale KV）缺陷（详见[论文 §4.2–4.3](https://arxiv.org/html/2502.10424#S4.SS2) 对 INT8 历史区与全精度近期区的区分）。
 
 ### 阶段五：端到端服务评测
 
@@ -335,14 +342,14 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 
 - acceptance rate 与 accepted tokens/target step；
 - draft、verify、sampling、rollback、quantize/rotate 各阶段耗时；
-- TTFT、TPOT、tok/s 和 goodput；
+- TTFT（首词元延迟）、TPOT（每输出 token 耗时）、tok/s 和 goodput（有效吞吐）；
 - 峰值显存及 batch capacity；
 - 从 4K 到目标最大长度的性能曲线；
 - greedy、低温和高温采样的差异。
 
 ## 落地到现有推理框架的边界
 
-QuantSpec 论文描述的是研究系统，不应把示意性的 `QuantSpecConfig` 写成 vLLM 或 SGLang 已存在的稳定接口。真正接入 paged serving engine，需要扩展的不只有 quantization config：
+QuantSpec 论文给出的是面向研究验证的系统原型，并非 vLLM 或 SGLang 中开箱即用的配置开关。真正将其接入分页注意力（paged）推理引擎，需要协同改造的不只是一个量化参数：
 
 - 一个 logical KV block 要关联 upper、lower 与 recent buffer 状态；
 - block allocator 必须知道两种 packed plane 的物理地址；

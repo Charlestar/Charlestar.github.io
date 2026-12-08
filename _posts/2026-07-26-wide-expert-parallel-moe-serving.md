@@ -3,7 +3,7 @@ layout: post
 title: "Wide EP：当 MoE Expert Parallel 横跨几十张 GPU"
 subtitle: "从 Attention DP、跨节点 All-to-All 到 P/D 两套并行布局"
 date: 2026-07-26 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: moe-communication
@@ -38,13 +38,13 @@ $$
 N_a=k\sum_{r=1}^{P_e}N_r
 $$
 
-路由近似均匀时，单 logical expert 的平均 batch 为：
+路由近似均匀时，单个逻辑 expert 分摊到的平均 batch 为：
 
 $$
 \bar n_e=\frac{N_a}{E}
 $$
 
-EP group 扩大、同时有足够请求填充各 ranks 时，$N_a$ 增长，单 expert 的 GEMM $m$ 维也能增大。对于 fine-grained MoE，单 expert 矩阵较窄，只有聚合足够多 token 才能充分利用 GPU。
+（若同时引入了 $R$ 个冗余副本，则每个物理专家槽位的平均行数约为 $\frac{N_a}{E+R}$）。EP group 扩大、且线上有足够并发请求填满各 ranks 时，$N_a$ 随总规模同步增长，单 expert 的 GEMM $m$ 维也随之变大。对于细粒度（fine-grained）MoE，单个 expert 矩阵较窄，只有汇聚足够多 token 才能充分喂饱 GPU 算力。
 
 DeepSeek 官方推理系统说明把这点概括为：大规模 EP 扩大整体 batch，使每个 expert 获得更有效的矩阵计算形状，同时每张 GPU 只需访问少量 expert weights。
 
@@ -83,7 +83,7 @@ Attention DP rank 是 token 的 source owner：它维护请求、位置、KV 与
 
 | 模块 | 常见并行方式 | 主要状态/通信 |
 | --- | --- | --- |
-| Attention / MLA | DP，必要时叠加 TP/CP | 每请求 KV，本地 Attention 或 TP collective |
+| Attention / MLA（多头潜在注意力） | DP，必要时叠加 TP/CP | 每请求 KV，本地 Attention 或 TP collective |
 | Shared expert | DP，必要时 TP | 每 token 都执行，可与 routed dispatch overlap |
 | Routed experts | Wide EP，必要时 ETP | dispatch/combine All-to-All |
 | Embedding / LM head | DP 或 TP | logits 与 sampling 路径 |
@@ -121,21 +121,21 @@ Routed expert group:
 
 ## Parallel Folding 为什么重要
 
-传统 group generator 往往要求 EP 是某个 DP group 的子集，使 Attention 与 MoE 被迫共享相近的 TP/CP/DP 关系。这样会出现：
+传统通信组生成器往往要求 EP 必须是某个 DP group 的子集，使 Attention 与 MoE 被迫共享相近的切分关系，由此衍生出几种典型矛盾（其中 CP 为上下文并行 Context Parallel，ETP 为专家张量并行 Expert Tensor Parallel，EDP 为专家数据并行 Expert Data Parallel，PP 为流水线并行 Pipeline Parallel）：
 
-- Attention 需要高 TP 才能放下权重，expert 却被切成很小的 ETP GEMM；
+- Attention 需要高 TP 才能放下权重，expert 却被迫切成很小的 ETP GEMM；
 - 长上下文需要 CP，MoE FFN 对 sequence 切分本身并无特殊需求；
 - EP 受 Attention DP size 限制，无法独立扩大；
 - 为了同时开启 CP=8 与 EP=8，物理 world size 被不必要地相乘。
 
-Megatron Core 的 MoE Parallel Folding 为 Attention 和 MoE 分别建立逻辑维度：
+Megatron Core 的 **MoE Parallel Folding（并行折叠）** 为 Attention 和 MoE 分别建立独立的逻辑并行维度：
 
 ```text
 Attention: TP × CP × DP × PP
 MoE:       ETP × EP × EDP × PP
 ```
 
-两组 mapping 共享同一批物理 ranks，却按层解释成不同 process groups。官方示例说明，传统映射下 EP 受 DP 约束，而 folding 可以让 Attention 保持 TP=4、CP=2、DP=8，MoE 使用 ETP=1、EP=64、EDP=1。
+两组 mapping 共享同一批物理 ranks，只是在进入不同子层时按各自对应的通信组解释。例如在 64 张卡（PP=1）上，传统映射会让 EP 受限于 DP，而 parallel folding 允许 Attention 使用 TP=4、CP=2、DP=8（$4\times 2\times 8=64$），MoE 则同时折叠为 ETP=1、EP=64、EDP=1（$1\times 64\times 1=64$）。
 
 Folding 没有消灭 layout conversion，而是让转换变得显式并可优化。设计时要给每个 rank 列出：
 
@@ -191,7 +191,7 @@ $$
 
 Prefill 一次处理大量输入 token，计算以 Attention 和较大 expert GEMM 为主。扩大 EP 有利于聚合 token，但跨节点发送的是每个输入 token 的 hidden state，payload 也很大。
 
-Prefill EP width 的取舍可以抽象为：
+设本轮全局 Prefill 输入总 token 数为 $N$（对应逻辑 assignments 总数 $N_a = Nk$），Attention 数据并行度为 $P_d$，专家并行度为 $P_e$。在不计流水线重叠与热点倾斜的定性分解下，Prefill EP width 的取舍可抽象为：
 
 $$
 T_{prefill}
@@ -257,7 +257,7 @@ $$
 
 若 experts 均匀分布，assignment 在本地 GPU 的概率约 $1/P_e$。一个 8-GPU 节点在 $P_e$ ranks 中所占比例为 $8/P_e$，因此节点内命中比例也会随 EP 变宽下降，除非 group-limited routing 或副本 placement 提高 locality。
 
-若按每个 assignment 独立展开 hidden state，跨节点的端到端 hidden-state 逻辑字节数近似为：
+设本轮全局输入总 token 数为 $N_t = \sum_r N_r$，单个物理节点内属于同一 EP group 的 GPU 数为 $G_{local}$（如 8-GPU 节点为 8，满足 $G_{local}\le P_e$），dispatch 每元素占 $b$ bytes。若按每个 assignment 独立展开 hidden state，跨节点端到端隐藏状态逻辑字节数近似为：
 
 $$
 V_{inter}
@@ -265,16 +265,16 @@ V_{inter}
 \left(1-\frac{G_{local}}{P_e}\right)
 $$
 
-其中 $G_{local}$ 是同节点 EP ranks 数，$b$ 是 dispatch dtype bytes。Combine 再产生一轮返回 traffic。这个公式还忽略同一 token 的多个 experts 落到同一远端 rank/转发域时可复用 hidden-state payload，也没有计入元数据、对齐与分层转发，因此不能替代实际 NIC bytes；它只是 assignment-expanded 口径，说明 Wide EP 为什么必须把网络放进第一层容量模型。
+Combine 阶段还会产生一轮对应的回传流量。需要说明的是，这一展开口径用于建立跨节点网络容量直觉，不能直接替代实测 NIC 字节：一方面，路由感知 dispatcher 对同一 token 命中同一远端 rank 或转发域的多个专家可以复用一份 hidden state，从而降低主体发送量；另一方面，路由元数据、内存对齐与分层转发也会带来额外开销。
 
 ## Flat All-to-All 很快遇到 peer scale 问题
 
-假设 18 节点、每节点 8 GPUs 的 EP144。若每张 GPU 直接与所有远端 GPUs 建立细粒度交换，会带来：
+假设 18 节点、每节点 8 GPUs 的 EP144。若每张 GPU 直接与所有远端 GPUs 建立平坦的点对点细粒度交换，会迅速遇到扩展瓶颈：
 
-- 大量 peer/QP/notification 状态；
-- 许多小消息与 RDMA doorbell；
-- NIC rail 负载不均；
-- 交换机 incast；
+- 大量 peer、RDMA 队列对（QP）与完成通知状态；
+- 许多碎片化小消息与频繁的 RDMA 门铃（doorbell，向网卡提交发送请求的触发开销）；
+- 网卡轨（NIC rail，多卡机器中各 GPU 对应连接不同交换机平面的独立通道）负载不均；
+- 交换机端口多对一突发拥塞（incast）；
 - 更高的同步和故障暴露面。
 
 分层通信把节点内 scale-up 和节点间 scale-out 分开：
@@ -319,17 +319,17 @@ Prefill 主要与输入 token 数和长度有关；Decode 主要与活跃请求�
 
 ### Dispatch send load
 
-Source rank 的发送量近似与本地 token assignments 成正比：
+Source rank 按 assignment 展开的逻辑发送字节量近似与本地 token 数成正比（实际跨卡发包还受本地命中与同 rank 去重影响）：
 
 $$
 S_r\approx N_rkHb
 $$
 
-一个 DP rank 分到更多/更长 Prefill 请求，会同时增加 Attention 计算和 dispatch send。
+一个 DP rank 分到更多或更长的 Prefill 请求，会同时推高本地 Attention 计算和 dispatch 发送负载。
 
 ### Expert receive load
 
-由全局 router 与 physical placement 决定：
+由全局 router 与 physical placement 共同决定，以 rank $r$ 收到的逻辑 assignment 总数计（乘以 $Hb$ 即对应的展开接收字节量）：
 
 $$
 R_r=\sum_{i}C_{ir}
@@ -343,17 +343,18 @@ DeepSeek 官方系统分别描述了 Prefill load balancer、Decode load balance
 
 ## Dual Batch Overlap 怎样隐藏跨节点通信
 
-Wide EP 的 dispatch/combine 很难完全消除，只能寻找独立计算覆盖它。Prefill 可以把 batch 切为两个 microbatches：
+Wide EP 的 dispatch/combine 很难彻底消除，只能寻找无数据依赖的独立计算来掩盖它。Prefill 常把一个 batch 拆成两个独立的 microbatches（A 与 B），在严格遵守同一 microbatch 层间先后依赖的前提下，把一个批次的通信与另一个批次的计算交错排布：
 
 ```text
-time ─────────────────────────────────────────►
+time ───────────────────────────────────────────────────────────────────►
 
-microbatch A: dispatch ─ expert ─ combine
-microbatch B:      attention ─ dispatch ─ expert ─ combine
-microbatch A next:          attention ─ dispatch ─ ...
+microbatch A: [Attn L]─[Dispatch L]─[Expert L]─[Combine L]─[Attn L+1]─[Dispatch L+1]
+microbatch B:          [Attn L    ]─[Dispatch L]─[Expert L]─[Combine L]─[Attn L+1]
+                       ▲            ▲            ▲           ▲
+                A通信/B计算   B通信/A计算   A通信/B计算   B通信/A计算
 ```
 
-更准确的调度会把 A 的 EP communication 与 B 的独立 Attention/shared expert 计算交错。DeepSeek 公开系统称其为 dual-batch overlap；Decode 因各阶段时长不均，还把 Attention 拆分并形成更细的多阶段 pipeline。
+可以看到，`microbatch A` 的第 $L+1$ 层 Attention 严格在自身第 $L$ 层 Combine 完成后才启动，同时又恰好与 `microbatch B` 的 Combine 重叠；每个阶段的跨卡通信都有另一批次的 Attention、shared expert 或 routed expert 计算并行掩盖。DeepSeek 公开系统将这一机制称为 **dual-batch overlap**；在 Decode 阶段，由于 Attention 与 MoE 各段时长不对称，还会进一步把 Attention 拆分以构造更细粒度的多阶段 pipeline。
 
 Overlap 的可行条件：
 
@@ -419,11 +420,11 @@ $$
 B_{inter}\approx\rho_{inter}B_{logical}
 $$
 
-实际网络一方面要加入 metadata、padding、协议开销、分层转发和不均衡，并考虑双向/rail 分布；另一方面，route-aware dispatcher 对同一 token 的同 destination 命中去重后，hidden-state payload 又可能低于这个 assignment-expanded 估算。容量规划必须用真实 routing trace 与 NIC counters 校准，也不能只用全集群 aggregate bandwidth，因为最热 NIC/rank 决定瓶颈：
+实际物理网络带宽规划需要结合真实路由 trace 与 NIC 计数器校准：一方面要计入元数据、对齐填充、协议头、分层转发与热点倾斜，另一方面路由感知 dispatcher 对同一 token 同目的 rank 的去重会压低有效载荷。此外，绝不能只拿全集群总带宽做平均，因为最热的那条 NIC rail 决定整个组的瓶颈：
 
 $$
 B_{required,rail}
-\ge \operatorname{P99}(B_{rank/rail})\times headroom
+\ge \operatorname{P99}(B_{rank/rail})\times \text{headroom}
 $$
 
 还要把 KV transfer、checkpoint、权重加载和其他 collectives 纳入共享链路。若 EP 与 P/D KV transfer 同时跨同一 fabric，高峰时会互相抬高 TTFT/TPOT。
@@ -443,7 +444,7 @@ one rank failure
   → canary before republishing
 ```
 
-因此冗余容量必须以完整 Wide EP instance 计算。一个 EP144 实例需要 18 个 8-GPU 节点；零散的 10 张空闲 GPU 无法充当 N+1。
+因此冗余容量必须以完整 Wide EP instance 计算。一个 EP144 实例需要 18 个 8-GPU 节点；零散的 10 张空闲 GPU 无法充当 N+1 整组备用容量。
 
 Wide group 启动也更慢：权重分片、RDMA registration、process rendezvous、JIT kernel 和 topology validation 都要完成。Autoscaler 不能假定节点分配成功后数秒内就有新容量。
 
@@ -453,8 +454,8 @@ Wide group 启动也更慢：权重分片、RDMA registration、process rendezvo
 - 每个实例保留足够吞吐 headroom；
 - 请求路由跨实例分散；
 - 预热完整 spare group；
-- drain/升级以 gang 为单位；
-- 对 fabric degradation 做 slow-rank 检测。
+- drain 与滚动升级以整个成组调度单元（gang）为单位；
+- 恢复上线前跑金丝雀校验（canary），并对网络降级做 slow-rank 检测。
 
 更宽 EP 的效率收益需要与可用性和恢复成本一起计价。
 
@@ -511,7 +512,7 @@ experts/rank:   derived with replicas
 ```text
 Prefill token buckets
 Decode active sequences
-ISL / OSL / KV length distribution
+ISL / OSL (输入/输出序列长度) 与 KV length distribution
 real routing trace and synthetic skew
 ```
 

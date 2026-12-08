@@ -3,7 +3,7 @@ layout: post
 title: "Chunked Prefill：长 Prompt 为什么要切片执行"
 subtitle: "从 Prefill/Decode 干扰到 Token Budget 与 Stall-Free Scheduling"
 date: 2026-06-06 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -52,7 +52,7 @@ long prefill      : 240 ms
 next decode round : 20 ms
 ```
 
-正在生成的请求会出现约 260 ms 的 token 间隔，而此前节奏可能只有 20 ms。这个突然拉长的间隔常被称为 generation stall。
+正在生成的请求会出现约 260 ms 的 token 间隔（240 ms 的长 prefill 加上 20 ms 的下一轮 decode），而此前稳定节奏只有 20 ms。这个突然拉长的间隔常被称为 generation stall（生成停顿）。
 
 如果不断有长 prompt 到达，简单的 prefill-first 会反复制造 stall；简单的 decode-first 则可能让 waiting queue 中的 prompt 长时间无法开始。这不是 Continuous Batching 的批次可变性能够自动解决的，它需要控制每次允许插入多少 prefill 工作。
 
@@ -70,48 +70,48 @@ t3: E 到达，B 仍在 decode；C、D、E 都在等待 prefill
 ...
 ```
 
-如果 A、B 的输出长度都有有限上限，且没有外部 decode 请求加入，它们最终会结束；仅有新的原始请求不断到达，并不能让这个 decode 集合永远不清空。因此这里准确的问题是：C 的首 token 要等待现有最长生成完成，等待可能很长，但不能仅据此声称无限饥饿。
+在这种情况下，只要现有 decode（A、B）的输出长度有有限上限、且没有外部 decode 持续迁入，它们终究会完成，因此严格来说并不会出现字面意义上的“无限饥饿”；但新请求 C 的首 token 必须等待当前最长生成完全结束，TTFT 延迟依然会严重失控。
 
-更一般的 decode-first 策略会利用剩余预算接纳部分 prefill，或从独立 prefill 池接收已就绪请求；此时 decode 集合可以不断补充。若某个长 prompt 始终拿不到正的可执行 chunk，才可能产生持续饥饿。反过来，每个新请求都立即完整 prefill，又会让已有请求的 TPOT 随到达流量剧烈抖动。
+而在更常见的“decode 优先 + 剩余预算接纳 prefill”策略（或从独立 prefill 池持续接收已就绪 decode）下，decode 集合会不断被短请求补充；此时如果预算长期被 decode 占满，需要较大预算的长 prompt 就可能反复拿不到可执行 chunk，进而演变成实质性的持续饥饿。反过来，若每个新请求一到达就立刻做完整 prefill，又会让已有请求的 TPOT 随流量剧烈抖动。
 
-更重要的是，decode-only batch 不一定高效。每条请求只提供一个新 token，batch 较小时无法形成足够大的矩阵乘法；模型权重仍要从显存读取，算力却可能没有吃满。Prefill 有大量并行 token，恰好可以提高本轮 arithmetic intensity。
+更重要的是，decode-only batch 本身未必高效。每条请求只提供一个新 token，batch 较小时无法形成足够大的矩阵乘法；模型权重仍要从显存完整读取一遍，GPU 算力却远未吃满。Prefill 自带大量并行 token，恰好可以提高本轮的**算术强度（arithmetic intensity，即每读取 1 字节显存所能完成的浮点计算量）**。
 
 所以目标不是把 prefill 从 decode 旁边赶走，而是形成一种有界混合：
 
 > 用足够大的 prefill chunk 提高 GPU 利用率，同时把 chunk 限制在不会长时间阻塞 decode 的范围内。
 
-Sarathi 把这种思路称为让 decode “piggyback” 在 prefill chunk 上，并用 decode-maximal batching 尽量把正在生成的请求覆盖到每个混合批次中。
+Sarathi 把这种思路称为让 decode “搭便车”（piggyback）在 prefill chunk 上，并用 decode-maximal batching 尽量把正在生成的请求覆盖到每个混合批次中。
 
 ## 沿 Token 维切分为什么仍然正确
 
-设 prompt 为：
+设一条长度为 $L_p$ 的 prompt 为：
 
 $$
-x_1,x_2,\ldots,x_L
+x_1, x_2, \ldots, x_{L_p}
 $$
 
-完整 prefill 会一次处理全部 $L$ 个 token。Causal attention 保证位置 $t$ 只能关注 $1\ldots t$：
+完整 prefill 会一次处理全部 $L_p$ 个 token。因果注意力（causal attention）保证位置 $t$ 只能关注 $1 \ldots t$：
 
 $$
-Attention(q_t,K_{1:t},V_{1:t})
+\mathrm{Attention}(q_t, K_{1:t}, V_{1:t})
 $$
 
-现在选择 chunk size $C$，先计算 $x_1\ldots x_C$，保存各层的 $K_{1:C},V_{1:C}$；下一块计算 $x_{C+1}\ldots x_{2C}$ 时，每个 query 同时访问：
+现在选择 chunk size $C$，先计算第一块 $x_1 \ldots x_C$，保存各层的 $K_{1:C}, V_{1:C}$；下一块计算 $x_{C+1} \ldots x_{2C}$ 时，每个 query 同时访问：
 
-- 前一块已经缓存的 $K_{1:C},V_{1:C}$；
+- 前一块已经缓存的 $K_{1:C}, V_{1:C}$；
 - 当前块中因果掩码允许访问的早期位置。
 
-第二块结束后，缓存扩展到 $K_{1:2C},V_{1:2C}$。重复这个过程，最后一个位置看到的上下文与完整 prefill 相同。
+第二块结束后，缓存扩展到 $K_{1:2C}, V_{1:2C}$。重复这一过程（最后一块处理不足 $C$ 的尾部 token），最后一个位置看到的上下文与完整 prefill 完全一致。
 
 因此，从模型计算图的语义看：
 
 $$
-Prefill(x_{1:L})
+\mathrm{Prefill}(x_{1:L_p})
 \equiv
-Chunk(x_{1:C}) \rightarrow Chunk(x_{C+1:2C}) \rightarrow \cdots
+\mathrm{Chunk}(x_{1:C}) \rightarrow \mathrm{Chunk}(x_{C+1:2C}) \rightarrow \cdots
 $$
 
-这里的等价指相同 causal 依赖与模型结果；不同 kernel、归约顺序或精度可能产生常见的浮点细微差异。Chunked Prefill 不应删除跨块 attention，也不能把每个 chunk 当成独立 prompt 重新使用 position 0。
+这里的等价指相同的 causal 依赖与数学语义；不同 kernel、归约顺序或低精度可能产生常见的浮点细微差异。Chunked Prefill 不能截断跨块 attention，也不能把每个 chunk 当成独立 prompt 重新从 position 0 编码。
 
 实现需要为每块提供至少这些信息：
 
@@ -195,18 +195,16 @@ prompt 2300 tokens -> 512 + 512 + 512 + 512 + 252
 现代调度器常先给 running 请求分配工作，再把本轮剩余 token budget 交给 prefill。于是实际 chunk 大小由当轮负载决定：
 
 $$
-C_t = \min(P_{remaining}, B_{token}-D_t)
+C_t = \min(P_{\text{remaining}},\, B_{\text{token}} - D_t)
 $$
 
 其中：
 
-- $P_{remaining}$ 是 prompt 尚未计算的 token 数；
-- $B_{token}$ 是一轮 token budget；
-- $D_t$ 是本轮 decode 或其他运行请求占用的 token 数。
+- $P_{\text{remaining}}$ 是 prompt 尚未计算的 token 数；
+- $B_{\text{token}}$ 是本轮全局 token budget；
+- $D_t$ 是本轮已获准调度的 decode 或其他运行请求占用的 token 数，满足 $0 \le D_t \le B_{\text{token}}$（若所有运行请求的总需求超过预算，调度器会先挑选子集）。
 
-这里 $D_t$ 指已经获准调度的工作，满足 $0\le D_t\le B_{token}$，不是所有 decode 请求的总需求；当需求超过预算时，需要先选择子集。剩余预算为零则本轮不产生 prefill chunk。对后面的 $\lceil L_p/C\rceil$ 估算则要求固定 $C>0$。
-
-这种方式适应性更强，但每轮执行时间会随 $D_t$ 和上下文分布变化。为了避免单条长 prompt 吞掉几乎全部预算，还可以增加 per-request threshold 或限制同时进行的 partial prefills 数量。
+当剩余预算 $B_{\text{token}} - D_t = 0$ 时，本轮不产生 prefill chunk。这种方式适应性更强，但每轮执行时间会随 $D_t$ 和上下文分布变化。为了避免单条长 prompt 吞掉几乎全部预算，还可以增加 per-request threshold 或限制同时进行的 partial prefills 数量。
 
 两种方式都属于 chunked prefill。前者强调规则形状和 stall-free batch，后者强调统一 token 调度下的容量填充，不能只看到配置名就假定实现完全相同。
 
@@ -220,12 +218,12 @@ vLLM V1 的统一 scheduler 不必维护互斥的“prefill 请求类型”和�
 待完成工作近似为：
 
 $$
-num\_new\_tokens
-= num\_tokens\_with\_spec
-- num\_computed\_tokens
+\mathrm{num\_new\_tokens}
+= \mathrm{num\_tokens\_with\_spec}
+- \mathrm{num\_computed\_tokens}
 $$
 
-这个简式省略了异步 output placeholders 等附加项；它不能单独证明 KV 已经在 GPU 完成写入。当前源码的 `_update_after_schedule` 会先推进调度计数，`update_from_output` 再处理拒绝或失败，worker 仍必须遵守 GPU 数据依赖。
+这个简式省略了异步 output placeholders 等附加项，也不能单独代表 KV 已在 GPU 物理落盘：vLLM V1 的 `_update_after_schedule` 会在发出调度时先行推进计数，`update_from_output` 再按拒绝或失败结果校正，worker 仍必须遵守 GPU 数据依赖。
 
 对于新 prompt，这个差值可能是数千；对于普通 decode，通常是 1。Scheduler 在全局 `max_num_scheduled_tokens` 内给每个 request 分配本轮 token 数：
 
@@ -271,20 +269,20 @@ $$
 
 调优时可以先建立三个近似关系。
 
-设 prompt 长度为 $L_p$，每块大小为 $C$，需要的 chunk 数为：
+设 prompt 长度为 $L_p$，采用固定 chunk 大小 $C > 0$，需要的 chunk 数为：
 
 $$
-N_{chunk}=\left\lceil\frac{L_p}{C}\right\rceil
+N_{\text{chunk}} = \left\lceil\frac{L_p}{C}\right\rceil
 $$
 
-若第 $j$ 个 chunk 的执行时间为 $T_j(C)$，中间还夹有调度与等待开销 $Q_j$，则 prefill 完成时间近似为：
+记第 $j$ 个 chunk 的执行时间为 $T_j(C)$（随 $j$ 增大，已缓存的历史前缀不断变长，attention 读取的 KV 也随之增加，因此不同块的耗时并非恒定），中间夹杂的调度与等待开销为 $Q_j$，则 prefill 完成时间近似为：
 
 $$
-T_{prefill,chunked}
-=\sum_{j=1}^{N_{chunk}}(T_j(C)+Q_j)
+T_{\text{prefill,chunked}}
+= \sum_{j=1}^{N_{\text{chunk}}} \bigl(T_j(C) + Q_j\bigr)
 $$
 
-Chunk 越小，$N_{chunk}$ 越大，重复调度、kernel 边界和排队机会增加，TTFT 可能上升。但已有 decode 请求在任一轮受到的最大阻塞更接近单个 $T_j(C)$，所以 TPOT 尾部更容易控制。
+Chunk 越小，$N_{\text{chunk}}$ 越大，重复调度、kernel 边界和排队机会增加，TTFT 可能上升。但已有 decode 请求在任一轮受到的最大阻塞更接近单个 $T_j(C)$，所以 TPOT 尾部更容易控制。
 
 Chunk 越大，GPU 对 prefill 的效率可能更高，长 prompt 更快完成；代价是每轮 stall 更长，可共存的 decode 或其他 prefill 数量也减少。
 
@@ -295,10 +293,10 @@ Chunk 越大，GPU 对 prefill 的效率可能更高，长 prompt 更快完成�
 完整 prefill 可以在开始前为整段 prompt 估算 KV 空间；chunked prefill 则让请求逐轮增长。假设 block size 为 16 token，并且请求此前恰好停在 block 边界，本轮增加 1000 token 需要：
 
 $$
-\left\lceil\frac{1000}{16}\right\rceil=63
+\left\lceil\frac{1000}{16}\right\rceil = 63
 $$
 
-个新的物理 KV blocks。若此前最后一个 block 还有空位，新分配数量可能少于 63；实际还要考虑尾块余量、多组 KV cache 与混合 attention 类型。这里的 63 是边界对齐条件下的例子，不是所有请求的固定下界。
+个新的物理 KV blocks。如果此前最后一个 block 还有空位，本轮实际新增的物理块会少于 63；此外，多组 KV Cache 与混合注意力层也会改变实际分配块数。
 
 调度器通常要先 reserve blocks，再把 chunk 交给 worker。若只按第一块的空间接纳大量长请求，可能出现：
 
@@ -309,7 +307,7 @@ $$
 -> 频繁 preemption / recompute
 ```
 
-这是一种 over-admission。每个请求单看都能执行第一块，整体却在后续增长时造成 cache thrashing。
+这就是**过度准入（over-admission）**：每个请求单看都能执行第一块，合在一起却在后续增长时造成**缓存抖动（cache thrashing）**。
 
 可选的防护方式包括：
 
@@ -338,7 +336,7 @@ Chunked Prefill 降低的是单轮计算阻塞，不会减少整段 prompt 最�
 - position、RoPE scaling 和多模态输入 hash 必须一致；
 - prompt logprobs 可能要求对缓存 token 重新得到输出信息。
 
-截至 2026-09-09 核对的 [vLLM CacheConfig](https://docs.vllm.ai/en/latest/api/vllm/config/cache/#vllm.config.cache.CacheConfig.prefix_match_unit)允许混合模型的 `prefix_match_unit` 小于物理 block size，前提是它整除各 KV group 的 block size。实际复用还要求各组在相应边界存在可恢复状态；更细的 hash 不会自动创建 Mamba/SSM 等层的历史状态。Chunk Scheduler 应采用 cache manager 返回的有效命中进度，再满足执行端的对齐约束，不能自行用物理块大小截断或把任意 token 位置当作命中。
+在 [vLLM CacheConfig](https://docs.vllm.ai/en/latest/api/vllm/config/cache/#vllm.config.cache.CacheConfig.prefix_match_unit) 中，混合架构模型允许将 `prefix_match_unit` 设得小于物理 block size，前提是它能整除各 KV group 的 block size。实际复用还要求各组在相应边界存在可恢复状态——更细的哈希匹配不会自动为 Mamba/SSM 等循环层凭空造出历史状态。因此，Chunk Scheduler 应以 cache manager 返回的有效命中进度为准，并满足执行端的对齐约束，而不能自行按物理块大小截断，也不能假定任意 token 位置都能复用。
 
 Prefix caching 减少总 prefill 工作，chunked prefill 控制剩余工作每轮如何进入 GPU。它们互补，但分别优化“算多少”和“每次算多少”。
 
@@ -410,7 +408,7 @@ P1-1 P2-1 P3-1 P1-2 P2-2 P3-2 ...
 
 ### 长短区分
 
-允许短 prompt 越过很长 prompt，可改善整体 TTFT 或 short-job goodput，但必须定义 aging，避免长请求永远被跳过。
+允许短 prompt 越过很长 prompt，可改善整体 TTFT 或 short-job goodput，但必须配套**老化机制（aging，随等待时间提升优先级）**，避免长请求被无限期跳过。
 
 这说明 chunked prefill 是执行机制，不自带唯一公平策略。`max_num_partial_prefills`、long-prefill threshold、FCFS/priority 与 admission policy 会共同决定最终行为。
 
@@ -590,7 +588,7 @@ GPU runtime：混合变长输入如何 packed 并高效执行
 
 Chunk 越小并不天然越好。它用更多轮次和调度开销换取更短的单次阻塞；chunk 越大则可能提高 prefill 效率，却恶化 decode 尾延迟。合理参数只能来自目标环境下的执行曲线、真实流量回放与 SLO goodput。
 
-有了 Continuous Batching 与 Chunked Prefill 两个基础，后面的 EngineCore 才能进一步讨论调度状态如何穿过进程边界；异步连续批处理会解释 CPU 调度如何与 GPU 执行重叠；FairBatching 则会把固定 token budget 推进到面向 TTFT/TPOT 契约的时间预算。
+有了 Continuous Batching 与 Chunked Prefill 两个基础，下一篇将聚焦长输出场景下的 KV 高水位治理；再往后，EngineCore、FairBatching 与异步连续批处理会依次展开进程边界、面向 TTFT/TPOT 契约的时间预算以及 CPU/GPU 执行重叠。
 
 ## 参考资料
 

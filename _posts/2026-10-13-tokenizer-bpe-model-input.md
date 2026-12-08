@@ -3,7 +3,7 @@ layout: post
 title: "Tokenizer 与 BPE：一段文本怎样成为模型的输入"
 subtitle: "从词表、合并顺序和 UTF-8 字节，理解上下文长度、聊天模板与 Prefix Cache 的共同边界"
 date: 2026-10-13
-last_modified_at: 2026-10-13
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-serving-agents
@@ -34,7 +34,7 @@ tags: [LLM推理, 机器学习, 工程实践]
 
 字符串 `abc` 可以被切成 `a / b / c`，也可以成为 `ab / c`，或者直接成为 `abc`。仅有词表并不能告诉我们最后采用哪一种切法；还需要分词算法及其已训练的规则。
 
-一旦规则选择 `abc`，编码结果就是 `[60]`。60 没有“比 10 更复杂”或“比 20 更重要”的含义，它标识 embedding 的一行。对 embedding 矩阵 $$E\in\mathbb{R}^{V\times d}$$，模型读取 $$E[60]$$，得到一个 $$d$$ 维向量。这里 $$V$$ 是矩阵行数；我们的 ID 故意留有空档，所以若真的按这些 ID 查表，至少需要 61 行，不能把上表六个条目直接装进六行矩阵。生产模型中的 ID 与矩阵范围必须一致。向量的内容来自模型参数训练；Tokenizer 自己没有在这一步理解句子的含义。
+一旦规则选择 `abc`，编码结果就是 `[60]`。60 没有“比 10 更复杂”或“比 20 更重要”的含义，它标识 embedding 的一行。对 embedding 矩阵 $$E\in\mathbb{R}^{V\times d}$$，模型读取 $$E[60]$$，得到一个 $$d$$ 维向量。这里 $$V$$ 是矩阵行数；因为行索引从 0 开始，而上表的 ID 故意留有空档、最大编号到 60，若真的按这些 ID 查表，矩阵至少需要 61 行，不能把这 6 个条目直接装进 6 行矩阵。生产模型中的 ID 范围必须与矩阵行数严格一致。向量的数值来自模型参数训练；Tokenizer 自己并没有在这一步理解句子的含义。
 
 词表也不必以完整词语为单位。条目可以是一个字、词的一部分、标点、带前导空格的片段，或者一串字节。因此，“一词一个 token”“一个汉字一个 token”都只能在特定词表的特定输入上成立。
 
@@ -42,7 +42,7 @@ tags: [LLM推理, 机器学习, 工程实践]
 
 ## BPE 学的是一份合并顺序
 
-Byte Pair Encoding 原本是一类压缩方法；2016 年的论文将反复合并相邻符号的思路用于机器翻译的子词表示。其字符级构造从较小的符号集合出发，在训练语料中统计相邻对，反复合并最常见的一对，并保留合并次序。现代 byte-level BPE 则可以从字节出发；两个版本应当区分。[论文 §3.2](https://aclanthology.org/P16-1162.pdf)
+Byte Pair Encoding（字节对编码）原本是一类数据压缩方法；Sennrich 等人在 2016 年的论文中将“反复合并最高频相邻符号对”的思路引入神经机器翻译的子词表示。其字符级构造从较小的字符集合出发，在训练语料中统计相邻对，反复合并最常见的一对并记录合并次序；现代 byte-level BPE 则直接从字节出发，两个版本应当区分。[论文 §3.2](https://aclanthology.org/P16-1162.pdf)
 
 我们自行构造一份没有空格、每个样本单独处理的语料：
 
@@ -52,7 +52,7 @@ bc   出现 5 次
 abc  出现 1 次
 ```
 
-暂时不加词尾符号，不做规范化，也不允许不同样本之间发生合并。初始符号只有 `a`、`b`、`c`。
+暂时不加词尾符号（例如 Sennrich 原论文中用于标示词边界的 `</w>`），不做规范化，也不允许不同样本之间发生合并。初始符号只有 `a`、`b`、`c`。
 
 第一轮，`(a,b)` 出现 7 次：来自六个 `ab` 和一个 `abc`；`(b,c)` 出现 6 次：来自五个 `bc` 和一个 `abc`。因此首先合并 `(a,b) → ab`。
 
@@ -74,7 +74,7 @@ abc  出现 1 次
 
 rank 表示历史顺序，token ID 表示词表索引。在这份例子里，`ab` 的 rank 是 0，ID 是 40，显然不是同一个数。具体实现可以采用不同的存储方式，但不能脱离它的定义，把词表 ID 普遍当成 BPE 合并优先级。[Hugging Face BPE 说明](https://huggingface.co/docs/course/en/chapter6/5)
 
-训练通常还会设词表规模或合并次数等停止条件；碰到频率相同的候选，也需要确定的 tie-breaking。一个可复现的 Tokenizer 不仅需要数据集名字，还需要这些训练约定。
+训练通常还会设置词表规模或合并次数等停止条件；碰到频率相同的候选对，也需要确定的平局打破规则（tie-breaking，例如按字典序决定先后）。一个可复现的 Tokenizer 不仅依赖训练语料，还完整依赖这些训练约定。
 
 ## 推断时执行旧规则，不重新学习新输入
 
@@ -94,7 +94,7 @@ bc / abc
 
 结果为 `[50, 60]`。这是在应用已经冻结的规则，不是“每次给一句话重新统计谁最常见”。它也不是先遍历词表，贪心取当前位置能匹配到的最长字符串。BPE 的核心操作是按已学的优先级合并相邻符号；作者的 [subword-nmt 应用代码](https://github.com/rsennrich/subword-nmt/blob/master/subword_nmt/apply_bpe.py)把这份次序存为 `bpe_codes`。
 
-下面的 Python 代码只支持 `a`、`b`、`c`，实现这份显式字符对规则。相同 rank 的不同位置按左侧优先处理；它没有 Normalizer、PreTokenizer、词尾符号、特殊 token、聊天模板或 byte fallback，也没有实现生产 Tokenizer 的性能优化。
+下面的 Python 代码只支持 `a`、`b`、`c`，实现这份显式字符对规则（代码中对 `(RANK[pair], pos)` 取 `min`，因此相同 rank 出现在不同位置时会自动按最左侧优先合并）；它不包含 Normalizer、PreTokenizer、词尾符号、特殊 token、聊天模板或 byte fallback，也没有实现生产 Tokenizer 的性能优化。
 
 <!-- tokenizer-example: toy-bpe -->
 ```python
@@ -158,7 +158,7 @@ Normalizer 可以做 Unicode 规范化、大小写转换或其他映射。若它
 
 PreTokenizer 则决定哪些符号有机会互相合并。若先把一个字符串切成两段，再分别运行 BPE，就不会出现跨段合并。不同实现可能按空格、标点、字母或数字模式切分，且可保留空格作为片段的一部分；它不等于一句简单的 `split()`。
 
-PostProcessor 可以给序列加入 BOS、EOS 等约定标记，但具体行为由模型配置决定。普通文字分词完全一致，若一条路径额外加入 BOS，最终输入仍然不同。把词表、规则、预处理和特殊标记放在一起，才得到我们实际调用的 Tokenizer。
+PostProcessor 可以给序列加入 BOS（Beginning-of-Sequence，序列起始标记）、EOS（End-of-Sequence，序列结束标记）等约定标记，但具体行为由模型配置决定。普通文字分词完全一致，若一条路径额外加入 BOS，最终输入仍然不同。把词表、规则、预处理和特殊标记放在一起，才得到我们实际调用的 Tokenizer。
 
 ## 字节覆盖，解决不了所有 Unicode 问题
 
@@ -166,7 +166,7 @@ PostProcessor 可以给序列加入 BOS、EOS 等约定标记，但具体行为�
 
 byte-level BPE 可以以 256 个单字节值为初始集合，再训练较长的字节串。保留这套完整基础字节映射时，任意合法文本的 UTF-8 字节都能被表示，不必因为某个罕见字符未作为整体条目出现，就立刻落到未知符号。[tiktoken 的字节级构造](https://github.com/openai/tiktoken/blob/0.12.0/tiktoken/_educational.py)
 
-但单个 token 对应的字节，未必是完整的 UTF-8 字符。假设一个人为分块把 `中` 拆成 `E4`、`B8`、`AD`，完整拼回后可以解码；逐块强行解码、把错误替换成 `�`，再拼接结果，则已经丢掉信息。
+但单个 token 对应的字节，未必是完整的 UTF-8 字符。假设一个人为分块把 `中` 拆成 `E4`、`B8`、`AD`，完整拼回后可以正常解码；若逐块强行解码、把不完整字节替换成 Unicode 替换字符 `�`（`U+FFFD`）再拼接，原始信息就已经丢失。
 
 下面用标准库的增量 UTF-8 解码器观察这个区别。三个字节块是我们自己指定的，未声称任何真实模型会采用这种切分。
 
@@ -188,15 +188,15 @@ assert "".join(output) == "中"
 
 真实流式 detokenization 还可能包含空格恢复、子词前缀清理或特殊 token 过滤；应使用该 Tokenizer 的 decoder 语义。在某个字节前缀暂时不完整时保留状态，与最终输出确实非法时如何报错或替换，是两种不同情形。
 
-还有一个容易混淆的层次：外观相同的字符，底层编码未必相同。`é` 可以是一个预组合码点，也可以由 `e` 与组合重音构成。Tokenizer 是否将它们统一，取决于 Normalizer；不能根据屏幕显示相同推断 token IDs 相同。
+还有一个容易混淆的层次：外观相同的字符，底层编码未必相同。例如 `é` 既可以是单个预组合码点（`U+00E9`），也可以由字母 `e`（`U+0065`）加上组合重音符号（`U+0301`）构成。Tokenizer 是否将它们统一，取决于 Normalizer；不能仅凭屏幕显示相同就推断 token IDs 相同。
 
 ## SentencePiece 是工具，不是 BPE 的别名
 
-[SentencePiece](https://github.com/google/sentencepiece/tree/v0.2.0)支持 BPE 与 Unigram 等子词模型，可以直接从原始句子训练，也将空格纳入自己的表示方式。看到 `tokenizer.model` 或词表中的 `▁`，不能据此断言它一定使用 BPE，更不能据此断言所有 token 都是 UTF-8 字节片段。
+[SentencePiece](https://github.com/google/sentencepiece/tree/v0.2.0) 支持 BPE 与 Unigram 等子词模型，可以直接从原始句子训练，也通过 `▁`（`U+2581`）把空格显式纳入符号表示。看到 `tokenizer.model` 或词表中的 `▁`，不能据此断言它一定使用 BPE，更不能据此断言所有 token 都是 UTF-8 字节片段。
 
 BPE 按合并规则逐步构造片段；Unigram 采用不同的概率建模与切分方式。使用同一个工具封装，并不会让两者的编码算法变成同一个算法。
 
-SentencePiece v0.2.0 默认使用名为 `nmt_nfkc` 的规范化规则，包含 NFKC 的变体及空格相关处理，也允许配置其他规则。它的 [Normalization 文档](https://github.com/google/sentencepiece/blob/v0.2.0/doc/normalization.md)明确说明规则被存入模型文件，并提示实现并非完整 NFKC。
+SentencePiece v0.2.0 默认使用名为 `nmt_nfkc` 的规范化规则，包含 NFKC（Unicode 兼容性规范化，会将全角字符、连字等折叠为统一形式）的变体及空格处理，也允许配置其他规则。它的 [Normalization 文档](https://github.com/google/sentencepiece/blob/v0.2.0/doc/normalization.md)明确说明规则被存入模型文件，并提示实现并非完整 NFKC。
 
 因此，不能把 `decode(encode(text)) == text` 当成所有 Tokenizer 的无条件承诺。完整字节覆盖、未知字符处理、Normalizer 是否保留信息、decoder 是否跳过特殊 token，都要分别检查。byte fallback 会将未知片段回退为 UTF-8 字节表示；它是一项具体配置或实现能力，不是所有 SentencePiece 模型自动拥有的特性。SentencePiece v0.2.0 的 [模型配置定义](https://github.com/google/sentencepiece/blob/v0.2.0/src/sentencepiece_model.proto)中，`byte_fallback` 默认是 `false`；Hugging Face 的 [BPE 模型参数](https://huggingface.co/docs/tokenizers/v0.20.3/en/api/models#tokenizers.models.BPE)也将它列为单独选项。
 
@@ -218,7 +218,7 @@ ids = tokenizer.apply_chat_template(
 
 这是官方接口使用片段，需已有 Tokenizer 与 `messages`，不是本文标准库玩具示例。`add_generation_prompt` 是否真正增加标记，也由具体模板决定。
 
-另一条路径是先 `tokenize=False` 得到渲染后的字符串，再分词。文档要求这时设置 `add_special_tokens=False`，以免重复加入模板已经包含的特殊标记。重复 BOS 仍然是合法整数，通常不会触发形状错误，却改变了模型实际消费的序列。
+另一条路径是先 `tokenize=False` 得到渲染后的字符串，再执行分词。文档要求这时必须显式设置 `add_special_tokens=False`——因为 Chat Template 渲染出的字符串里往往已经嵌入了 `<bos>` 等控制标记，如果随后的分词调用仍默认开启自动添加，就会再额外拼上一个 BOS。重复 BOS 依然是合法整数，通常不会触发张量形状错误，却会悄无声息地改变模型实际消费的序列。
 
 模型与 Tokenizer 还必须共享特殊 ID 的语义。EOS、padding、消息结束符是否相同，应读取该模型的约定；不能看到一个叫 `</s>` 的显示字符串，就认为它在所有模型里都是相同 ID 或相同终止事件。
 
@@ -242,7 +242,7 @@ $$
 
 ## 输入契约怎样传到 Serving
 
-对于文本 decoder 模型，输入 IDs 的长度是序列长度的直接依据。它进入 Prefill 调度，影响 Attention 工作量，并沿着各层生成与保存对应位置的 K/V。Padding、packing、滑动窗口、缓存命中与多模态扩展会进一步改变实际资源成本，不能把 token 数直接等同于总 GPU 时间。
+对于文本 decoder 模型，输入 IDs 的长度是序列长度的直接依据。它进入 Prefill 调度，影响 Attention 工作量，并沿着各层生成与保存对应位置的 K/V。Padding（填充对齐）、Packing（多样本拼接打包）、滑动窗口、缓存命中与多模态扩展会进一步改变实际资源成本，不能把 token 数直接等同于总 GPU 时间。
 
 在 [RadixAttention]({% post_url 2026-05-12-SGLang与RadixAttention详解 %})这样的前缀缓存里，对比的是实际 token 前缀。字符串显示相似、被不同模板包装，或者经另一份 Tokenizer 分词，都不构成同一前缀的证据。
 

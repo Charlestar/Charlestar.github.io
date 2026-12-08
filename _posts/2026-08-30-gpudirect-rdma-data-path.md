@@ -3,7 +3,7 @@ layout: post
 title: "GPUDirect RDMA：网卡如何直接访问 GPU Memory"
 subtitle: "从 PCIe BAR、内存注册与 rkey 到有序完成和可恢复数据面"
 date: 2026-08-30 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,15 +13,15 @@ mathjax: true
 tags: [分布式训练, GPU优化]
 ---
 
-两台服务器上的 GPU 要交换一个张量，最直观的实现并不是“GPU 直接连上网络”。GPU Memory、系统内存和网卡分别属于不同设备与地址空间；CUDA stream、RDMA queue pair、PCIe 路由和内核驱动也各自维护状态。若没有额外机制，数据通常先从显存复制到 pinned host memory，再由网卡读取；接收端反向走一遍，最后才回到显存。
+两台服务器上的 GPU 要交换一个张量，最直观的实现并不是“GPU 直接连上网络”。GPU Memory、系统内存和网卡分别属于不同设备与地址空间；CUDA stream、RDMA 队列对（QP，Queue Pair，包含发送队列 SQ 与接收队列 RQ）、PCIe 路由和内核驱动也各自维护状态。若没有额外机制，数据通常先从显存复制到锁页主机内存（pinned host memory，不会被操作系统换出且支持 DMA 访问），再由网卡读取；接收端反向走一遍，最后才回到显存。
 
-GPUDirect RDMA（下文简称 GDR）改变的是其中的 **I/O 数据路径**：允许支持该能力的 NIC/HCA 对已经注册的 GPU Memory 发起 PCIe peer DMA，省掉 host bounce buffer。它没有让 CPU 从系统里消失，也没有让字节停止移动。CPU 仍可能负责地址注册、连接建立、work request 提交、completion progress、错误恢复和资源回收；NIC 仍要通过 PCIe 读取或写入 GPU Memory，数据仍要穿过链路、交换机和远端 PCIe 路径。
+GPUDirect RDMA（下文简称 GDR）改变的是其中的 **I/O 数据路径**：允许支持该能力的 NIC/HCA 对已经注册的 GPU Memory 直接发起 PCIe peer DMA（Direct Memory Access，直接内存访问），省掉 host bounce buffer。它没有让 CPU 从系统里消失，也没有让字节停止移动。CPU 仍可能负责地址注册、连接建立、工作请求（WR，Work Request）提交、完成队列（CQ，Completion Queue）推进、错误恢复和资源回收；NIC 仍要通过 PCIe 读取或写入 GPU Memory，数据仍要穿过链路、交换机和远端 PCIe 路径。
 
 真正的问题因此不是“有没有 GPUDirect”这个布尔值，而是：
 
 1. 哪一段 GPU 虚拟地址被稳定地映射成 NIC 能 DMA 的地址；
-2. 哪个 memory key 授权本地或远端访问；
-3. GPU kernel、CUDA stream 与 NIC DMA 之间如何建立 happens-before；
+2. 哪个内存密钥（memory key，即本地 `lkey` / 远端 `rkey`）授权本地或远端访问；
+3. GPU kernel、CUDA stream 与 NIC DMA 之间如何建立先行发生关系（happens-before）；
 4. topology、IOMMU、ACS 和 NUMA 是否允许这条路径高效、可靠地成立；
 5. completion 到底证明了什么，buffer 又何时才能复用或释放；
 6. 上层库是否真的选择了 GDR，而不是静默回退到 host staging。
@@ -55,13 +55,7 @@ $$
 
 ### GPUDirect 是一组技术，不是一条万能通路
 
-NVIDIA 将 GPUDirect 定义为一个家族。P2P、RDMA 与 Storage 都可能避开 host bounce buffer，但参与设备、上层 API 和完成语义不同。
-
-#### 为什么时间线从 2012 年算起
-
-这里把 GPUDirect RDMA 的技术年份标为 2012，而不是后来生态逐步成熟的年份。NVIDIA 在 **2012 年 10 月 14 日**发布 CUDA 5 production release 时，已经把“GPUDirect technology support for RDMA”列为正式功能，并明确说明它允许网卡直接访问 GPU、减少经系统内存中转的瓶颈；CUDA 5.0 归档页也保留了对应 production release。当前 CUDA 13.3 文档则从实现视角把它描述为随 Kepler-class GPU 与 CUDA 5.0 引入的 PCIe peer-device direct path。
-
-这个时间点只表示功能进入 CUDA 正式版本，不表示 2012 年的任意 GPU、NIC、驱动和平台组合都已经即插即用。可部署性始终取决于 GPU 与 HCA 支持、peer-memory 或 DMA-BUF 接口、内核与驱动版本、PCIe 拓扑以及上层通信栈；本文后续所有“支持”都应按这一整组条件理解。
+NVIDIA 将 GPUDirect 定义为一个技术家族。P2P、RDMA 与 Storage 都旨在避开 host bounce buffer，但参与设备、上层 API 和完成语义各不相同：
 
 | 技术 | 典型两端 | 核心路径 | 不负责什么 |
 | --- | --- | --- | --- |
@@ -71,7 +65,7 @@ NVIDIA 将 GPUDirect 定义为一个家族。P2P、RDMA 与 Storage 都可能避
 
 #### P2P 的边界
 
-CUDA P2P 解决同一系统中两个 GPU 的 peer memory access。`cudaDeviceCanAccessPeer`、`cudaDeviceEnablePeerAccess`、CUDA IPC 或 VMM 决定另一个 GPU/进程能否访问某段显存。它可以使用 NVLink，也可以使用合适的 PCIe 路径，但不建立跨节点 RDMA QP，更不产生远端 `rkey`。
+CUDA P2P 解决同一系统中两个 GPU 的 peer memory access。`cudaDeviceCanAccessPeer`、`cudaDeviceEnablePeerAccess`、CUDA IPC 或虚拟内存管理（VMM）决定另一个 GPU/进程能否访问某段显存。它可以使用 NVLink，也可以使用合适的 PCIe 路径，但不建立跨节点 RDMA QP，更不产生远端 `rkey`。
 
 #### RDMA 的边界
 
@@ -81,20 +75,24 @@ GDR 让第三方 PCIe 设备得到对 GPU Memory 的 DMA 映射。跨节点时�
 
 GDS 面向文件、块设备和远端存储。某些远端文件系统底层也经过 NIC/RDMA，但应用看到的是 cuFile、文件偏移和 I/O completion，而不是普通 `ibv_post_send`。把“远端 NVMe 到 GPU”全部称为 GDR 会掩盖文件系统、`nvidia-fs`、PCI P2PDMA 与 cuFile 的额外语义。
 
+#### 技术演进与可部署边界
+
+从演进时间线看，NVIDIA 在 **2012 年 10 月 14 日**发布 CUDA 5.0 正式版时便引入了“GPUDirect technology support for RDMA”，随 Kepler 架构开启了 PCIe peer-device 直通路径。但一项能力进入 CUDA 正式版，不等于任意 GPU、NIC、驱动和平台组合都即插即用；实际可部署性始终取决于 GPU 与 HCA 硬件支持、peer-memory 或 DMA-BUF 内核接口、驱动版本、PCIe 拓扑以及上层通信栈的完整匹配。后文提到“支持”时，均指这整组条件同时成立。
+
 ### 普通 CPU Staging 路径怎样搬一块张量
 
-先看没有 GDR 的典型发送与接收：
+先看没有 GDR 时的典型发送与接收路径：
 
 ```text
-sender                                                   receiver
-──────                                                   ────────
-GPU kernel produces tensor                              NIC receives packets
-        │                                                       │
-        ▼ D2H via GPU copy engine / PCIe                         ▼ DMA
-pinned host staging buffer                              pinned host staging buffer
-        │ DMA read by NIC                                        │
-        ▼                                                       ▼ H2D
-       NIC ─────────────── RDMA / network ───────────────► GPU Memory
+sender node                                              receiver node
+───────────                                              ─────────────
+GPU kernel produces tensor                               GPU Memory
+        │                                                    ▲
+        ▼ D2H via GPU copy engine / PCIe                     │ H2D via GPU copy engine / PCIe
+pinned host staging buffer                               pinned host staging buffer
+        │ DMA read by NIC                                    ▲ DMA write by NIC
+        ▼                                                    │
+   sender NIC ───────────── RDMA / network ─────────────► receiver NIC
 ```
 
 这条路径仍然可以很高效。D2H/H2D 往往由 GPU copy engine 执行，NIC 与 host memory 之间由 DMA 执行，CPU 未必用 `memcpy` 搬每一个字节。通过双缓冲和 chunking，D2H、network、H2D 还可以形成流水线。
@@ -139,7 +137,7 @@ host staging buffer 消失了，但两类工作依旧存在：
 - **数据面**：NIC DMA、PCIe TLP、网络 packet、远端 DMA；
 - **控制面**：识别 GPU pointer、注册 memory region、交换 remote address/rkey、post work request、推进 CQ、发布完成、处理撤销与错误。
 
-“CPU bypass”应限定为 bulk data 不经系统内存中转。许多实现依然由 CPU 向 NIC doorbell 写入 work request，并在 CPU 上 poll completion；只有 GPUDirect Async、IBGDA、DOCA GPUNetIO 等更专门的路径才可能进一步把部分控制推进交给 GPU 或设备，而且它们有独立的硬件、软件与安全边界。
+“CPU bypass”应限定为 bulk data 不经系统内存中转。许多实现依然由 CPU 向 NIC doorbell 写入 work request，并在 CPU 上 poll completion；只有 GPUDirect Async、IBGDA（InfiniBand GPUDirect Async）、DOCA GPUNetIO 等更专门的路径才可能进一步把部分控制推进交给 GPU 或设备，而且它们有独立的硬件、软件与安全边界。
 
 ### Send/Recv、RDMA Write 与 RDMA Read 看到的路径不同
 
@@ -147,23 +145,23 @@ GDR 不改变 verbs 的基本语义。
 
 #### Two-sided Send/Recv
 
-接收端先 post 一个指向已注册 GPU buffer 的 receive WR。发送端 post send 后，NIC 读取发送 buffer，经网络把数据放入匹配的接收 buffer。双方依靠 send/receive CQE 观察完成。
+接收端先 post 一个指向已注册 GPU buffer 的 receive WR。发送端 post send 后，NIC 读取发送 buffer，经网络把数据放入匹配的接收 buffer。双方依靠发送/接收完成队列项（CQE，Completion Queue Entry）观察完成。
 
 #### One-sided RDMA Write
 
 initiator 持有远端地址和 `rkey`，本地 NIC 读取本地 source buffer，并让远端 NIC 写入 target GPU buffer。远端 CPU 不需要为每次 payload 预先执行 receive，但应用仍要解决“远端如何知道写完”。常见做法是 Write with Immediate、额外 control message、doorbell/notification 或上层状态机。
 
-这里“不需要 receive”指普通 RDMA Write。**在常规 RC verbs 路径上，Write with Immediate 仍消耗远端 RQ/SRQ 上预先提交的 receive WQE**；payload 写到 WR 指定的 remote address，而不是该 receive WQE 的数据 buffer。缺少接收信用会触发 RNR，不能因为采用单边写就省去通知通道的补充与回收。[NVIDIA RDMA 编程手册 §3.3.2](https://docs.nvidia.com/rdma-aware-networks-programming-user-manual-1-7.pdf) 明确列出了这一条件。个别 provider 的 unsolicited receive 扩展另有能力要求，不属于这里的通用假设。
+这里“不需要 receive”指普通 RDMA Write。**在常规可靠连接（RC，Reliable Connection）verbs 路径上，Write with Immediate 仍消耗远端接收队列（RQ/SRQ）上预先提交的接收工作队列元素（receive WQE）**；payload 写到 WR 指定的 remote address，而不是该 receive WQE 的数据 buffer。缺少接收信用会触发 RNR（Receiver Not Ready），不能因为采用单边写就省去通知通道的补充与回收。[NVIDIA RDMA 编程手册 §3.3.2](https://docs.nvidia.com/rdma-aware-networks-programming-user-manual-1-7.pdf) 明确列出了这一条件。个别 provider 的 unsolicited receive 扩展另有能力要求，不属于这里的通用假设。
 
 #### One-sided RDMA Read
 
 initiator 请求远端 NIC 从远端 GPU Memory 读出数据，再由本地 NIC 写入本地 buffer。read path 对 peer read 性能与 topology 更敏感，不能用 RDMA Write 的结果代替它。
 
-因此，`GPU → NIC` 与 `NIC → GPU` 应分别测量。PCIe peer read 和 peer write 的实现、read request credit、root complex 行为可能不对称；“链路是 400 Gb/s”也不代表每个方向、每个 GPU-NIC pair 都能达到同一有效带宽。
+因此，`GPU → NIC` 与 `NIC → GPU` 应分别测量。PCIe peer read 和 peer write 的实现、read request credit、root complex 行为可能不对称；“链路是 400 Gb/s（单向标称 50 GB/s）”也不代表每个方向、每个 GPU-NIC pair 都能达到同一有效带宽。
 
 ## 一个 GPU Pointer 为什么不能直接交给 NIC
 
-`cudaMalloc` 返回的是当前 CUDA context/UVA 中可用的 GPU virtual address。它首先是一个虚拟地址，不是：
+`cudaMalloc` 返回的是当前 CUDA context / 统一虚拟寻址（UVA，Unified Virtual Addressing）中可用的 GPU virtual address。它首先是一个虚拟地址，不是：
 
 - NIC 能直接发出的 PCIe bus address；
 - 远端进程可解引用的普通指针；
@@ -177,7 +175,7 @@ initiator 请求远端 NIC 从远端 GPU Memory 读出数据，再由本地 NIC 
 ```text
 {
   endpoint / QP identity,
-  remote IOVA or registered virtual address,
+  remote IOVA (I/O virtual address) or registered virtual address,
   length,
   rkey,
   allocation generation,
@@ -186,7 +184,7 @@ initiator 请求远端 NIC 从远端 GPU Memory 读出数据，再由本地 NIC 
 }
 ```
 
-其中 address + rkey 只够 NIC 定位并授权一段 MR。它不知道这段 bytes 是梯度、KV block 还是 checkpoint shard；dtype、shape、stride、layer、checksum 与对象版本仍由上层协议负责。
+其中 address + rkey 只够 NIC 定位并授权一段内存区域（MR，Memory Region）。它不知道这段 bytes 是梯度、KV block 还是 checkpoint shard；dtype、shape、stride、layer、checksum 与对象版本仍由上层协议负责。
 
 ### 从 GPU VA 到 NIC DMA Address 要经过哪些步骤
 
@@ -195,7 +193,7 @@ initiator 请求远端 NIC 从远端 GPU Memory 读出数据，再由本地 NIC 
 1. **allocation**：CUDA allocator 创建 GPU allocation，并返回进程可见 VA；
 2. **pointer classification**：通信库查询 pointer 属性，确认它属于 GPU Memory、哪个 device、是否支持所需导出路径；
 3. **pin/export**：GPU driver 固定 allocation 对应的 backing，并提供 peer pages 或 DMA-BUF handle；
-4. **DMA mapping**：kernel/IOMMU/DMA API 根据 importer NIC，把 scatter-gather 或 peer MMIO 映射为该 NIC 可使用的 `dma_addr_t`；
+4. **DMA mapping**：kernel/IOMMU/DMA API 根据 importer NIC，把 scatter-gather 或内存映射 I/O（MMIO）peer 地址映射为该 NIC 可使用的 `dma_addr_t`；
 5. **MR registration**：RDMA provider 在 HCA 中创建 translation/protection state，生成 `lkey/rkey`；
 6. **metadata publication**：应用只把必要的 remote address、length、rkey 与 generation 交给获授权 peer。
 
@@ -247,9 +245,9 @@ NIC DMA 不能接受“传输到一半物理页被迁移或回收”。pin/expor
 
 #### MR Register：建立 NIC 的翻译与保护状态
 
-`ibv_reg_mr`、`ibv_reg_dmabuf_mr` 等 verbs 把范围与 protection domain、access flags 绑定，provider 在 NIC/driver 中建立 translation。注册结果中的：
+`ibv_reg_mr`、`ibv_reg_dmabuf_mr` 等 verbs 把内存范围与保护域（PD，Protection Domain）、access flags 绑定，provider 在 NIC/driver 中建立地址翻译表项。注册结果中的：
 
-- `lkey` 用于本地 SGE，证明本地 NIC 可按指定权限访问 buffer；
+- `lkey` 用于本地分散/聚集列表项（SGE，Scatter/Gather Element），证明本地 NIC 可按指定权限访问 buffer；
 - `rkey` 交给远端 peer，在 provider、memory type 与 access flags 都支持时，用于 RDMA Read/Write/Atomic 的远端授权；
 - `addr/IOVA + length` 决定 key 的可访问范围；
 - access flags 决定 remote read、remote write、atomic 等能力。
@@ -318,7 +316,7 @@ MR / lkey / rkey
 
 但 DMA-BUF 不是自动获得 GDR 的开关。当前 NVIDIA GPU Operator 文档列出的典型前提包括 Linux kernel 5.12+、CUDA 11.7+、NVIDIA Open GPU Kernel Modules 以及支持的 GPU；UCX 官方 FAQ 同样给出 UCX 1.14+、kernel 5.12+、CUDA 11.7+ 与 open kernel module 这组条件。具体 driver、NIC、rdma-core、发行版和虚拟化组合仍要按支持矩阵锁定。
 
-截至本文修改日期，GPU Operator 明确推荐 DMA-BUF 而不是 `nvidia-peermem`。这是一条部署方向，不是“任何旧集群都应立刻卸载 peer-memory module”的命令。升级必须先用 raw verbs、UCX/NCCL 与真实 workload 验证功能、性能和回退行为。
+目前 GPU Operator 明确推荐 DMA-BUF 而非 `nvidia-peermem`。这代表新部署的技术方向，不意味着旧集群应不经验证就立刻卸载 peer-memory module；迁移前仍须用 raw verbs、UCX/NCCL 与真实 workload 核验功能、性能及回退行为。
 
 ### 两条内核路径不能只靠 `lsmod` 判断
 
@@ -538,7 +536,7 @@ stream-ordered allocator 允许 free 先进入 stream，而底层 allocation 继
 
 还要区分**逻辑 generation 与硬件访问权限**。普通 RDMA WR 携带的是 remote address、length 与 rkey，NIC 不会替应用检查 descriptor 中的 object generation。假设旧请求拿到了 arena 内 slot A 的地址和长期有效的 rkey；A 超时后被分配给对象 B，即使发布端拒绝旧 generation 的完成消息，迟到的 Write 仍可能覆盖 B 的字节。目录撤销和本地引用归零都不能单独排除这个反例。
 
-因此，复用前必须证明所有持有旧 descriptor 的 peer 已停止提交并且既有访问已经 drain；若故障 peer 无法确认，就隔离旧 slot，使用 provider 支持的 MR/MW 撤权及连接恢复流程，并等待相应完成保证后才回收。长期 arena 不必每次都重新注册，但它要求上层提供同样严格的 quiescence/lease 与访问追踪。只改 generation、关闭 DMA-BUF fd、执行 CPU fence，或把 `IBV_SEND_FENCE` 当成跨 QP 全局撤权，都不能替代这一步。可对照 [rdma-core 的 WR 字段与复用条件](https://man7.org/linux/man-pages/man3/ibv_post_send.3.html)、[MR/rkey 语义](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html) 和 [MW 绑定完成语义](https://man7.org/linux/man-pages/man3/ibv_bind_mw.3.html)；具体撤权顺序仍需按 provider 与 MW 类型验证。
+因此，复用前必须证明所有持有旧 descriptor 的 peer 已停止提交并且既有访问已经 drain；若故障 peer 无法确认，就隔离旧 slot，使用 provider 支持的 MR 或内存窗口（MW，Memory Window）撤权及连接恢复流程，并等待相应完成保证后才回收。长期 arena 不必每次都重新注册，但它要求上层提供同样严格的 quiescence/lease 与访问追踪。只改 generation、关闭 DMA-BUF fd、执行 CPU fence，或把 `IBV_SEND_FENCE` 当成跨 QP 全局撤权，都不能替代这一步。可对照 [rdma-core 的 WR 字段与复用条件](https://man7.org/linux/man-pages/man3/ibv_post_send.3.html)、[MR/rkey 语义](https://man7.org/linux/man-pages/man3/ibv_reg_mr.3.html) 和 [MW 绑定完成语义](https://man7.org/linux/man-pages/man3/ibv_bind_mw.3.html)；具体撤权顺序仍需按 provider 与 MW 类型验证。
 
 ### Registration 为什么必须缓存
 
@@ -548,7 +546,7 @@ NVIDIA 文档指出，GPU peer pinning/registration 可能达到微秒到毫秒�
 register -> transfer -> deregister
 ```
 
-小消息时注册成本会完全淹没 direct path 的收益。设 registration cache hit rate 为 $h$，一次请求发生 eviction 的概率为 $p_{\text{evict}}$：
+小消息时注册成本会完全淹没 direct path 的收益。例如 1 MiB 数据在 50 GB/s（400 Gb/s）单向链路上纯传输仅需约 21 μs，而一次冷注册就可能消耗数百微秒。设 registration cache hit rate 为 $h$，一次请求发生 eviction 的概率为 $p_{\text{evict}}$：
 
 $$
 \mathbb{E}[T]
@@ -593,7 +591,7 @@ NVIDIA 旧 API 示例建议按 64 KiB 边界对齐，因为同一 GPU page 内�
 4. deregister MR，detach/unmap DMA-BUF 或 peer mapping；
 5. 最后才允许 allocation free/remap。
 
-超过 BAR1、NIC MTT/MR、locked-memory 或 fd 限额时可以驱逐 LRU，但不能驱逐仍在 `IN_FLIGHT` 的 entry。应监控 hit/miss、register/deregister latency、pinned bytes、BAR1 usage、MR count、eviction reason 和 invalidation wait。
+超过 BAR1、NIC 地址翻译表（MTT，Memory Translation Table）/MR、locked-memory 或 fd 限额时可以驱逐 LRU，但不能驱逐仍在 `IN_FLIGHT` 的 entry。应监控 hit/miss、register/deregister latency、pinned bytes、BAR1 usage、MR count、eviction reason 和 invalidation wait。
 
 ### Unified Memory 通常不是普通 GDR Buffer
 
@@ -667,7 +665,7 @@ NIXL 推荐在初始化阶段注册长期使用的 memory segments，把 metadat
 
 Mooncake Transfer Engine 用 Segment/Buffer 和 BatchTransfer 组织 DRAM/VRAM/NVMe-oF 数据移动，文档列出 TCP、RDMA、cuFile、NVLink 等 transport。GPU registration 的默认项必须核对版本：以 [v0.3.12 的 `Environ::Environ`](https://github.com/kvcache-ai/Mooncake/blob/v0.3.12/mooncake-common/src/environ.cpp) 为准，`WITH_NVIDIA_PEERMEM` 是运行时环境变量，未设置时默认 `true`，不是默认 DMA-BUF。需要 DMA-BUF 时在启动前显式设为 `0`；设为 `1` 则选择需要 `nvidia-peermem` 的传统 `ibv_reg_mr` 路径，并分别满足所需的 allocator、driver 与 provider 条件。
 
-这里不能只引用“当前文档”：截至本文修改日期，部分 Transfer Engine 设计文仍写未设置时使用 DMA-BUF，但 [2026-05-22 合并的默认值修改](https://github.com/kvcache-ai/Mooncake/pull/2192)、上述 release 源码及当前主线配置实现都表明默认值已经改变。部署时应记录实际 wheel/tag、显式配置与注册日志，不能用文档中的旧默认值推断数据路径。
+需要特别注意文档与源码的同步滞后：部分 Transfer Engine 设计文档仍写作未设置时默认启用 DMA-BUF，但自 [2026-05-22 的默认值变更](https://github.com/kvcache-ai/Mooncake/pull/2192)、上述 release 源码及主线配置实现起，默认行为已经改变。部署时应以实际 wheel/tag 源码、显式配置与启动注册日志为准，不要凭旧文档推断数据路径。
 
 Mooncake Store/Conductor 位于更上层：决定 KV block 是否缓存、放在哪里、何时复制和淘汰。Transfer Engine 报告 RDMA 完成，不代表 Store 已提交对象 metadata；Store 命中也不代表传输 path 一定是 GDR。分层监控必须分别给出 cache decision、transfer backend 与底层 MR/CQ 状态。
 
@@ -679,7 +677,7 @@ GDR 则让第三方 device DMA engine 访问 GPU Memory。二者可能都消耗 
 
 ```text
 GDRCopy: CPU instructions  <-> GPU BAR mapping
-GDR:     NIC DMA engine   <-> GPU peer mapping
+GDR:     NIC DMA engine    <-> GPU peer mapping
 ```
 
 看到 `libgdrapi` 或 `gdrdrv` 不能单独证明跨节点 payload 已走 GPUDirect RDMA。
@@ -782,6 +780,8 @@ RoCE loss、IB port down、CQ overrun、RNR、retry exceeded 或 device fatal �
 
 只看网络带宽会漏掉 registration thrash；只看 GPU utilization 会漏掉 stale rkey；只看 `nvidia-peermem loaded` 会漏掉 silent staging。
 
+## 分层 Benchmark：从本地 PCIe 到真实 Workload
+
 ### Benchmark 第 0 阶段：固定实验合同
 
 每次实验先保存：
@@ -870,8 +870,8 @@ raw test 的目标是证明 `GPU buffer → MR → NIC DMA → remote GPU buffer
 推理场景应观测：
 
 - KV/activation/weight transfer 按实际 size distribution 的延迟；
-- TTFT、TPOT、P99 与 SLO goodput；
-- P/D worker 等待 transfer 的 visible time；
+- 首 Token 延迟（TTFT）、每输出 Token 延迟（TPOT）、P99 与满足服务等级目标的有效吞吐（SLO goodput）；
+- Prefill/Decode（P/D）worker 等待 transfer 的 visible time；
 - cache hit 后节省的计算是否大于传输与排队；
 - scale-in、worker crash 与 stale metadata 下的正确恢复。
 
@@ -938,7 +938,7 @@ DMA-BUF 的主要优势是上游接口、生命周期与部署方向。性能取
 
 ## 版本敏感项
 
-本文依据 2026 年 9 月可访问的当前文档整理，以下内容尤其容易随 release 改变：
+以下接口、默认策略与支持矩阵随软件版本演进较快（下文以 CUDA 13.3、NCCL 2.31.2、UCX 1.14+ 等文档基线为例），部署时须结合目标 release 核对：
 
 - CUDA 13.3 GPUDirect RDMA 文档同时保留传统 peer-memory API 说明，并为 DMA-BUF capability/PCIe mapping 增补 Driver API；其中 nv-p2p deprecation 的平台范围必须按原文理解；
 - NVIDIA GPU Operator 当前推荐 DMA-BUF，列出的 kernel、CUDA、open module 与 GPU 最低条件是该部署栈的当前支持表，不是所有独立 verbs 应用的永久定律；
@@ -955,7 +955,7 @@ GPUDirect RDMA 的核心不是一个更快的 `cudaMemcpy`，而是让 NIC 成�
 
 数据绕开 host bounce buffer 后，系统反而更需要清晰的 control path。GPU kernel 与 NIC DMA 必须通过 CUDA/transport completion 建立顺序；MR、allocation、remote metadata 和 consumer 对 buffer 的引用必须共同结束；ACS、IOMMU、NUMA 与 PCIe tree 决定路径能否成立；registration cache 决定它能否在 steady state 保持性能；rkey、fd 与设备隔离决定它能否安全地开放。
 
-NCCL、UCX、NIXL 与 Mooncake 并不是 GDR 的替代品。它们分别在 collective、transport、异构数据面和 KV/Store 语义层使用这项底层能力。只有把每层的完成、失败和 fallback 分开观察，才能确认一条“GPU 到 GPU”的箭头究竟走了哪条路，以及省下的复制是否真正缩短了训练 step 或推理关键路径。
+NCCL、UCX、NIXL 与 Mooncake 并不是 GDR 的替代品。它们分别在 collective、transport、异构数据面和 KV/Store 语义层使用这项底层能力。只有把每层的完成、失败和 fallback 分开观察，才能确认一条“GPU 到 GPU”的箭头究竟走了哪条路，以及省下的复制是否真正缩短了训练 step 或推理关键路径。若要继续向上看这些数据面如何承载集合通信语义与 NCCL 执行栈，可进一步阅读同系列的[《Collective Communication：AllReduce、AllGather、ReduceScatter 与 All-to-All》]({% post_url 2026-08-20-gpu-collective-communication %})与[《NCCL 内部机制：一次 AllReduce 如何变成拓扑图、Channel 与 GPU Kernel》]({% post_url 2026-09-02-nccl-internals-topology-channel-protocol %})。
 
 ## 参考资料
 

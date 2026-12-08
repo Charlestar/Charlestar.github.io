@@ -3,7 +3,7 @@ layout: post
 title: "EAGLE：为什么推测解码要预测 Feature"
 subtitle: "从 Feature Uncertainty、Advanced Token 到树形草稿与无损验证"
 date: 2026-06-09 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: speculative-decoding
@@ -89,9 +89,9 @@ $$
 
 候选一旦被拒，建立在它后面的草稿 token 也不能继续使用。于是，drafter 的便宜程度和候选质量形成直接冲突。
 
-目标模型的 feature 提供了一个中间点：它已经包含目标模型对上下文的计算结果，drafter 不必从离散 token 重新构造全部状态；同时，预测一个连续且较规则的 feature 演化，可能比直接拟合庞大词表上的多峰分布更容易。
+目标模型的 feature 提供了一个巧妙的支点：离散词表动辄十万级，token ID 之间没有连续几何结构，独立小模型必须自己重跑多层 Transformer 才能从离散文本里还原出语义；而目标模型刚算出的连续隐藏向量已经浓缩了整段上下文的高层语义与句法状态。草稿头站在目标模型的肩膀上在连续特征空间里做轻量外推，既省去了重复理解上下文的成本，也比从零拟合庞大词表上的多峰分布更平稳。
 
-但“给定 $f_j$，预测 $f_{j+1}$”仍然不成立。
+不过，“仅给定 $f_j$ 就直接预测 $f_{j+1}$”仍然行不通。
 
 ## Feature Uncertainty 从哪里来
 
@@ -293,10 +293,10 @@ $$
 \operatorname{LMHead}(\hat f_j))
 $$
 
-再用交叉熵约束候选分布：
+再用交叉熵对目标模型的完整软分布做蒸馏约束：
 
 $$
-\mathcal L_{cls}=H(p_{j+1},\hat p_{j+1})
+\mathcal L_{cls}=H(p_{j+1},\hat p_{j+1})=-\sum_v p_{j+1}(v)\log \hat p_{j+1}(v)
 $$
 
 总损失写成：
@@ -369,7 +369,7 @@ $$
 
 它不能看到兄弟节点 `D`，也不能看到另一分支的 `C`、`F`。否则目标 logits 会建立在一个现实中不可能出现的混合 token 序列上。
 
-runtime 通常把树节点展平为一个 verification batch，并构造 tree attention mask：
+runtime 通常把树节点展平为一个 verification batch，并构造 tree attention mask（树节点之间的相对掩码如下，而对共享的正式历史前缀，所有树节点均可见、掩码为 $0$）：
 
 $$
 M_{uv}=
@@ -379,7 +379,7 @@ M_{uv}=
 \end{cases}
 $$
 
-再为每个节点设置与其路径深度一致的 position id。于是一次目标 forward 虽然在物理 tensor 中并行计算所有节点，逻辑上每个节点只沿自己的根到节点路径做 causal attention。
+再按各节点在树中的深度设置对应的 position id（同深度的兄弟节点共享相同位置编号，如 `B` 与 `C` 位置相同、`D`、`E`、`F` 位置相同）。于是一次目标 forward 虽然在物理张量里并行计算所有节点，逻辑上每个节点都严格沿自己的“正式前缀 → 根 → 节点”路径做 causal attention。
 
 ```text
 flattened nodes: [A, B, C, D, E, F]
@@ -402,7 +402,7 @@ temperature 为 0 时，目标模型每步选择 argmax。验证从树根层开�
 1. 计算正式前缀下目标模型的 argmax；
 2. 若树中存在这个 token，接受对应节点并进入它的子节点；
 3. 在新前缀下继续比较目标 argmax；
-4. 某一层没有匹配节点时，提交目标 argmax 作为新 token并结束本轮；
+4. 某一层没有匹配节点时，提交目标 argmax 作为新 token 并结束本轮；
 5. 若一路走到树叶，再使用验证 forward 已经计算出的下一目标 token。
 
 第 4、5 步得到的修正或额外 token 是验证 logits 的采样结果；这次 forward 并没有再把该输出 token 当作输入，所以尚未产生它自己的 KV。它可以立即进入正式 token 序列，但其 KV 要在下一轮 forward（或一次额外 forward）中计算。
@@ -431,15 +431,15 @@ correction token:           X
 
 先看一种简单的精确验证。对同一个已确定前缀，独立采样目标 token $X\sim p$ 与候选 $Y\sim q$：若相同就提交它并继续验证；首次不同时提交**刚才那个 $X$**，丢弃后续候选并结束本轮。两种分支实际输出的都是同一个目标样本 $X$，因此输出仍服从 $p$。只有前面的候选全部匹配时，后续位置在候选前缀上算出的目标分布才仍然有效。若失配后丢掉原来的 $X$、另外随意重采样，这个论证便不再成立。[Transformers v4.57.1 的 assisted decoding 实现](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/generation/utils.py)在没有 candidate logits 的随机采样分支中就保留了同一次目标采样的匹配前缀和首个失配 token。
 
-独立匹配的单步接受率为 $\sum_x p(x)q(x)$。常用 speculative sampling 采用另一组配套的接受与修正规则，将单步接受率提高到 $\sum_x\min(p(x),q(x))$。下面推导这组规则，而非把它当作所有无损验证器唯一可能的形式。
+独立匹配的单步接受率为 $\sum_x p(x)q(x)$，它总是不高于 $\sum_x\min(p(x),q(x))$（例如当 $p=q=(0.5,0.5)$ 时，独立匹配率只有 $0.5$，而耦合后的最大接受率可达 $1.0$）。常用的 speculative sampling 正是通过一组配套的接受与正残差修正规则，把单步接受率提升到了这一上限 $\sum_x\min(p(x),q(x))$。
 
-在某个已确定的树路径位置，设 drafter 提议 token $x$ 的实际分布为 $q$，目标模型分布为 $p$。两者均包含各自实际使用的 logits 处理和归一化。对从 $q$ 采到的候选（因此 $q(x)>0$），接受概率为：
+在某个已确定的树路径位置，设 drafter 提议 token $x$ 的实际分布为 $q$，目标模型分布为 $p$，两者均包含各自实际使用的 logits 处理与归一化。对从 $q$ 采到的候选（因而 $q(x)>0$），接受概率为：
 
 $$
 a(x)=\min\left(1,\frac{p(x)}{q(x)}\right)
 $$
 
-在这一接受规则下，若拒绝，就必须配套从正残差分布采样修正 token：
+若该候选被拒绝，则配套从正残差分布采样一个修正 token：
 
 $$
 r(y)=
@@ -447,20 +447,19 @@ r(y)=
 {\sum_z\max(0,p(z)-q(z))}
 $$
 
-候选通过接受路径贡献的概率质量是：
+容易验证这套规则严格保持目标分布 $p$：候选通过接受路径贡献的概率质量为
 
 $$
 q(x)a(x)=\min(q(x),p(x))
 $$
 
-拒绝后的正残差恰好补齐：
+因此总接受概率为 $\beta=\sum_z\min(q(z),p(z))$，总拒绝概率 $1-\beta=\sum_z\max(0,q(z)-p(z))$ 恰好等于残差分布的分母 $\sum_z\max(0,p(z)-q(z))$（因为 $p$、$q$ 之和均为 1，正负差总量相等）。进入拒绝分支后乘以 $r(x)$，分子分母正好约去，对 token $x$ 贡献的概率质量恰好补齐缺口：
 
 $$
-p(x)-\min(q(x),p(x))
-=\max(0,p(x)-q(x))
+(1-\beta)r(x)=\max(0,p(x)-q(x))=p(x)-\min(q(x),p(x))
 $$
 
-两条路径相加仍是目标分布 $p$。若 $p=q$，拒绝概率为零，残差归一化分母也为零；此时根本不应进入残差采样分支。这里使用的是 [speculative sampling 论文](https://proceedings.mlr.press/v202/leviathan23a.html)的配套规则。Lossless 指输出分布与目标采样分布一致，并不保证给定相同随机种子后文本逐字相同。
+两条互斥路径相加，输出 $x$ 的总概率精确等于 $p(x)$。若 $p=q$，拒绝概率为零，算法不会进入残差分支。这一配套规则来自 [speculative sampling 论文](https://proceedings.mlr.press/v202/leviathan23a.html)；其中的 lossless 指输出分布与目标采样分布数学等价，并不保证相同随机种子下文本逐字复现。
 
 在候选树中，系统还要记录每个节点由哪个 proposal distribution 产生、兄弟候选采用什么抽样方式，并沿被选择的路径递归执行验证。不能把线性 speculative sampling 的公式不加修改地套到任意 top-k 树布局上；tree construction 与 tree verification 必须使用相互匹配的算法。
 
@@ -509,15 +508,15 @@ EAGLE 没有减少目标模型的权重，也没有绕过目标验证。它试�
 - mask、采样、KV 提交等开销 $T_o$；
 - 最终正式推进 token 数为 $L$。
 
-平均每个正式 token 的时间近似为：
+平均每个正式输出 token 的耗时（TPOT，Time Per Output Token）近似为：
 
 $$
-\operatorname{TPOT}_{EAGLE}
+\operatorname{TPOT}_{\text{EAGLE}}
 \approx
 \frac{\mathbb E[T_d+T_v+T_o]}{\mathbb E[L]}
 $$
 
-这里按许多推测轮的总耗时除以总提交 token 数，要求 $\mathbb E[L]>0$；不是先计算每轮耗时/token 再对各轮等权平均。若把各项耗时视为常数，分子才可直接写成 $T_d+T_v+T_o$。首 token、EOS 和输出上限截断应在两边采用同一统计口径。只有它小于基线单步 decode 的 TPOT，系统才真正加速。
+上式对应多轮长期总耗时除以总提交 token 数的更新过程口径（要求 $\mathbb E[L]>0$）；相比对每轮单步比值直接等权平均，这一口径能准确反映吞吐成本而不高估短轮次的权重。若各轮耗时近似为常数，分子也可简化写作 $T_d+T_v+T_o$。首 token、EOS 和输出上限截断应在基线与 EAGLE 之间采用同一统计口径；只有上式显著小于基线单步 decode 的 TPOT，系统才真正产生加速。
 
 feature-level drafter 有几个潜在优势：
 
@@ -611,7 +610,7 @@ committed tokens per verification
 - 数据类型、量化方式和并行策略；
 - 开启或关闭 CUDA Graph、prefix cache 等 runtime 优化。
 
-最终要找的不是一个最大倍数，而是 EAGLE 相对普通 decode 的工作区间：在哪些 QPS、上下文长度和采样配置下改善 TPOT 或 SLO goodput，在哪些区间应该自动回退。
+最终要找的不是一个最大倍数，而是 EAGLE 相对普通 decode 的有效工作区间：在哪些并发（QPS，每秒请求数）、上下文长度和采样配置下能改善 TPOT 或 SLO goodput（满足服务等级目标的有效吞吐），在哪些区间应当自动回退。
 
 ## EAGLE-2 与 EAGLE-3 分别接着改了什么
 

@@ -3,7 +3,7 @@ layout: post
 title: "torch.compile：LLM Serving 从 Python Forward 到融合 GPU Kernel"
 subtitle: "沿着 Dynamo、FX、Guards、Inductor 与 Graph Break 理解编译收益和冷启动"
 date: 2026-07-31 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: gpu-runtime-precision
@@ -38,7 +38,7 @@ Python model/function
 
 ## 它和 CUDA Graph 优化的不是同一层
 
-上一篇讨论的 CUDA Graph 记录一次具体 GPU launch 序列，用一次 replay 减少 host/driver launch 开销；`torch.compile` 在更上层重写 operator graph，减少 kernel 数、融合内存访问并生成新 kernel。
+同系列中的 [CUDA Graph]({% post_url 2026-07-29-cuda-graph-llm-serving-static-replay %}) 记录一次具体的 GPU launch 序列，靠单次 replay 降低 host/driver 发射开销；`torch.compile` 则在更上层改写 operator graph，减少 kernel 数量、融合显存访问并生成新 kernel。
 
 | 能力 | `torch.compile` | CUDA Graph |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Python model/function
 
 ## TorchDynamo 捕获的是一次实际 Python 路径
 
-TorchDynamo 挂接 CPython frame evaluation，符号执行 bytecode，在程序运行时记录 PyTorch operations，生成 FX graph。它不是先解析完整源代码，再证明所有可能分支；它沿给定输入走过的路径进行 trace。
+TorchDynamo 挂接 CPython 的帧求值钩子（PEP 523 frame evaluation），在字节码执行前符号分析当前函数帧，沿实际运行路径记录 PyTorch 算子并生成 FX graph（算子级中间图）。它并不是先静态解析完整源代码再去穷举所有分支，而是针对当前输入实际走过的路径进行 trace：
 
 ```python
 @torch.compile
@@ -64,7 +64,7 @@ def f(x, use_residual):
     return y
 ```
 
-首次传入 `use_residual=True` 时，Dynamo 捕获的是执行过的 `sin + add` 路径。为了保证下次复用仍正确，它会为 `use_residual`、tensor dtype/device/shape 等假设生成 guards。
+首次传入 `use_residual=True` 时，Dynamo 捕获的是实际执行过的 `sin + add` 路径。为了保证下次复用同一份编译产物仍然正确，它会把 `use_residual` 取值以及 tensor 的 dtype、device、shape 等前提记录成一组 guards（守卫条件），每次进入编译代码前做轻量校验。
 
 因此可以把一个 compiled entry 理解为：
 
@@ -91,10 +91,10 @@ placeholder x
   → output
 ```
 
-进入 graph 后，编译器可以跨越原 Python 语句边界做：
+进入 FX graph 后（图中的 `aten.*` 对应 PyTorch 底层 C++ 算子库 ATen 的规范算子），编译器可以跨越原本的 Python 语句边界执行多项优化：
 
-- elementwise/reduction fusion；
-- 常量传播与 dead code elimination；
+- elementwise/reduction fusion（逐元素与归约融合）；
+- 常量传播与 dead code elimination（死代码消除，剔除不影响最终输出的计算）；
 - layout、buffer reuse 和 memory planning；
 - 根据 shape 选择 tiling；
 - 生成 Triton 或其他设备代码；
@@ -105,9 +105,9 @@ Graph 越完整，跨算子优化空间越大。但“完整”不是唯一目�
 
 ## AOTAutograd 在推理文章里为什么仍会出现
 
-`torch.compile` 同时支持训练和推理。训练时 AOTAutograd 从 captured forward 生成 backward graph，并可在 forward/backward 之间做 partition，以决定保存或重算哪些 tensors。
+`torch.compile` 同时服务训练与推理。训练场景下，AOTAutograd（Ahead-of-Time Autograd，提前自动微分）会从捕获的前向图提前构造反向图，并在前向与反向之间做切分（partition），决定哪些中间激活需要保留、哪些重新计算。
 
-纯 inference mode 没有 backward，重点主要是 Dynamo + Inductor；但完整栈、日志和某些 functionalization/decomposition 仍可能显示 AOT 相关层。理解边界有助于避免两种误解：
+纯 inference mode 不需要反向图，优化主体是 Dynamo + Inductor；但在完整调用栈、日志以及部分编译预处理中仍常看到 AOTAutograd 相关层，因为它还承担了两类通用规范化工作：**functionalization**（函数化转换，将原地修改 in-place 操作转换成纯函数式语义，便于后端安全分析依赖）与 **decomposition**（算子分解，将高层复合算子拆成基础 ATen 原语）。理清这一边界能避免两种误区：
 
 - `torch.compile` 不只是一套 inference fusion；
 - 推理性能问题也不必从 backward partition 开始排查。
@@ -118,20 +118,20 @@ Graph 越完整，跨算子优化空间越大。但“完整”不是唯一目�
 
 Inductor 接收 graph 后，建立 loop-level IR、分析依赖与布局、做 fusion/scheduling，再为 GPU 生成 Triton/CUDA 相关代码。最常见收益来自减少 HBM 往返。
 
-假设 eager 中间 tensors 为 $z_1,z_2,z_3$，分别写回/读出 HBM：
+假设 eager 路径中串联了多个小算子，第 $i$ 个算子需从 HBM 读入 $B_{\text{read},i}$ 字节并写回 $B_{\text{write},i}$ 字节，中间张量 $z_1, z_2, z_3$ 反复进出显存：
 
 $$
-B_{eager}\approx
-\sum_i (B_{read,i}+B_{write,i})
+B_{\text{eager}}\approx
+\sum_i (B_{\text{read},i}+B_{\text{write},i})
 $$
 
-Fusion 后中间值留在寄存器，外部流量更接近：
+融合（fusion）后，中间值留在片上寄存器或共享内存中，整段子图外部 HBM 流量降为只读一次初始输入 $B_{\text{input}}$、写回一次最终输出 $B_{\text{output}}$：
 
 $$
-B_{fused}\approx B_{input}+B_{output}
+B_{\text{fused}}\approx B_{\text{input}}+B_{\text{output}}
 $$
 
-对 LayerNorm/RMSNorm、activation、residual、quantization scale 等 memory-bound 小算子，这种差异可能比理论 FLOPS 更重要。
+对 LayerNorm/RMSNorm、激活函数、残差相加、量化缩放等带宽受限的小算子而言，把外部字节流量砍掉几倍，往往比纸面算力峰值（FLOP/s）更决定耗时。
 
 Inductor 也会减少 kernel launch 数，使后续 CUDA Graph 更小。但大型 GEMM/Attention 常已由高度优化 library/custom kernel 完成，强行改写未必更快。编译的价值通常来自“让可融合的胶水算子更紧凑，并保留专业大 kernel”。
 
@@ -152,7 +152,7 @@ training/inference mode
 
 当输入不满足 guard，旧代码不能安全复用，系统需要寻找另一条 cache entry 或重新编译。这就是 guard failure。
 
-例如 kernel 为 batch=16 选择了固定 tile 和 buffer layout，batch=24 到来时若没有 dynamic dimension，就必须生成另一版本。去掉 guard 并不会让旧 kernel magically 正确，只会破坏 soundness。
+例如 kernel 为 batch=16 选择了固定 tile 和 buffer layout，batch=24 到来时若没有启用动态维度，就必须生成另一版本。强行去掉 guard 并不会让旧 kernel 自动适配新形状，只会破坏编译正确性（soundness），引发静默数值错误或显存越界。
 
 线上要监控的是“guards 是否过度专门化”，而不是追求零 guards。PyTorch 提供 `TORCH_LOGS=guards,recompiles` 等日志查看失败原因。
 
@@ -182,7 +182,7 @@ PyTorch 对每个 code object 的 compiled entries/recompile 有上限，达到�
 
 ## Dynamic Shapes 不是“一个 Kernel 支持任意输入”
 
-`torch.compile` 可以用 `SymInt` 表达 batch/token 等动态维度，并为取值范围建立 guards。一个 dynamic kernel 可能接受多种 $N$：
+`torch.compile` 可以用 `SymInt`（Symbolic Integer，符号整数，以代数符号而非具体常量代表可变维度）表达 batch/token 等动态维度，并为取值范围建立 guards。一个 dynamic kernel 可能接受多种 $N$：
 
 ```text
 x: [N, hidden]
@@ -198,7 +198,7 @@ guard: 1 <= N <= max_tokens
 - 某些分支仍根据 shape 产生不同 graph；
 - 最终 CUDA Graph 仍需具体 bucket。
 
-PyTorch 默认 `dynamic=None` 会先按静态假设编译，检测到 shape 变化后尝试更动态的 graph；`dynamic=True/False` 可改变策略。文章不应把某个 mode 当作固定最佳值。
+PyTorch 默认 `dynamic=None` 会先按静态假设编译，检测到 shape 变化后尝试更动态的 graph；`dynamic=True/False` 则可显式指定动态或静态模式。实际选用哪种策略取决于服务的形状分布与编译预算，并不存在放之四海而皆准的固定最优项。
 
 LLM Serving 常使用“通用动态 graph + 少数静态热点 sizes”的混合策略：
 
@@ -273,11 +273,11 @@ if n > 0:
 
 ### Unsupported Custom Op
 
-一个只有 Python 实现、缺少正确 dispatcher schema/meta/fake implementation 的 custom op，Dynamo/Inductor 无法理解 shape 与 side effects。
+一个只有 Python 包装、缺少完整 dispatcher schema 以及 meta/fake implementation（元/伪实现，只根据输入推导输出张量的形状、stride 与 dtype，不执行真实 GPU 计算）的 custom op，会让 Dynamo/Inductor 无法静态理解它的 shape 行为与副作用。
 
 ### Collective 与外部 Runtime
 
-Distributed collective、KV cache manager、scheduler callback、CPU RPC 不应假定可被普通 operator graph完整吸收。可以用 registered custom op 建立显式边界。
+分布式通信、KV cache manager、scheduler callback 与 CPU RPC 不能指望被普通 operator graph 完整吸收（尽管部分标准通信已有可追踪的 functional collective 实现，推理引擎定制的通信封装与运行时状态管理仍需显式边界）。工程上通常通过 registered custom op 来清晰划定图内与图外。
 
 ### Data-dependent Shape
 
@@ -369,7 +369,7 @@ Router 产生 `tokens_per_expert`，每个 expert GEMM 的 $m$ 动态：
 
 - **batch token 数动态**：一个 `SymInt N` 可能覆盖；
 - **每 expert ragged shape 动态**：是长度为 $E$ 的数据依赖向量，难度更高；
-- **physical placement 动态**：属于 runtime/EPLB generation，不应隐藏在编译常量中；
+- **physical placement 动态**：属于 runtime 或 EPLB（Expert Parallelism Load Balancer，专家并行负载均衡器）的运行期代次状态，不应隐藏在编译常量中；
 - **Top-$k$ 固定**：通常是模型常量，适合 specialization。
 
 如果 compiler 把 expert placement pointer 或 Top-$k$ Python list 专门化，EPLB 重排后可能 guard failure/重新编译，甚至错误复用旧常量。应通过 tensor metadata 或明确 custom op contract 传递动态映射。
@@ -393,7 +393,7 @@ compiler options
 
 Key 不完整会加载不兼容 artifact；过度细化则 cache 命中低。Cache 还要考虑：
 
-- 多 ranks 同时编译造成 thundering herd；
+- 多 ranks 同时缓存未命中并并发触发重复编译（thundering herd，惊群效应），瞬间打满 CPU 与存储 I/O；
 - 网络文件系统 metadata 压力；
 - 不完整写入与进程崩溃；
 - cache 容量/淘汰；
@@ -428,9 +428,9 @@ KV Cache update、in-place residual、output buffer reuse 都涉及 mutation。�
 
 Tracing 用 fake/meta implementation 推导 shape/stride，真实 CUDA implementation 若返回不同 layout，会造成后续 kernel 错误。
 
-### Python Side Effect 被省略
+### Python 副作用被绕过或错位
 
-普通 `torch.compile` 不意味着可以任意删除 Python 副作用：Dynamo 会对支持的行为保留语义，或通过 graph break 回到 Python。需要警惕的是把有副作用的函数当作 pure function 使用 non-strict tracing、错误的 custom op 契约，以及外层 CUDA Graph 只重放设备操作的情况。请求计数、cache lease、日志应放在明确的 host/runtime 边界，不能依赖“trace 一次”与“执行一次”碰巧重合。
+普通 `torch.compile` 不会随意丢弃 Python 副作用：Dynamo 会对支持的行为保留语义，或通过 graph break 退回 Python 执行。真正需要警惕的是把有副作用的函数当成纯函数做 non-strict tracing、custom op 的副作用契约标注有误，或者外层叠加 CUDA Graph 后只重放设备端操作的情况。请求计数、cache lease、日志应放在明确的 host/runtime 边界，避免依赖“trace 一次”与“执行一次”碰巧重合。
 
 ### Guard 漏项
 
@@ -516,22 +516,22 @@ graph_code
 ### Compile cost
 
 $$
-T_{compile,total}
-=T_{trace}+T_{codegen}+T_{kernel\ compile}+T_{autotune}
+T_{\text{compile,total}}
+=T_{\text{trace}}+T_{\text{codegen}}+T_{\text{kernel compile}}+T_{\text{autotune}}
 $$
 
 ### Break-even 调用次数
 
-若同一 graph variant 的 eager 每次调用耗时 $T_e$，compiled 稳态耗时 $T_c$，新增一次 compile 成本 $T_{comp}\ge0$，在 $T_e>T_c$ 时，粗略摊平需要：
+若同一 graph variant 的 eager 每次调用耗时 $T_e$，compiled 稳态耗时 $T_c$，新增一次 compile 成本 $T_{\text{comp}}\ge 0$，在 $T_e>T_c$ 时，粗略摊平编译成本需要的调用次数为：
 
 $$
-N_{break-even}
-=\left\lceil\frac{T_{comp}}{T_e-T_c}\right\rceil
+N_{\text{break-even}}
+=\left\lceil\frac{T_{\text{comp}}}{T_e-T_c}\right\rceil
 $$
 
-单位是该 variant 的调用次数，不是请求数：一个请求可能经历许多 decode iterations，一次调用也可能合批处理多条请求。$T_e\le T_c$ 且存在正编译成本时没有有限的时间回本点；多次重编译、cache load 和额外 capture 成本需按同一口径加入分子。
+例如一次编译耗时 $T_{\text{comp}}=30\text{ s}$，每次调用从 $10\text{ ms}$ 降到 $8\text{ ms}$（节省 $2\text{ ms}$），就需要 $15{,}000$ 次调用才能收回冷启动成本。注意这里的单位是该 variant 的调用次数，而非请求数：一条长输出请求可能经历数百次 decode iteration，而一次合批调用也可能同时服务多条请求。当 $T_e \le T_c$ 且存在正编译成本时，不存在有限的时间回本点；如果存在多次重编译、磁盘 cache 加载或额外 CUDA Graph capture，相关开销应按同一口径并入分子。
 
-Worker 生命周期或某 graph variant 调用次数低于它，编译可能得不偿失。
+如果 worker 生命周期过短，或某个长尾 graph variant 的实际命中次数远低于 $N_{\text{break-even}}$，编译往往得不偿失。
 
 ### Serving capacity
 

@@ -3,7 +3,7 @@ layout: post
 title: "GPU 互联拓扑：数据怎样从 HBM 走到另一张 GPU 与远端 NIC"
 subtitle: "从板内互联、PCIe 层级到跨节点 RDMA，建立可验证的数据路径模型"
 date: 2026-08-25 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,13 +13,13 @@ mathjax: true
 tags: [分布式训练, GPU优化]
 ---
 
-当一个 `AllReduce` 看起来“网络很慢”时，真正拥塞的地方可能根本不在网络：数据也许先跨过了 CPU socket，GPU 与 NIC 之间的 PCIe 事务也许被重定向到 Root Complex，某条 PCIe 链路也许只协商到了较窄的 width，或者本来能够走 NVLink 的 GPU 对实际上使用了 host staging。反过来，`nvidia-smi topo -m` 中看起来很近的两张卡，也不等于应用一定获得了高带宽。
+当一个 `AllReduce` 看起来“网络很慢”时，真正拥塞的地方可能根本不在网络：数据也许先跨过了 CPU socket，GPU 与 NIC 之间的 PCIe 事务也许被重定向到 Root Complex（位于 CPU/SoC 侧的 PCIe 根复合体），某条 PCIe 链路也许只协商到了较窄的通道宽度（width），或者本来能走 NVLink 的 GPU 对实际上退回到了经主机内存中转（host staging）。反过来，`nvidia-smi topo -m` 中看起来很近的两张卡，也不等于应用一定获得了高带宽。
 
-理解 GPU 互联不能从一张产品带宽表开始，而要从一个更朴素的问题开始：
+理解 GPU 互联不能从一张产品带宽表开始，而要从一个更朴素的问题出发：
 
 > 某一段 tensor 此刻归谁所有；下一步由谁发起读写；事务经过哪些端点、交换结构和共享截面；完成信号又怎样让下一段 GPU 工作安全地看到结果？
 
-本文沿着一次数据移动的真实方向，依次走过 HBM、GPU 内部数据通路、NVLink/NVSwitch、PCIe switch/Root Complex、NUMA 互联、NIC，以及跨节点的 InfiniBand 或 RoCE fabric。目标不是背诵某一代设备的峰值，而是建立一套不会随着 SKU 更替而失效的分析方法：
+本文沿着一次数据移动的真实方向，依次走过 HBM（高带宽显存）、GPU 内部数据通路、NVLink/NVSwitch、PCIe switch/Root Complex、NUMA（非统一内存访问）互联、NIC，以及跨节点的 InfiniBand 或 RoCE（基于融合以太网的 RDMA）fabric。目标不是背诵某一代设备的峰值，而是建立一套不会随 SKU 更替而失效的分析方法：
 
 ```text
 先画路径，再判断能力；
@@ -32,7 +32,7 @@ tags: [分布式训练, GPU优化]
 - **来源事实**：由 NVIDIA、Linux kernel、PCI-SIG、InfiniBand Trade Association 等官方资料直接说明的接口、约束或语义；
 - **工程推导**：基于路径和共享资源做出的性能假设，必须由当前机器上的测量验证，不能拿拓扑标签直接当作结论。
 
-本文的命令与接口范围主要是 Linux、NVIDIA data-center GPU、CUDA/NVML/DCGM、PCIe/NVLink，以及 InfiniBand/RoCE。Windows、AMD GPU、CXL/coherent SoC 与虚拟化平台有各自的枚举和一致性 contract，本文的图模型仍可复用，但不能直接照搬命令或能力结论。文章时间线取 2000 年，是因为本文最早的 scale-out 基础 InfiniBand Architecture 在这一时期形成；PCIe、GPUDirect、NVLink 与 NVSwitch 则在后续年代逐步进入这条数据路径。
+本文的命令与接口主要覆盖 Linux、NVIDIA 数据中心 GPU、CUDA/NVML/DCGM（数据中心 GPU 监控管理工具）、PCIe/NVLink，以及 InfiniBand/RoCE。Windows、AMD GPU、CXL（Compute Express Link）一致性互联平台与虚拟化环境有各自的枚举和一致性契约，本文的图模型仍可复用，但具体命令和能力结论须按平台核对。从技术演进看，跨节点扩展（scale-out）的基石 InfiniBand 架构早在 2000 年前后便已成形，随后 PCIe、GPUDirect、NVLink 与 NVSwitch 才逐步融入这条端到端数据路径。
 
 ## 把机器画成“端点—链路—交换结构”图
 
@@ -45,7 +45,7 @@ tags: [分布式训练, GPU优化]
 - NVLink 端口与 NVSwitch；
 - PCIe endpoint、switch、Root Port 与 Root Complex；
 - CPU socket、NUMA node 与 socket 间互联；
-- NIC/HCA 的 PCIe function 和物理端口；
+- NIC / HCA（Host Channel Adapter，InfiniBand 主机通道适配器）的 PCIe function 和物理端口；
 - 跨节点交换机及其上行、下行端口。
 
 同一对顶点之间可以有多条物理链路，同一条端到端路径也可能经过多种协议。NVLink 是 GPU 互联；PCIe 是 I/O fabric；InfiniBand 与 RoCE 则把流量带出主机。把它们统称为“总线”会掩盖路由、隔离域和完成语义的差异。
@@ -117,7 +117,7 @@ source HBM
   -> destination HBM
 ```
 
-这里故意没有把每个字节都画成“经过 copy engine”。[CUDA Programming Guide 的多 GPU 章节](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html)说明 CUDA 在 peer copy 可用时会利用专用 copy engine 和 NVLink；但实际通信也可能由 SM 上的 kernel 发起 load/store，collective library 也可能运行自己的通信/归约 kernel。内部仲裁与具体 engine 随架构、操作和软件版本变化，不能仅凭 API 名称猜测。
+之所以把 GPU 内部抽象为“内存子系统与数据移动机制”，而不是画死为 copy engine，是因为实际执行者随操作而变：[CUDA Programming Guide 的多 GPU 章节](https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/multi-gpu-systems.html) 说明 CUDA 在 peer copy 可用时会利用专用 copy engine 和 NVLink；但通信也可能由 SM 上的 kernel 直接发起 load/store，collective library 也可能运行自己的通信/归约 kernel。内部仲裁与具体 engine 随架构、操作和软件版本变化，不能仅凭 API 名称猜测。
 
 端到端有效带宽的上界因此是多个资源的最小值，而不是 HBM 峰值：
 
@@ -183,9 +183,9 @@ GPU0 endpoint
   -> GPU1 endpoint
 ```
 
-如果两个 endpoint 位于同一 PCIe switch hierarchy，且路由控制允许，Transaction Layer Packet 可以在 switch 内转发，不必进入 CPU memory。若事务到达 host bridge/root port，路径可能在 Root Complex 内 hairpin，也可能需要穿过 CPU SoC，甚至跨 socket；这时支持性和性能都更依赖平台。
+如果两个 endpoint 位于同一 PCIe switch hierarchy，且路由控制允许，事务层数据包（TLP，Transaction Layer Packet）可以在 switch 内局部转发，不必进入 CPU memory。若事务到达 host bridge/root port，路径可能在 Root Complex 内发夹弯式回环转发（hairpin），也可能需要穿过 CPU SoC，甚至跨 socket；这时支持性和性能都更依赖平台。
 
-[Linux PCI P2PDMA 文档](https://docs.kernel.org/driver-api/pci/p2pdma.html)给出了重要边界：PCIe TLP 在到达 host bridge/root port 之前的路由有明确规则；跨 hierarchy domain 的转发并非 PCIe 规范普遍保证，Linux 对无法证明安全的组合采取保守策略。因此，“两块设备都插在同一台服务器”不是 P2P 可路由性的充分条件。
+[Linux PCI P2PDMA 文档](https://docs.kernel.org/driver-api/pci/p2pdma.html) 给出了重要边界：PCIe TLP 在到达 host bridge/root port 之前的路由有明确规则；跨 hierarchy domain 的转发并非 PCIe 规范普遍保证，Linux 对无法证明安全的组合采取保守策略。因此，“两块设备都插在同一台服务器”不是 P2P 可路由性的充分条件。
 
 ### 路径 D：退回 host staging
 
@@ -207,9 +207,7 @@ GPU0 HBM
 
 ### 同名互联跨代际并不等价
 
-NVLink 的链路数、每 link 能力、方向定义、端口布局及平台布线都会随 GPU 和整机 SKU 改变；NVSwitch 的代际、层数和 fabric 管理方式也会变化。因此本文不列一张“NVLink 版本—带宽”表。这样的表很快过时，而且常把单向、双向总和、每 link 与每 GPU aggregate 混在一起。
-
-若必须引用数字，应写全限定条件，例如：
+NVLink 的链路数、每 link 能力、方向定义、端口布局及平台布线都会随 GPU 和整机 SKU 改变；NVSwitch 的代际、层数和 fabric 管理方式也会变化。市面上常见的“NVLink 代际—峰值带宽表”不仅更新滞后，还经常把单向、双向合计、单链路与整卡 aggregate 混为一谈。评估互联能力时，每次引用带宽数字都应写全以下七项限定条件：
 
 ```text
 厂商：
@@ -259,11 +257,11 @@ CPU / SoC Root Complex
 - **Root Port** 把一个 PCIe hierarchy 接入 Root Complex；
 - **Root Complex/host bridge** 连接 CPU/SoC、memory 与一个或多个 PCIe hierarchy。
 
-真实机器可能有多级 switch、多 root port、多 host bridge，或者把互联集成进 accelerator module。简图是推理工具，最终仍要回到 BDF 与平台文档。
+真实机器可能有多级 switch、多 root port、多 host bridge，或者把互联集成进 accelerator module。简图是推理工具，最终仍要回到 PCI 设备总线号（BDF，Bus:Device.Function）与平台文档。
 
 ### 同一 Switch 下也要检查共享上行
 
-GPU 与 NIC 都在同一 PCIe switch 下，通常有利于 P2P 局部转发，但不代表任意流量都不经过上行。要看事务目标和 ACS 设置：
+GPU 与 NIC 都在同一 PCIe switch 下，通常有利于 P2P 局部转发，但不代表任意流量都不经过上行。要看事务目标和访问控制服务（ACS，Access Control Services）设置：
 
 ```text
 GPU -> NIC       可能在 switch 内转发
@@ -285,7 +283,7 @@ PCIe Root Port
   -> another host bridge / Root Port
 ```
 
-同一 CPU socket 内不同 Root Port 之间的 P2P 是否支持、怎样 hairpin，由 CPU/平台决定；跨 socket 还叠加 UPI、Infinity Fabric 或其他 SMP interconnect。Linux 文档强调跨 PCI hierarchy 的 routing 不是 PCIe 规范普遍保证的能力，因此不能用“物理上存在连线”代替厂商 qualification。
+同一 CPU socket 内不同 Root Port 之间的 P2P 是否支持、怎样 hairpin，由 CPU/平台决定；跨 socket 还叠加 Intel UPI（Ultra Path Interconnect）、AMD Infinity Fabric 等对称多处理（SMP）片间互连。Linux 文档强调跨 PCI hierarchy 的 routing 不是 PCIe 规范普遍保证的能力，因此不能用“物理上存在连线”代替厂商 qualification。
 
 ### Negotiated speed 与 width 比槽位规格更重要
 
@@ -455,7 +453,7 @@ RoCE 把 RDMA transport 带到 Ethernet fabric。原始 RoCE 面向二层域；[
 GPU -> NIC/CNA -> Ethernet L2/L3 fabric -> NIC/CNA -> GPU
 ```
 
-RoCE 的问题不能只用“链路 Up”解释。PFC、ECN、queue mapping、MTU、路由不对称、拥塞与丢包恢复策略都会影响 tail latency 和 throughput；具体启用哪些机制应服从网络设计，不能照搬单机 GPU 参数。
+RoCE 的问题不能只用“链路 Up”解释。基于优先级的流控（PFC）、显式拥塞通知（ECN）、队列映射（queue mapping）、最大传输单元（MTU）、路由不对称、拥塞与丢包恢复策略都会影响 tail latency 和 throughput；具体启用哪些机制应服从网络设计，不能照搬单机 GPU 参数。
 
 ### 两端 topology 都要对称检查
 
@@ -511,7 +509,7 @@ Data Parallel、Expert Parallel 往往更容易跨 scale-out 边界，Tensor Par
 
 ### Per-link bandwidth：一条链路、一个方向
 
-最基础的口径是单条物理 link 在某一方向的速率。对 lane-based interconnect，若 $R_{\text{lane}}$ 使用单 lane、单向的原始 bit/s，$B$ 使用 byte/s，可抽象为：
+最基础的口径是单条物理 link 在某一方向的速率。对按通道（lane）组织的互联，若 $$R_{\text{lane}}$$ 表示单 lane、单向的原始 bit/s，$$B$$ 表示 byte/s，其有效负载带宽上界可抽象为：
 
 $$
 B_{\text{link,payload}}
@@ -522,13 +520,23 @@ B_{\text{link,payload}}
 \times \eta_{\text{protocol}}
 $$
 
-其中 $1/8$ 是 bit 到 byte 的换算，编码与协议效率再扣除非 payload 的部分。若输入已经是扣除编码后的 bit rate，就不能再次扣同一开销；GT/s 或 symbol/s 也不能在未解释调制/编码口径时直接当作 bit/s。若厂商写“bidirectional aggregate”，还可能把两个方向相加。比较前必须统一：
+其中 $$1/8$$ 是 bit 到 byte 的换算，$$\eta_{\text{encoding}}$$ 与 $$\eta_{\text{protocol}}$$ 分别扣除物理层编码开销（如 128b/130b）与协议报文头开销（如 PCIe TLP/DLLP 或网络 L2/L3/RDMA 头部）。需要注意两点：第一，若输入速率已经扣除了物理层编码，就不能再次乘 $$\eta_{\text{encoding}}$$；第二，GT/s（每秒千兆传输）或 symbol/s 必须结合调制方式（例如 NRZ 为 1 bit/symbol，PAM4 为 2 bits/symbol）与编码口径才能换算为有效 bit/s。
+
+用三组常见规格做一次精确换算，可以直观看到不同口径之间的差异（十进制 $$1\text{ GB} = 10^9\text{ B}$$，二进制 $$1\text{ GiB} = 2^{30}\text{ B}$$）：
+
+| 互联规格（单链路/单端口） | 原始/标称口径 | 物理层编码效率 | 单向物理层有效速率 | 双向合计（TX+RX） | 工程注意点 |
+| --- | --- | --- | ---: | ---: | --- |
+| PCIe Gen4 x16 | 16 GT/s (NRZ) × 16 | 128b/130b（$$\approx 98.46\%$$） | 31.51 GB/s（29.34 GiB/s） | 63.02 GB/s | 常被粗写为 32/64 GB/s；扣 TLP 头后应用 payload 更低 |
+| PCIe Gen5 x16 | 32 GT/s (NRZ) × 16 | 128b/130b（$$\approx 98.46\%$$） | 63.02 GB/s（58.69 GiB/s） | 126.03 GB/s | 常被粗写为 64/128 GB/s；须核对每级 bridge 的 `LnkSta` |
+| 400 Gb/s IB NDR / 400GbE | 400 Gb/s（已扣物理编码） | 已计入标称值 | 50.00 GB/s（46.57 GiB/s） | 100.00 GB/s | 不重复扣物理编码，仅再扣 L2/L3/RDMA 头部与控制包 |
+
+比较任何两组带宽数字前，必须统一五项口径：
 
 - bit/s 还是 byte/s；
-- GB/s 还是 GiB/s；
-- 单向还是 tx+rx；
-- line rate 还是 payload；
-- 单 link 还是多个 bonded links。
+- 十进制 GB/s 还是二进制 GiB/s；
+- 单向还是双向合计（TX+RX）；
+- 物理线速率（line rate）、物理层有效速率还是应用净 payload；
+- 单 link 还是多条聚合链路（bonded links）。
 
 ### Endpoint aggregate：一张 GPU/NIC 的总注入或接收能力
 
@@ -546,7 +554,7 @@ $$
 
 对于同时发生的多对通信，单 link 峰值通常不够。前文的 $$V$$ 还包括交换机、Root Port 等内部顶点，不能按全部顶点数量机械平分。先定义需要通信的终端集合 $$T\subseteq V$$，例如参与本次 collective 的 GPU 或节点；对任意顶点划分 $$S\subset V$$，只要求两侧终端数量近似相等，内部转发顶点可以落在任一侧。
 
-对有向、全双工链路，先只计算一个方向的 cut 容量：
+记 $$\delta^{+}(S)$$ 为从集合 $$S$$ 指向其补集 $$\bar S$$ 的所有有向出边集合。对有向、全双工链路，先只计算一个方向的割（cut）容量：
 
 $$
 C^{\rightarrow}(S,\bar S)
@@ -554,20 +562,20 @@ C^{\rightarrow}(S,\bar S)
 \sum_{e\in\delta^{+}(S)} C_e
 $$
 
-于是从 $$S$$ 侧终端流向另一侧的 bisection bandwidth 可写成：
+于是从 $$S$$ 侧终端流向另一侧的 bisection bandwidth（对分带宽）可写成：
 
 $$
 B_{\text{bisect}}^{\rightarrow}
 =
-\min_{S\subset V,\ |S\cap T|\approx |T|/2}
+\min_{S\subset V,\ \lvert S\cap T\rvert\approx \lvert T\rvert/2}
 C^{\rightarrow}(S,\bar S)
 $$
 
-反向容量应以 $$C^{\rightarrow}(\bar S,S)$$ 单独计算；只有明确报告 `TX+RX aggregate` 时，才把两个方向相加。这个量能解释：每个 GPU 到本地交换机的 link 都很快，但大量 GPU 同时跨组通信时仍在共同 uplink 或 spine layer 堵塞。真实网络还要考虑方向、ECMP 路由、故障降级和 oversubscription，公式只是容量模型。
+反向容量应以 $$C^{\rightarrow}(\bar S,S)$$ 单独计算；只有明确报告 `TX+RX aggregate` 时，才把两个方向相加。这个量能解释：每个 GPU 到本地交换机的 link 都很快，但大量 GPU 同时跨组通信时仍在共同 uplink 或 spine layer 堵塞。真实网络还要考虑方向、等价多路径路由（ECMP）、故障降级和 oversubscription，公式只是容量模型。
 
 ### Oversubscription：需求峰值与共享截面容量之比
 
-本文约定：
+本文约定收敛比（超售率）为：
 
 $$
 \rho_{\text{over}}
@@ -576,7 +584,7 @@ $$
 {B_{\text{uplink/cut available}}}
 $$
 
-当 $$\rho_{\text{over}}>1$$ 时，所有下行不能同时以各自峰值穿过该截面。有些资料使用相反的“uplink:downlink”写法，看到 `2:1` 时必须先确认定义。
+例如一台叶交换机（leaf switch）下联 32 个 400 Gb/s 端口、上联 16 个 400 Gb/s 端口，当所有下联同时跨上行截面通信时，$$\rho_{\text{over}} = 32/16 = 2$$（即 2:1 超售）。当 $$\rho_{\text{over}}>1$$ 时，所有下行端口不能同时以各自峰值穿过该截面。部分网络资料使用相反的“uplink:downlink”写法，看到 `2:1` 时必须先确认分子分母定义。
 
 分子与分母必须使用相同方向、相同的 line-rate 或 payload 口径；分子也只统计确实需要同时穿过该 cut 的需求，不能把留在 cut 同侧的流量算进去。
 
@@ -606,7 +614,7 @@ collective benchmark 还可能报告 algorithm bandwidth 与经过算法因子�
 
 ### GPU index 会变，UUID 与 PCI BDF 才能对表
 
-`GPU0`、`cuda:0`、local rank 0 都是某一层软件的临时编号。容器的 device visibility、启动顺序、MIG 配置或硬件维护都可能改变编号。做拓扑快照时，至少关联：
+`GPU0`、`cuda:0`、local rank 0 都是某一层软件的临时编号。容器的 device visibility、启动顺序、多实例 GPU 切分（MIG，Multi-Instance GPU）配置或硬件维护都可能改变编号。做拓扑快照时，至少关联：
 
 ```text
 framework rank
@@ -687,7 +695,7 @@ nvidia-smi topo -p2p w   # write
 nvidia-smi topo -p2p a   # atomics
 ```
 
-不同 capability 可能得到不同矩阵；“可以 copy”不能自动推导“支持所需的 remote atomics”。而且 [NCCL GPU troubleshooting](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/gpu_troubleshooting.html)特别提醒：即使 `topo -p2p` 显示 `OK`，Linux bare-metal IOMMU 或 ACS 配置仍可能导致 peer access 异常、性能下降甚至 hang。capability probe 是必要条件检查，不是系统 qualification 的终点。
+不同 capability 可能得到不同矩阵；“可以 copy”不能自动推导“支持所需的 remote atomics”。而且 [NCCL GPU troubleshooting](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/gpu_troubleshooting.html) 特别提醒：即使 `topo -p2p` 显示 `OK`，Linux 裸机上的 I/O 内存管理单元（IOMMU）或 ACS 配置仍可能导致 peer access 异常、性能下降甚至 hang。capability probe 是必要条件检查，不是系统 qualification 的终点。
 
 ## 用 PCI tree 与 sysfs 还原层级
 
@@ -708,7 +716,7 @@ lspci -s <NIC_BDF> -vv
 - `LnkCap` 与 `LnkSta`；
 - 是否存在 ACS capability/control；
 - endpoint 是否落在同一 switch、同一 root port、同一 root complex；
-- AER counter 或 kernel log 是否在测试窗口增长。
+- PCIe 高级错误报告（AER）计数器或 kernel log 是否在测试窗口增长。
 
 `lspci -t` 是枚举树，不是流量 trace。两个 endpoint 在树上有共同祖先，不代表事务必然在最低共同祖先转弯；ACS 与平台路由规则仍可能把它送向上游。
 
@@ -931,7 +939,7 @@ GPU -> PCIe switch -> Root Complex
 
 ### 不要在生产机器上盲目关 ACS
 
-ACS 同时承担隔离和虚拟化边界。VM 直通通常需要 ACS，某些平台还通过 ATS 等能力实现正确、高效的地址转换；新 GPU/CPU/NIC 平台也可能要求特定 ACS bit 组合。于是：
+ACS 同时承担隔离和虚拟化边界。VM 直通通常需要 ACS，某些平台还通过地址翻译服务（ATS，Address Translation Services）实现正确、高效的地址转换；新 GPU/CPU/NIC 平台也可能要求特定 ACS bit 组合。于是：
 
 > “裸机某代 x86 平台的 GDR P2P 受 ACS upstream redirect 影响”不能被扩写为“所有机器都应该关闭 ACS”。
 
@@ -943,7 +951,7 @@ ACS 同时承担隔离和虚拟化边界。VM 直通通常需要 ACS，某些平
 4. 同时验证 P2P correctness、isolation 和性能；
 5. 不用 `setpci` 临时写寄存器作为长期配置。
 
-本文不会给出通用“关 ACS”命令，因为错误的全局修改可能破坏设备隔离或让平台进入未支持状态。
+正因平台差异与隔离风险极大，生产环境切忌照搬通用的“关闭 ACS”脚本，任何寄存器变更都必须回到整机与芯片厂商的支持矩阵。
 
 ## IOMMU：地址翻译既是安全边界也是兼容边界
 
@@ -963,9 +971,9 @@ find /sys/kernel/iommu_groups -maxdepth 3 -type l
 
 ### 虚拟机不是裸机规则的简单复制
 
-VM passthrough 需要 IOMMU 提供隔离，ACS 也常是把 device function 安全分配给 guest 的基础。此时“禁用 IOMMU/ACS”通常不是选项；正确方案可能依赖 VFIO、ATS、guest/host driver 和 hypervisor 配置。容器虽共享 host kernel，也可能因 device cgroup、mount namespace 或虚拟 `/sys` 看到不完整拓扑。
+VM passthrough 需要 IOMMU 提供隔离，ACS 也常是把 device function 安全分配给 guest 的基础。此时“禁用 IOMMU/ACS”通常不是选项；正确方案可能依赖 VFIO（Linux 虚拟化设备直通框架）、ATS、guest/host driver 和 hypervisor 配置。容器虽共享 host kernel，也可能因 device cgroup、mount namespace 或虚拟 `/sys` 看到不完整拓扑。
 
-[NCCL topology detection 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/gpu_troubleshooting.html#topology-detection)说明 NCCL 依赖 `/sys` 发现 GPU 与 NIC 的 PCI topology；虚拟或不完整的 `/sys` 会导致次优选择。排障时要比较：
+[NCCL topology detection 文档](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/gpu_troubleshooting.html#topology-detection) 说明 NCCL 依赖 `/sys` 发现 GPU 与 NIC 的 PCI topology；虚拟或不完整的 `/sys` 会导致次优选择。排障时要比较：
 
 ```text
 host 上看到的 BDF/tree/NUMA
@@ -987,7 +995,7 @@ IOMMU/peer mapping 问题可能表现为错误数据而非清晰异常。实验�
 - 把 mismatch、timeout 与 transport error 作为失败，而不是丢弃样本；
 - 在 unpin/free 前确认最后一个 DMA 已完成。
 
-[linux-rdma/perftest](https://github.com/linux-rdma/perftest)提供多种 verbs bandwidth/latency 测试，当前版本还包含 CUDA memory 与数据校验相关选项；具体参数会演进，运行前应以安装版本的 `--help` 和项目 man page 为准。
+[linux-rdma/perftest](https://github.com/linux-rdma/perftest) 提供多种 verbs bandwidth/latency 测试，当前版本还包含 CUDA memory 与数据校验相关选项；具体参数会演进，运行前应以安装版本的 `--help` 和项目 man page 为准。
 
 ## 一个路径的性能由最小截面和排队共同决定
 
@@ -1040,7 +1048,7 @@ TX + RX aggregate（明确只是求和）
 single-direction baseline
 ```
 
-“双向总和翻倍”只在两方向独立且端点不受其他瓶颈限制时成立，是待验证结果而非默认事实。
+“双向总和翻倍”仅在两方向彼此独立且端点不受内部引擎或显存控制器限制时近似成立，必须通过实测验证，不能默认把单向峰值乘 2 当作双向能力。
 
 ## 可复现实验从问题矩阵开始
 
@@ -1058,9 +1066,9 @@ H5: 某个 GPU pair 的异常与 ACS/IOMMU/降宽有关，而非 GPU 时钟。
 
 每个假设都要配对照组。例如验证 H1 时，不能只有一次 direct 测试；还要有 P2P capability、禁用 P2P 的 staged baseline、反向 copy、不同 size，以及 link counter 变化。
 
-### 实验矩阵至少覆盖六个维度
+### 实验矩阵至少覆盖八个维度
 
-下面的矩阵不给出虚构结果，只规定应采集的组合：
+完整的拓扑实验矩阵至少应覆盖以下八个采集维度：
 
 | 维度 | 建议取值 | 目的 |
 | --- | --- | --- |
@@ -1262,7 +1270,7 @@ ip -d link show
 - NVLink/NVSwitch port 是否 Up；
 - Fabric Manager/对应服务是否完成初始化；
 - NIC port state、physical state、错误；
-- AER、Xid、driver/fabric log；
+- PCIe AER、GPU 硬件错误码（Xid）、driver/fabric log；
 - IOMMU/ACS 当前模式。
 
 如果 link health 不对，先修复基础状态，再调应用。
@@ -1380,7 +1388,7 @@ fallback and degraded-mode policy
 
 ## 从拓扑到 collective 的接口
 
-本文没有展开 Ring、Tree、channel 与每个 collective 的通信量，那属于集合通信算法层。连接关系是：
+物理拓扑往上依次衔接数据面注册、集合通信语义和通信库执行，构成完整的分层调用栈：
 
 ```text
 tensor ownership / collective semantics
@@ -1392,9 +1400,13 @@ transport maps logical edges to NVLink / PCIe / NIC
 physical topology supplies capacity, latency and failure domain
 ```
 
-同一个 Ring 逻辑边在单节点内可能落到 NVLink，也可能跨 PCIe；跨节点边还会经过 GPU↔NIC local path 和 network。后续分析 collective 性能时，应把逻辑 channel 投影回本文建立的物理图，而不是只数通信量。
+同一个 Ring 逻辑边在单节点内可能落到 NVLink，也可能跨 PCIe；跨节点边还会经过 GPU↔NIC local path 和 network。分析 collective 性能时，应把逻辑 channel 投影回本文建立的物理图，而不是只数理论通信量。
 
-同样，本文只建立 NCCL 等库所需的 topology 基础，没有提前展开其完整算法选择、protocol、channel 调优和 RAS 语义。这样可以避免把某个版本的实现细节误写成硬件定律。
+沿着这条分层路径，同系列的其余三篇文章分别向上展开了：
+
+- **[GPUDirect RDMA]({% post_url 2026-08-30-gpudirect-rdma-data-path %})**：拆解 GPU 显存如何通过 BAR1 / DMA-BUF、MR 注册与内存序变成网卡可直接 DMA 的安全数据面；
+- **[Collective Communication]({% post_url 2026-08-20-gpu-collective-communication %})**：从 tensor ownership 出发推导 AllReduce、AllGather、ReduceScatter 与 All-to-All 的语义、通信量与并行映射；
+- **[NCCL 内部机制]({% post_url 2026-09-02-nccl-internals-topology-channel-protocol %})**：结合源码还原拓扑图搜索、Ring/Tree/PAT/NVLS 算法选择、LL/LL128/Simple 协议与 CPU proxy 执行。
 
 ## 上线前的路径检查清单
 

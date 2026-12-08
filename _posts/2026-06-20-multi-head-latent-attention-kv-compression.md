@@ -3,7 +3,7 @@ layout: post
 title: "MLA：为什么一份 Latent 可以代替多头 KV Cache"
 subtitle: "从联合低秩压缩、矩阵吸收到 Decoupled RoPE 与 FlashMLA 执行模式"
 date: 2026-06-20 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: attention-long-context
@@ -55,7 +55,7 @@ $$
 =524{,}288\ \text{bytes}
 $$
 
-也就是约 512 KiB。单条 32K 上下文仅 KV 主体便约 16 GiB；paged allocator、block metadata、padding 和碎片还会增加实际占用。
+即精确为 512 KiB。单条 32K（32,768）上下文仅 KV 主体就达 16 GiB；paged allocator、block metadata、padding 和碎片还会进一步增加实际占用。
 
 这个例子不是某个 DeepSeek 模型的配置，只用于展示为什么“每 token 少存一些元素”会直接改变可承载并发。
 
@@ -81,13 +81,13 @@ MLA 保留多头 Query 的表达能力，但把每个 token 的 K/V 信息先放
 
 ## Joint KV Compression 保存什么
 
-设当前层输入为：
+下文沿用 DeepSeek-V2 论文的**列向量约定**，设当前层输入隐藏状态为：
 
 $$
 h_t\in\mathbb{R}^{d}
 $$
 
-MLA 先用 down-projection 得到低维 KV latent：
+MLA 先用 down-projection 矩阵 $W^{DKV}\in\mathbb{R}^{d_c\times d}$ 将其压成低维 KV latent：
 
 $$
 c_t^{KV}=W^{DKV}h_t,
@@ -95,7 +95,9 @@ c_t^{KV}=W^{DKV}h_t,
 c_t^{KV}\in\mathbb{R}^{d_c}
 $$
 
-其中 $d_c$ 远小于把所有 heads 的 K/V 展开后的总维度。这是论文用于解释低秩关系的简化记号；实际 checkpoint 可以在 down-projection 后包含 RMSNorm。此时下文的 $c_t^{KV}$ 应指完成该归一化、真正送入 up-projection 并缓存的 latent，不能把归一化当成线性权重吸收掉。训练的直接表达中，可以再用两个 up-projections 得到 content Key 与 Value：
+其中 $d_c$ 远小于把所有 heads 的 K/V 展开后的总维度 $2n_hd_h$。实际 checkpoint（如 DeepSeek-V2/V3）通常在 down-projection 之后还包含一层 RMSNorm：因为 RMSNorm 是非线性操作，必须在写入 KV Cache 之前执行完毕，所以真正存入缓存并送入后续 up-projection 的 $c_t^{KV}$ 指的是**完成归一化后的潜向量**。这也确保了后续的 up-projection 保持纯线性，从而让矩阵吸收严格成立。
+
+在直接展开的表达中，再用两个 up-projection 矩阵（按第 $i$ 个 head 切片为 $W_i^{UK}, W_i^{UV}\in\mathbb{R}^{d_h\times d_c}$，此处设 content Key 与 Value 的单头维度均为 $d_h$）恢复各 head 的 content Key 与 Value：
 
 $$
 k_t^C=W^{UK}c_t^{KV}
@@ -105,23 +107,23 @@ $$
 v_t^C=W^{UV}c_t^{KV}
 $$
 
-$W^{UK}$ 与 $W^{UV}$ 的不同切片仍可为不同 heads 产生不同 Key/Value，因此这不是所有 heads 共享同一个完整 K/V vector 的 MQA。
+$W^{UK}$ 与 $W^{UV}$ 的不同头切片仍可为不同 heads 产生各自独立的 Key/Value 表示，因此这与所有 heads 共享同一套完整 K/V 向量的 MQA 有本质区别。
 
-关键是 $k_t^C$ 和 $v_t^C$ 不一定要写入 KV Cache。只要保留 $c_t^{KV}$，它们在数学上可以恢复；更进一步，优化推理甚至不需要显式恢复它们。
+关键在于，$k_t^C$ 和 $v_t^C$ 并不需要写入 KV Cache：只要保留每 token 一份紧凑的 $c_t^{KV}$，它们在数学上即可随时恢复；更进一步，借助下面的两次矩阵吸收，推理时甚至无需显式恢复它们。
 
 ## Query 也可以经过低秩投影
 
-MLA 还对 Query 使用单独的低秩路径：
+MLA 还对 Query 使用单独的低秩路径（中间维度记为 $$d_c'$$，通常与 $$d_c$$ 不同，例如 DeepSeek-V2 中 $$d_c'=1536$$ 而 $$d_c=512$$；实际实现同样在 $$c_t^Q$$ 上做 RMSNorm）：
 
 $$
-c_t^Q=W^{DQ}h_t
+c_t^Q=W^{DQ}h_t\in\mathbb{R}^{d_c'}
 $$
 
 $$
 q_t^C=W^{UQ}c_t^Q
 $$
 
-Query compression 主要降低 Query 投影相关的 activation/计算成本，并不是 KV Cache 节省的直接来源。历史 Query 不会被后续 token 重读，缓存关注的仍是 KV 路径。
+Query compression 主要降低训练期间 Query 投影相关的激活显存与计算成本，并不是 KV Cache 节省的直接来源。历史 Query 不会被后续 token 重读，缓存关注的仍是 KV 路径。
 
 这两个 latent 也不能混为一谈：
 
@@ -131,7 +133,9 @@ Query compression 主要降低 Query 投影相关的 activation/计算成本，�
 
 ## 第一次矩阵吸收：不还原 Content Key
 
-对第 $i$ 个 head，设其 content Key up-projection 为 $W_i^{UK}$。若先还原 Key，attention score 的 content 部分是：
+对长度为 $T$ 的历史序列，如果每步 Decode 都把所有历史 $c_j^{KV}$ 逐一乘以 $W_i^{UK}$ 还原成多头 Key，就需要做 $O(T)$ 次矩阵投影。第一次矩阵吸收的直觉很直接：利用矩阵乘法结合律，把与历史位置无关的权重 $W_i^{UK}$ 挪到只包含当前 1 个 token 的 Query 侧，把投影次数从 $O(T)$ 压到 $O(1)$。
+
+具体来说，对第 $i$ 个 head，设当前 content Query 为 $q_{t,i}^C\in\mathbb{R}^{d_h}$，其 content Key up-projection 为 $W_i^{UK}\in\mathbb{R}^{d_h\times d_c}$。若先还原 Key，attention score 的 content 部分为：
 
 $$
 (q_{t,i}^C)^T k_{j,i}^C
@@ -139,7 +143,7 @@ $$
 (q_{t,i}^C)^T W_i^{UK}c_j^{KV}
 $$
 
-利用矩阵乘法结合律：
+改写结合顺序：
 
 $$
 (q_{t,i}^C)^T W_i^{UK}c_j^{KV}
@@ -147,7 +151,7 @@ $$
 \left((W_i^{UK})^Tq_{t,i}^C\right)^Tc_j^{KV}
 $$
 
-定义吸收后的 Query：
+定义吸收后的 Query 向量 $\tilde q_{t,i}^C\in\mathbb{R}^{d_c}$：
 
 $$
 \tilde q_{t,i}^C=(W_i^{UK})^Tq_{t,i}^C
@@ -161,13 +165,13 @@ $$
 (\tilde q_{t,i}^C)^Tc_j^{KV}
 $$
 
-运行时只需把当前 Query 投影一次，再与所有历史 latent 做 dot product。无需为每个历史 token、每个 head materialize $k_{j,i}^C$。
+运行时只需对当前 Query 做一次线性变换，就可以直接拿 $\tilde q_{t,i}^C$ 与所有历史 latent $c_j^{KV}$ 做点积，完全无需为每个历史 token、每个 head 物化 $k_{j,i}^C$。
 
-这会把 Decode 中持续读取的 Key 数据从“多头展开表示”改为“一份共享 latent”。若 runtime 仍对每步历史 cache 执行 `latent → full K`，就重新引入了大量计算和临时数据，失去矩阵吸收的主要价值。
+这把 Decode 阶段反复读取的 Key 数据从“多头展开表示”缩成“每 token 一份共享 latent”。若推理框架仍对每步历史 cache 执行 `latent → full K`，就会重新引入随历史长度增长的计算与临时显存，失去矩阵吸收的主要价值。
 
 ## 第二次矩阵吸收：延后 Value Up-projection
 
-设 attention probability 为 $p_{t,j,i}$。传统写法先还原每个历史 Value，再加权：
+同理，设 attention probability 为 $p_{t,j,i}$。传统写法先为每个历史位置 $j$ 还原 Value，再按权重求和：
 
 $$
 o_{t,i}
@@ -177,7 +181,7 @@ o_{t,i}
 \sum_jp_{t,j,i}W_i^{UV}c_j^{KV}
 $$
 
-因为 $W_i^{UV}$ 与历史位置 $j$ 无关，可以移到求和外：
+因为 $W_i^{UV}$ 与历史位置 $j$ 无关，可以直接提到求和号之外：
 
 $$
 o_{t,i}
@@ -186,25 +190,34 @@ W_i^{UV}
 \left(
 \sum_jp_{t,j,i}c_j^{KV}
 \right)
+= W_i^{UV} u_{t,i}
 $$
 
-也就是说，attention kernel 先在 latent space 中对历史 $c_j^{KV}$ 做 weighted sum，只对聚合后的一个结果执行 Value up-projection。再将各 heads 的 $W_i^{UV}$ 与最终 output projection $W^O$ 组合，就能进一步减少中间 materialization。
+其中 $u_{t,i}=\sum_j p_{t,j,i}c_j^{KV}\in\mathbb{R}^{d_c}$ 是历史 latent 的加权聚合。也就是说，attention kernel 先直接在 latent 空间内汇总出唯一向量 $u_{t,i}$，只对聚合后的结果执行一次投影；进一步地，将第 $i$ 个 head 的 $W_i^{UV}\in\mathbb{R}^{d_h\times d_c}$ 与最终输出投影矩阵切片 $W_i^O\in\mathbb{R}^{d\times d_h}$ 合并：
+
+$$
+y_t
+= \sum_{i=1}^{n_h} W_i^O o_{t,i}
+= \sum_{i=1}^{n_h} \left(W_i^O W_i^{UV}\right) u_{t,i}
+$$
+
+就能把 Value 还原直接吸收到输出投影路径中，避免在中间物化每个历史位置的多头 Value。
 
 两次吸收共同改变了 Decode 的数据流：
 
 ```text
 naive:
   read latent history
-  → expand full per-head K/V for every position
+  → expand full per-head K/V for every position  (O(T) projections)
   → attention
 
 absorbed:
-  transform current Q once
+  transform current Q once                       (O(1) projection)
   → attend directly over latent history
-  → transform aggregated result once
+  → transform aggregated result once             (O(1) projection)
 ```
 
-MLA 的低秩不是只为减小 checkpoint 参数，而是为这条推理数据流设计。
+MLA 的低秩设计并非只为减少权重参数，而是专门服务于这条推理数据流。
 
 ## RoPE 为什么破坏普通矩阵吸收
 
@@ -218,11 +231,12 @@ score 变成：
 
 $$
 q_{t,i}^TR_t^TR_jW_i^{UK}c_j^{KV}
+= q_{t,i}^TR_{j-t}W_i^{UK}c_j^{KV}
 $$
 
-$R_j$ 随历史位置 $j$ 改变，不能把 $W_i^{UK}$ 作为一个与位置无关的常量完全吸收到 Query 侧。若强行吸收，就会丢失正确的相对位置信息；若为每个 $j$ 重新组合矩阵，则不再是一次 Query 投影。
+夹在中间的相对旋转矩阵 $R_{j-t}=R_t^TR_j$ 随历史位置 $j$ 动态变化，且一般不与 $W_i^{UK}$ 交换，因此无法把 $R_{j-t}W_i^{UK}$ 合并进只依赖当前位置 $t$ 的 Query 侧。若强行吸收，就会破坏相对位置信息；若为每个历史位置 $j$ 单独组合矩阵，又退回到了 $O(T)$ 次矩阵投影。
 
-这不是代码实现上的小障碍，而是“线性权重固定、位置变换随 token 改变”造成的代数边界。
+这不是代码实现上的小障碍，而是“静态线性权重固定、位置旋转随 token 改变”造成的代数边界。
 
 ## Decoupled RoPE 把 Content 与 Position 分开
 
@@ -248,7 +262,7 @@ $$
 k_j^R=\operatorname{RoPE}_j(W^{KR}h_j)
 $$
 
-位置 Key $k_j^R$ 可以在 heads 间共享，而 content Key $k_{j,i}^C$ 仍由 joint latent 解释。拼接向量的 dot product自然分解为：
+注意位置 Key $k_j^R\in\mathbb{R}^{d_R}$ 不带头下标 $i$——它在所有 $n_h$ 个 heads 之间共享，而 content Key $k_{j,i}^C$ 仍由 joint latent 经各头投影解释。拼接向量的 dot product 自然分解为两项之和：
 
 $$
 q_{t,i}^Tk_{j,i}
@@ -258,9 +272,9 @@ q_{t,i}^Tk_{j,i}
 (q_{t,i}^R)^Tk_j^R
 $$
 
-第一项使用前述矩阵吸收，在 latent space 计算；第二项保留 RoPE 的相对位置语义，直接与缓存的小维度 positional Key 计算。
+第一项使用前述矩阵吸收，在 latent 空间中计算；第二项保留 RoPE 的相对位置语义，直接与缓存的小维度 positional Key 计算。
 
-还需要保持原有 Softmax 缩放。设 content Q/K 维度为 $d_h$、RoPE 维度为 $d_R$，未经额外长上下文修正的 MLA score 是：
+还需要保持与显式路径一致的 Softmax 缩放。设 content Q/K 维度为 $d_h$、RoPE 维度为 $d_R$，未经额外长上下文修正的 MLA score 为：
 
 $$
 s_{t,j,i}=\frac{(\tilde q_{t,i}^C)^Tc_j^{KV}+(q_{t,i}^R)^Tk_j^R}
@@ -268,7 +282,7 @@ s_{t,j,i}=\frac{(\tilde q_{t,i}^C)^Tc_j^{KV}+(q_{t,i}^R)^Tk_j^R}
 p_{t,j,i}=\operatorname{softmax}_{j\le t}(s_{t,j,i})
 $$
 
-矩阵吸收把 content 点积的执行维度变成了 $d_c$，但**不能把分母改成 $\sqrt{d_c+d_R}$**，否则改变 attention 温度。$W_i^{UK}\in\mathbb R^{d_h\times d_c}$、$\tilde q_{t,i}^C\in\mathbb R^{d_c}$，形状变了但点积值及缩放都应保持。DeepSeek-V2 [附录 C 的公式 (46)](https://arxiv.org/html/2405.04434v5)给出该分母；[DeepSeek 官方推理实现的 `MLA`](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py)让显式与吸收路径共用 `softmax_scale`，并在所需配置下叠加长上下文修正。Query 低秩路径的 RMSNorm 同样必须保留。
+这里有一个容易踩坑的细节：矩阵吸收把 content 点积的向量长度从 $d_h$ 变成了 $d_c$，但**分母仍必须是 $\sqrt{d_h+d_R}$，不能改为 $\sqrt{d_c+d_R}$**。因为 $(\tilde q_{t,i}^C)^Tc_j^{KV}$ 在数值上与原始 $d_h$ 维空间的 $(q_{t,i}^C)^Tk_{j,i}^C$ 严格相等，改动分母会直接扭曲 attention 温度。DeepSeek-V2 [附录 C 的公式 (46)](https://arxiv.org/html/2405.04434v5)明确给出该分母；[DeepSeek 官方推理实现的 `MLA`](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py)也让显式与吸收两条路径共用同一个 `softmax_scale`（并在长上下文配置下叠加对应的缩放修正），同时保留 Query 与 KV 低秩路径各自的 RMSNorm。
 
 所以 MLA 每 token 的核心缓存不是只有 $c_j^{KV}$，而是：
 
@@ -295,7 +309,7 @@ $$
 | MQA | $2d_h$ |
 | MLA | $d_c+d_R$ |
 
-DeepSeek-V2 论文把其 MLA 缓存量描述为约等于 2.25 个 GQA groups，这是模型具体维度下的比较。官方同时报告相对 DeepSeek 67B 的整体 KV Cache 减少 93.3%；该数字还受两代模型配置影响，不应当成所有 MLA 相对任意 MHA 的固定压缩比。
+以 DeepSeek-V2 的具体配置为例：$d_h=128$、$d_c=4d_h=512$、$d_R=d_h/2=64$，每 token 每层共缓存 $d_c+d_R=576$ 个元素；而 1 组 GQA（一对 K/V head）需缓存 $2d_h=256$ 个元素，两者之比恰好为 $576/256=2.25$，这就是论文称其缓存量“约等于 2.25 个 GQA groups”的由来。官方同时报告相对 DeepSeek 67B 的整体 KV Cache 减少 93.3%；该数字还受两代模型层数与配置差异影响，不应当成所有 MLA 相对任意 MHA 的固定压缩比。
 
 部署自己的模型时，应直接从 checkpoint config 读取 $d_c$、$d_R$、层数和 dtype，再加上：
 
@@ -386,7 +400,7 @@ page
 - KV quantization/dequantization；
 - checkpoint restore 或 fault recovery。
 
-若 P/D 分离，传输的是 MLA latent cache 与 RoPE segment，而不是 full MHA K/V。NIXL/Mooncake 一类数据面只负责移动 bytes，并不会自动理解模型的 cache schema；schema、dtype、layer/shard ownership 与 checksum 必须由 runtime contract 提供。
+若采用 Prefill/Decode 分离部署（P/D 分离），节点间传输的是 MLA latent cache 与 RoPE segment，而不是 full MHA K/V。NIXL、Mooncake 等分布式 KV 传输引擎只负责高效搬运字节，并不会自动理解模型的 cache schema；schema、dtype、layer/shard ownership 与 checksum 必须由 runtime contract 提供。
 
 ## Tensor Parallel 下矩阵应该怎样放
 
@@ -427,15 +441,15 @@ FlashMLA 的不同 dense/sparse kernel 对 BF16/FP8 cache 的支持并不完全�
 使用传统 KV 公式估算 MLA 模型会严重高估缓存；只用 `d_c` 又会漏掉 RoPE segment 和 metadata。容量模型应按实际 cache schema 计算：
 
 $$
-M_{request}
+M_{\text{request}}
 =
 T\cdot L\cdot
 \left(
-d_c b_c+d_R b_R+m_{scale}+m_{padding}
+d_c b_c+d_R b_R+m_{\text{scale}}+m_{\text{padding}}
 \right)
 $$
 
-然后再加入 runtime 固定成本：
+其中 $b_c, b_R$ 分别为 $c^{KV}$ 与 $k^R$ 的单元素字节数，$m_{\text{scale}}, m_{\text{padding}}$ 为每 token 分摊的量化缩放因子与页对齐开销。然后再加入 runtime 固定成本：
 
 ```text
 weights
@@ -486,7 +500,7 @@ $$
 
 ### 3. Position
 
-覆盖不同绝对位置、长上下文、prefill/decode 边界和 RoPE scaling。交换 interleaved/non-interleaved layout 可能让代码正常运行但位置语义错误。
+覆盖不同绝对位置、长上下文、prefill/decode 边界和 RoPE scaling。混用 interleaved（相邻偶奇维配对）与 non-interleaved（前后半段配对）布局时，张量形状完全合法、代码仍能正常运行，却会让位置语义悄然失效。
 
 ### 4. Cache
 
@@ -516,8 +530,8 @@ MLA artifact 加载成功并不代表执行高效。Profiler 中至少要回答�
 Serving 指标则要同时记录：
 
 - KV bytes/token 与最大 resident tokens；
-- TTFT、TPOT 和 tokens/s；
-- 相同 SLO 下的 goodput；
+- TTFT（首字延迟）、TPOT（单 token 生成延迟）和 tokens/s；
+- 相同服务等级目标（SLO）下的有效吞吐（goodput）；
 - Prefill/Decode 各阶段 attention latency；
 - prefix cache hit 后的复用成本；
 - P/D KV transfer bytes 与时间；
@@ -572,7 +586,7 @@ MLA 的核心不是“低秩”三个字，而是一条围绕自回归 Decode �
 
 1. K/V 先联合压缩为每 token 一份 $c^{KV}$；
 2. content Key projection 吸收到当前 Query 侧，历史 Key 无需展开；
-3. Value projection移到 attention 聚合之后，并可与 output projection 组合；
+3. Value projection 移到 attention 聚合之后，并可与 output projection 组合；
 4. RoPE 因位置相关无法普通吸收，所以拆成小维度 $k^R$ 单独缓存；
 5. 实际 cache 是 $[c^{KV};k^R]$，而不是完整多头 K/V；
 6. Prefill 可以偏向 MHA mode，Decode 更适合 absorbed MQA mode；

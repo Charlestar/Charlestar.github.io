@@ -3,7 +3,7 @@ layout: post
 title: "DistServe：为什么 Prefill 与 Decode 要分开配置"
 subtitle: "从阶段干扰、每 GPU Goodput 到带宽感知 Placement"
 date: 2026-06-29 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -15,17 +15,17 @@ tags: [分离式推理, 分布式推理, LLM推理]
 
 同一个 Decoder-only Transformer，在 prefill 和 decode 阶段表现得像两类不同服务。Prefill 一次处理整段 prompt，矩阵大、并行度高，主要决定首 token 何时出现；decode 每轮只推进一个位置，反复读取模型权重与历史 KV Cache，主要决定后续 token 是否平滑输出。
 
-早期 LLM serving 系统把两个阶段放在同一组 GPU 中，通过 continuous batching 提高总体利用率。这种设计省去了跨 worker KV Cache 交接，也只需保存一份模型权重，但它把两种 SLO、两种计算形态和两套资源配置绑在了一起。
+早期 LLM serving 系统把两个阶段放在同一组 GPU 中，通过连续批处理（continuous batching）提高总体利用率。这种设计省去了跨 worker KV Cache 交接，也只需保存一份模型权重，但它把两种服务等级目标（SLO）、两种计算形态和两套资源配置绑在了一起。
 
 DistServe 的贡献不是最早说出“可以把 Prefill 与 Decode 分开”，而是把这件事写成一个可优化的部署问题：给定模型、请求长度分布、到达过程、TTFT/TPOT 目标和集群网络，分别选择两个阶段的并行策略与实例数，再决定它们应该放在哪些 GPU 上，使每块 GPU 能承载的合格请求率最大。
 
-理解 DistServe，关键不是记住一次实验的倍数，而是理解它改变了 serving 系统的目标函数：从追求裸吞吐，转向追求同时满足两类延迟 SLO 的 **per-GPU goodput**。
+理解 DistServe，关键不是记住一次实验的倍数，而是理解它改变了 serving 系统的目标函数：从追求裸吞吐，转向追求同时满足两类延迟 SLO 的 **per-GPU goodput**（每张 GPU 的有效合格吞吐）。
 
 ## 一次生成为什么有两个延迟目标
 
-设请求到达时间为 $t_0$，第一个输出 token 返回时间为 $t_1$，后续 token 时间为 $t_2,t_3,\ldots$。
+设一条请求共生成 $N$ 个输出 token，请求到达时间为 $t_0$，第 1 个到第 $N$ 个输出 token 返回客户端的时间依次为 $t_1,t_2,\ldots,t_N$。
 
-Time To First Token 可以写成：
+Time To First Token（TTFT，首 token 延迟）可以写成：
 
 $$
 \operatorname{TTFT}=t_1-t_0
@@ -33,14 +33,14 @@ $$
 
 它包含排队、prompt prefill、可能的 KV 读取/传输、采样与网络返回。用户发送问题后等待系统“开始回答”，主要感知这个量。
 
-Time Per Output Token 常用后续 token 间隔的平均值表示：
+Time Per Output Token（TPOT，单输出 token 平均延迟）常用后续输出 token 间隔的平均值表示：
 
 $$
 \operatorname{TPOT}
 =\frac{t_N-t_1}{N-1}
 $$
 
-该平均值只对 $N>1$ 定义；仅输出一个 token 的请求应把 TPOT 记为不适用，不能做除零运算或当作零延迟样本混入平均值。也有系统记录逐 token Inter-Token Latency 并观察 P90/P99。无论具体口径，目标都是约束 decode 流畅度。
+该定义仅适用于 $N>1$ 的请求；仅输出 1 个 token 时不存在相邻输出间隔，统计时应标记为不适用并单独剔除，避免出现除零或拉低整体均值。也有系统直接记录逐 token 的 Inter-Token Latency（ITL，token 间延迟）并观察其 P90/P99。无论具体口径，目标都是约束 decode 阶段的流畅度。
 
 两个阶段对应关系大致是：
 
@@ -82,7 +82,7 @@ batch step = decode tokens + one prefill chunk
 这能显著改善调度，是现代 colocated engine 的重要方案。但 chunk size 仍是一种折中：
 
 - chunk 大，prefill 效率更好，decode stall 更长；
-- chunk 小，TBT 更平滑，prefill 要经历更多轮、更多调度和较差的矩阵形状；
+- chunk 小，token 间隔（ITL）更平滑，prefill 要经历更多轮、更多调度和较差的矩阵形状；
 - decode load 变化时，固定 chunk 不一定始终合适。
 
 DistServe 的观点是，只要两类工作仍在同一 GPU iteration 中竞争，就需要在 TTFT 与 TPOT 之间分配预算。物理分离让这类直接干扰从执行资源层消失，但会引入 KV 传输和权重复制。
@@ -93,11 +93,11 @@ DistServe 的观点是，只要两类工作仍在同一 GPU iteration 中竞争�
 
 ### Prefill 倾向
 
-Prefill 单请求已经有很多 token 可并行计算。严格 TTFT 下，增加 tensor parallel 可能缩短一次请求执行时间；高到达率下，更多 pipeline stage 或 replica 可能降低排队、提高 phase capacity。最佳选择取决于 prompt length、并行效率和到达率。
+Prefill 单请求已经有很多 token 可并行计算。严格 TTFT 下，增加张量并行（TP，Tensor Parallel）可以缩短单次请求的执行时间；高到达率下，更多流水线并行（PP，Pipeline Parallel）阶段或副本（replica）则有助于降低排队、提高阶段容量。最佳选择取决于 prompt length、并行效率和到达率。
 
 ### Decode 倾向
 
-Decode 单请求每轮工作很小，需要较大 continuous batch 才能提高 GPU 利用率。严格 TPOT 下，tensor parallel 能降低单步 latency，但通信会带来递减收益；若单实例已经满足 TPOT，复制 decode instance 往往能更接近线性地增加 request capacity。
+Decode 单请求每轮工作很小，需要较大 continuous batch 才能提高 GPU 利用率。严格 TPOT 下，增加 TP 能降低单步 latency，但集合通信会带来递减收益；若单实例已经满足 TPOT，复制 decode instance 往往能更接近线性地增加 request capacity。
 
 ### 同一个配置很难同时最优
 
@@ -127,31 +127,31 @@ $$
 
 ### SLO Attainment
 
-设请求 $r$ 的两个约束为 $S_{TTFT}$ 与 $S_{TPOT}$，可以定义：
+设请求 $r$ 的两项延迟上限为 $S_{\text{TTFT}}$ 与 $S_{\text{TPOT}}$，用指示函数标记它是否同时达标（对于仅输出 1 个 token、TPOT 不适用的请求，仅检查 TTFT 约束）：
 
 $$
-I_r=\mathbf 1[
-TTFT_r\le S_{TTFT}
+I_r=\mathbf 1\bigl[
+\operatorname{TTFT}_r\le S_{\text{TTFT}}
 \land
-TPOT_r\le S_{TPOT}
-]
+\operatorname{TPOT}_r\le S_{\text{TPOT}}
+\bigr]
 $$
 
-请求集合上的 attainment 为：
+对统计窗口内的请求集合 $R$，SLO 达标率（attainment）定义为：
 
 $$
-A=\frac{1}{|R|}\sum_{r\in R}I_r
+A=\frac{1}{\lvert R\rvert}\sum_{r\in R}I_r
 $$
 
 如果产品要求至少 90% 的请求同时满足两项 SLO，就需要 $A\ge0.9$。
 
 ### Per-GPU Goodput
 
-DistServe 将 per-GPU goodput 定义为：在给定 SLO attainment 目标下，系统能够承载的最大请求到达率，再除以使用的 GPU 数：
+设系统使用的总 GPU 数为 $N_{\text{GPU}}$，在给定达标率目标 $A_{\text{target}}$ 下可稳定承载的最大请求到达率为 $\lambda_{\max}(A\ge A_{\text{target}})$。DistServe 将 per-GPU goodput 定义为：
 
 $$
-G=\frac{\lambda_{max}(A\ge A_{target})}
-{N_{GPU}}
+G=\frac{\lambda_{\max}(A\ge A_{\text{target}})}
+{N_{\text{GPU}}}
 $$
 
 它把成本、负载和用户体验放进同一个指标。更高 $G$ 表示同样 SLO 下每块 GPU 能服务更多请求，或同样流量下需要更少 GPU。
@@ -178,11 +178,11 @@ $$
 N_D=\left\lceil\frac{20}{11}\right\rceil=2
 $$
 
-整体容量受较小的一侧限制：
+设单个 Prefill 组与 Decode 组在各自 SLO 下的服务能力分别为 $G_P$ 和 $G_D$，整体容量受限于较小的一侧：
 
 $$
-\lambda_{system}
-\le\min(N_PG_P,N_DG_D)
+\lambda_{\text{system}}
+\le\min(N_P G_P,N_D G_D)
 $$
 
 如果盲目部署 3P+3D，D 端有富余，P 端却只能提供 18 req/s；额外 D GPU 没有变成可交付的请求。
@@ -213,14 +213,14 @@ Placement optimizer 不是只读一个模型名称。它需要：
 
 ## 为什么用模拟器搜索而不是一个闭式公式
 
-均匀 prompt 和 Poisson 到达下，单个 prefill server 可近似为 M/D/1 queue。设单请求服务时间为 $D$、到达率为 $R$ 且 $RD<1$，平均响应时间为：
+均匀 prompt 和 Poisson 到达下，单个 prefill 服务台可近似为 M/D/1 队列（泊松到达、固定服务时间、单服务台）。设单请求服务时间为 $D$、到达率为 $R$，系统利用率 $\rho=RD<1$，平均响应时间为：
 
 $$
 E[T]
 =D+\frac{RD^2}{2(1-RD)}
 $$
 
-第二项是排队延迟。当利用率接近 1，分母变小，延迟会迅速上升。这解释了为什么复制 instance 有时比单纯缩短执行时间更能改善高负载排队。
+第二项是平均排队延迟。当利用率 $\rho=RD$ 接近 1 时，分母 $1-RD$ 趋近于 0，排队延迟会急剧飙升。这解释了为什么在高负载下复制实例，有时比单纯用更高 TP 缩短单次执行时间更能改善尾延迟。
 
 但真实请求长度不同、到达有 burst、decode 持续时间由输出长度决定，TP/PP 又改变 service curve。SLO attainment 是分位/比例目标，不能仅靠平均值推导。
 
@@ -257,20 +257,20 @@ DistServe 不预设 P 一定 TP、D 一定复制，而是让 workload 与 SLO �
 
 ## KV Cache 交接怎样进入成本模型
 
-对 prompt 长度 $S$、层数 $L$、每层 KV head 数 $H_{kv}$、head dimension $D$ 和每元素 $B$ 字节，标准 MHA/GQA 的 KV payload 近似：
+对 prompt 长度 $S$、层数 $L$、每层 KV head 数 $H_{\text{kv}}$、单个 head 维度 $D$ 和每元素 $B$ 字节，标准多头注意力（MHA）或分组查询注意力（GQA）的 KV payload 近似为：
 
 $$
-M_{KV}=2SLH_{kv}DB
+M_{\text{KV}}=2SLH_{\text{kv}}DB
 $$
 
 如果请求率为 $\lambda$，平均每秒 P→D 数据量约为：
 
 $$
-BW_{required}\approx
-\lambda E[M_{KV}]
+\text{BW}_{\text{required}}\approx
+\lambda E[M_{\text{KV}}]
 $$
 
-论文用 OPT-66B、512-token 请求说明传输压力。这里把单位展开复算：[官方模型配置](https://huggingface.co/facebook/opt-66b/blob/main/config.json)为 64 层、72 个 attention heads、hidden size 9216，即 head dimension 128；MHA、FP16 KV 的主体为：
+论文用 OPT-66B、512-token 请求说明传输压力。按[官方模型配置](https://huggingface.co/facebook/opt-66b/blob/main/config.json)（64 层、72 个 attention heads、hidden size 9216，即 head dimension 128；MHA、FP16 KV 每元素 2 字节）展开计算：
 
 $$
 2\times512\times64\times72\times128\times2
@@ -278,7 +278,7 @@ $$
 =1.125\ \text{GiB}\approx1.208\ \text{GB}
 $$
 
-10 req/s 对应约 12.08 GB/s，即 96.64 Gbit/s 的有效 payload 数据率，尚未计协议、对齐和重传。论文正文的约 1.13 GB 使用了接近 GiB 的数值；不能再把它作为十进制 GB 去换算链路 bit/s。现代 GQA/MQA 模型会显著减小 KV，但长上下文和更高 RPS 仍可能把传输推成瓶颈。
+10 req/s 对应约 12.08 GB/s，即 96.64 Gbit/s 的有效 payload 数据率（尚未计入协议头、对齐与重传）。需注意，论文正文写作“约 1.13 GB”，实际对应的是二进制 GiB 口径（1.125 GiB）；换算链路带宽（Gbit/s）时应回到精确字节数或十进制 GB，以免混淆二进制与十进制单位。现代 GQA 与多查询注意力（MQA）模型会显著减小 KV 体积，但长上下文和更高 RPS 仍可能把传输推成瓶颈。
 
 需要区别：
 
@@ -333,7 +333,7 @@ Node 2: P-stage-2 + D-stage-2  → local high-bandwidth KV transfer
 
 这样大模型仍跨节点分 stage，但每层产生的 KV 不需要走慢速 cross-node path。代价是 P/D placement 与 PP degree 相互约束，搜索空间不再能分开优化。
 
-今天的系统可以用 RDMA/NIXL/Mooncake 等更强数据面放宽部分约束，但拓扑原则没有过时：对应 KV shard 应尽量沿有效带宽高、竞争少、NUMA 合理的路径交接。
+今天的系统可以用 RDMA/NIXL/Mooncake 等更强数据面放宽部分约束，但拓扑原则没有过时：对应 KV shard 应尽量沿有效带宽高、竞争少、非统一内存访问（NUMA）拓扑合理的路径交接。
 
 ## 在线调度还要处理 Burst
 
@@ -390,7 +390,7 @@ TTFT 到底截止在第 3 步还是第 5/6 步，要看 API 是否允许 P 先�
 
 ## DistServe 与 Mooncake 的关注点不同
 
-两者都采用 P/D disaggregation，但文章不应把它们写成同一个系统的不同名字。
+两者都采用 P/D disaggregation，但关注的系统层次不同，不能混为一谈。
 
 ### DistServe
 

@@ -3,7 +3,7 @@ layout: post
 title: "vLLM V1 EngineCore：引擎进程与执行核心的解耦"
 subtitle: "沿一次请求理解 Client、Scheduler、KV Cache 与 GPU Worker"
 date: 2026-05-23 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: serving-scheduling
@@ -15,7 +15,7 @@ tags: [推理调度, vLLM, LLM推理]
 
 一个 OpenAI-compatible 推理服务同时承担两类节奏完全不同的工作。
 
-HTTP 侧要解析 JSON、鉴权、加载多模态输入、tokenize，并以客户端能消费的速度流式返回。GPU 侧则要尽可能连续地形成批次、分配 KV Cache、执行模型并采样。前者受网络和用户行为影响，后者受显存、kernel 与调度影响。
+HTTP 侧要解析 JSON、鉴权、加载多模态输入、tokenize（分词，将文本转为 token ID 序列），并以客户端能消费的速度流式返回。GPU 侧则要尽可能连续地形成批次、分配 KV Cache（键值缓存）、执行模型并采样。前者受网络和用户行为影响，后者受显存、kernel 与调度影响。
 
 如果两者紧密耦合在同一个控制循环中，任意一侧的长尾都可能干扰另一侧。vLLM V1 用 EngineCore 把“如何运行模型”收拢成清晰边界，再通过不同 client 让它既可以在进程内被同步驱动，也可以在独立进程中持续运行。
 
@@ -45,7 +45,7 @@ V1 保留成熟的模型、kernel 和基础设施，同时重构了 scheduler、
 - frontend 不直接操纵 scheduler 内部状态；
 - EngineCore 不负责 HTTP、字符串 tokenization 和文本流；
 - worker 不决定哪些请求应在本轮运行；
-- client 将同一组 EngineCore 操作映射到进程内调用或 IPC。
+- client 将同一组 EngineCore 操作映射到进程内调用或 IPC（进程间通信）。
 
 有了这个边界，进程拓扑可以变化，而 request/schedule/execute/output 的语义保持一致。
 
@@ -71,14 +71,14 @@ Client 是 frontend 与 EngineCore 的协议适配层。当前源码中可看到
 | Client | EngineCore 所在位置 | 调用模型 | 典型角色 |
 | --- | --- | --- | --- |
 | `InprocClient` | 当前进程 | 直接方法调用、由调用方 step | 进程内/兼容式同步路径 |
-| `SyncMPClient` | 后台进程 | ZMQ + 同步输出队列 | 同步 LLM 多进程路径 |
+| `SyncMPClient` | 后台进程 | ZMQ（ZeroMQ 消息传输）+ 同步输出队列 | 同步 LLM 多进程路径 |
 | `AsyncMPClient` | 后台进程 | ZMQ + asyncio output queue | 在线 AsyncLLM 路径 |
 
 Client 暴露的动作不只 `add_request`，还包括 abort、reset prefix cache、profile、sleep/wake 与 utility call。也就是说，它是 EngineCore 的控制协议，而不只是 token 队列。
 
 ### EngineCore
 
-EngineCore 持有 scheduler、KV cache manager 的调度状态并协调 executor。多进程形态中的 `EngineCoreProc` 运行 busy loop：不断接收新增/取消请求，只要存在工作就执行下一步，并把紧凑输出送回 client。
+EngineCore 持有 scheduler、KV cache manager 的调度状态并协调 executor。多进程形态中的 `EngineCoreProc` 运行核心调度循环（有待处理请求时持续驱动步进，空闲时阻塞等待新消息到达）：不断接收新增/取消请求，只要存在工作就执行下一步，并把紧凑输出送回 client。
 
 它回答三个问题：
 
@@ -88,7 +88,7 @@ EngineCore 持有 scheduler、KV cache manager 的调度状态并协调 executor
 
 ### Executor 与 GPU worker
 
-Executor 把一次 `SchedulerOutput` 下发到一个或多个 worker。TP/PP 等分布式后端决定进程与通信组织，但 EngineCore 看到的是统一的执行接口。
+Executor 把一次 `SchedulerOutput` 下发到一个或多个 worker。张量并行（TP）与流水线并行（PP）等分布式后端决定进程与通信组织，但 EngineCore 看到的是统一的执行接口。
 
 每个 GPU 通常由独立 worker process 管理。Worker 负责：
 
@@ -96,11 +96,11 @@ Executor 把一次 `SchedulerOutput` 下发到一个或多个 worker。TP/PP 等
 - 加载模型权重；
 - profiling 后确定可用于 KV Cache 的显存；
 - 初始化 cache；
-- 执行 collective RPC 与模型前向。
+- 执行多卡集合通信/远端过程调用（collective RPC）与模型前向。
 
 ### ModelRunner
 
-每个 worker 内的 ModelRunner 更靠近 tensor 与 kernel。它把 scheduler 给出的 metadata 转成 GPU 输入，维护 attention backend 所需结构，选择 CUDA Graph shape，运行模型并完成 sampling 或返回待采样结果。
+每个 worker 内的 ModelRunner 更靠近 tensor 与 kernel。它把 scheduler 给出的 metadata 转成 GPU 输入，维护 attention backend 所需结构，选择已捕获的 CUDA Graph（将固定形状的算子序列录制为执行图以整图重放）shape，运行模型并完成 sampling 或返回待采样结果。
 
 因此，“worker 执行模型”和“model runner 准备一次模型调用”是相邻但不同的职责。
 
@@ -127,7 +127,7 @@ Frontend 将 token IDs、sampling params、需要的多模态输入、LoRA/prior
 
 ### 3. Client 发送控制消息
 
-在 `AsyncMPClient` 路径，request 被 msgpack 序列化，经 ZMQ input socket 送往 EngineCore。消息带有 request type 与身份信息；ADD、ABORT 与 utility call 使用同一控制边界，但有不同类型。
+在 `AsyncMPClient` 路径，request 被 msgpack（紧凑二进制格式）序列化，经 ZMQ input socket 送往 EngineCore。消息带有 request type 与身份信息；ADD、ABORT 与 utility call 使用同一控制边界，但有不同类型。
 
 大模型权重和 KV Cache 不经过这个 socket。它们已经位于 worker/GPU；IPC 传输的是请求与输出 metadata，避免每步复制大张量。
 
@@ -155,7 +155,7 @@ Worker 的 ModelRunner 构造 input batch，执行 embedding、各 Transformer �
 
 ### 7. Scheduler 提交结果
 
-ModelRunner output 返回 EngineCore 后，Scheduler 接纳实际 sampled token，按验证结果校正进度，检查 EOS、长度与停止条件，并生成 `EngineCoreOutputs`；已完成请求的 KV 要在没有在途写入后安全释放。注意，`num_computed_tokens` 并不是直到这里才增加：当前 Scheduler 的 `_update_after_schedule` 在调度完成后就先计入本轮预定工作，以便下一轮可以继续排程；拒绝的 speculative tokens 等再由 `update_from_output` 调整。这个 host 计数包含在途工作，不等于 GPU 的物理完成事件。
+ModelRunner output 返回 EngineCore 后，Scheduler 接纳实际 sampled token，按验证结果校正进度，检查 EOS、长度与停止条件，并生成 `EngineCoreOutputs`；已完成请求的 KV 要在确认没有在途写入后安全释放。这里有一个关键的异步细节：`num_computed_tokens` 早在第 5 步调度发出时，就已经由 `_update_after_schedule` 预先计入了本轮预定工作（让异步调度器能紧接着排布下一轮），因此这里的 `update_from_output` 负责根据实际执行结果做校正（例如回退被拒绝的 speculative tokens）。可见这个 host 侧计数包含在途工作，不能等同于 GPU 完成写入的物理事件。
 
 ### 8. Frontend 处理并流式返回
 
@@ -205,21 +205,21 @@ Core 能独立于 frontend 持续调度 GPU，但系统也多出：
 - GPU worker：每个 GPU 一个；
 - DP coordinator：DP 大于 1 时存在，用于负载均衡及 MoE 同步协调。
 
-用 $A$ 表示 API server 数，$DP$ 表示 data parallel size，$TP$、$PP$ 分别表示 tensor/pipeline parallel size：
+用 $A$ 表示 API server 数，$DP$ 表示 data parallel（数据并行）size，$TP$、$PP$ 分别表示 tensor/pipeline parallel size，$\mathbb{1}[DP>1]$ 为指示函数（当 $DP>1$ 时取 1，否则取 0）：
 
 $$
-N_{GPU\ worker}=DP\times TP\times PP
+N_{\text{GPU worker}} = DP \times TP \times PP
 $$
 
 $$
-N_{process}
-= A + DP + N_{GPU\ worker}
-+ \mathbb{1}[DP>1]
+N_{\text{process}}
+= A + DP + N_{\text{GPU worker}}
++ \mathbb{1}[DP > 1]
 $$
 
-例如单机 4 GPU、TP=4、DP=1 的典型服务包含 1 个 API server、1 个 EngineCore 与 4 个 worker，共 6 个主要进程。
+例如单机 4 GPU、$TP=4, PP=1, DP=1, A=1$ 的典型服务，包含 1 个 API server、1 个 EngineCore 与 4 个 worker（无需 DP coordinator），共 $1+1+4+0=6$ 个主要进程。
 
-若 8 GPU 配置 TP=2、DP=4，并让 API server 默认对齐 DP，则为 4 API + 4 Core + 8 worker + 1 coordinator，共 17 个主要进程。
+若 8 GPU 配置 $TP=2, PP=1, DP=4$，并让 API server 默认对齐 DP（$A=4$），则为 4 API + 4 Core + 8 worker + 1 coordinator，共 $4+4+8+1=17$ 个主要进程。
 
 这也是 CPU sizing 不能只看“有几张 GPU”的原因。每个 EngineCore 都有调度热循环，API 还可能为媒体加载使用多个线程，worker 则需要准备 batch 与发起 kernel。
 
@@ -233,9 +233,9 @@ $$
 本轮需要追赶的工作量近似为：
 
 $$
-num\_new\_tokens
-= num\_tokens\_with\_spec
-- num\_computed\_tokens
+\mathrm{num\_new\_tokens}
+= \mathrm{num\_tokens\_with\_spec}
+- \mathrm{num\_computed\_tokens}
 $$
 
 Scheduler 再在全局 token budget 内为各请求分配实际数量。
@@ -246,7 +246,7 @@ Scheduler 再在全局 token budget 内为各请求分配实际数量。
 - 普通 decode：差值通常为 1；
 - prefix cache hit：命中的 token 已视作 computed；
 - speculative decoding：候选使目标进度一次增加多个 token；
-- 未来的 jump decoding：也可表现为进度跳跃。
+- jump decoding（例如结构化输出中跳过确定性语法片段）：也可统一表现为进度跳跃。
 
 统一并不等于完全不区分工作成本。Prefill、decode、encoder 和 speculative verify 对 GPU 时间、KV blocks 的需求仍不同；简化的是调度状态表达，而不是硬件成本模型。
 
@@ -268,7 +268,7 @@ P : 1022
 
 $P$ 剩下 778 prompt token 留给下一轮。这就是 chunked prefill 与 decode 共批次。它避免完整 1800-token prefill 一次占住 GPU，也避免在有 prefill 时让 decode 完全停顿。
 
-但 token budget 不是唯一限制。假设 $P$ 还需要 120 个 KV blocks，当前只有 60 个可用，scheduler 就必须缩小 chunk、抢占其他请求或让它继续等待。多模态请求还受 encoder cache 与 input budget 约束。
+但 token budget 不是唯一限制。假设按常见的 16 token/block 计算，$P$ 本轮 1022 个 token 至少需要 $\lceil 1022/16 \rceil = 64$ 个 KV blocks，如果当前只剩 40 个可用，scheduler 就必须进一步缩小 chunk、抢占其他请求或让它继续等待。多模态请求还受 encoder cache 与 input budget 约束。
 
 ## Prefix caching 发生在调度与 cache manager 之间
 
@@ -290,7 +290,7 @@ need compute:        [C][D]
 - block 可能已经被 eviction；
 - 请求若需要 prompt logprobs，当前 V1 行为可能为得到 logprobs 而重算完整 prompt。
 
-这里需要区分**前缀匹配粒度**和**物理存储粒度**。截至 2026-09-09 核对的 [vLLM CacheConfig 文档](https://docs.vllm.ai/en/latest/api/vllm/config/cache/#vllm.config.cache.CacheConfig.prefix_match_unit)中，`prefix_match_unit` 可细于物理 KV block，例如以 32 token 为匹配单位，在 1024-token 的混合模型物理块内部确定命中边界，但要求各 KV group 的 block size 可被该单位整除。它只控制匹配粒度，不决定状态保存频率；最终可复用长度还取决于各 KV group 是否能恢复相应状态。因此不能把“完整物理块”推广为所有 V1 模型的命中边界，也不能理解成任意 token 位置都可复用。
+这里还需区分**前缀匹配粒度**与**物理存储粒度**。在 [vLLM CacheConfig 文档](https://docs.vllm.ai/en/latest/api/vllm/config/cache/#vllm.config.cache.CacheConfig.prefix_match_unit) 中，混合架构模型支持将 `prefix_match_unit` 设得细于物理 KV block（例如在 1024-token 的大物理块内部以 32 token 为匹配单位），前提是各 KV group 的 block size 都能被该单位整除。`prefix_match_unit` 只决定哈希匹配粒度，不改变各层的状态保存频率；最终可复用长度由所有 KV group 都能恢复有效状态的边界共同决定。因此，同构 Attention 模型通常对齐到完整物理块，而混合模型可以在满足整除与状态恢复条件的子块边界命中，但并不意味着任意 token 位置都可随意切分复用。
 
 监控时除了 request hit rate，还要统计实际跳过的 token 数。一个只命中很短 block 的请求，与复用 100K prompt 的请求，价值完全不同。
 
@@ -310,7 +310,7 @@ HTTP disconnect
 
 这里容易出现竞态：ABORT 可能在 GPU 正执行本轮 batch 时到达，输出也可能已经在 ZMQ 路上。安全实现要让 request ID 生命周期单调，并把迟到结果识别为已取消，而不是错误投递给恰好复用同一业务 ID 的新请求。
 
-被取消请求占用的 KV block 必须最终释放；但当前 GPU kernel 通常不能从批次中途被撤回，本轮已发生的计算只能作为 sunk cost。
+被取消请求占用的 KV block 必须最终释放；但当前 GPU kernel 通常不能从批次中途被撤回，本轮已发生的计算只能作为沉没成本（sunk cost）。
 
 ## Backpressure 应该放在哪几层
 
@@ -367,13 +367,13 @@ vllm serve <model> [supported options]
 - 目标模型、量化、LoRA、多模态与硬件插件支持；
 - chunked prefill 默认行为；
 - prefix cache 与 prompt logprobs 组合；
-- logprobs 是 raw 还是 processed 的语义差异；
+- logprobs 是 raw（采样前原始 logits）还是 processed（经 temperature/top-p 等过滤后）的语义差异；
 - CUDA Graph 额外显存；
 - 已移除的 V0 功能；
 - FCFS/priority scheduling 与业务优先级；
 - 真实流量下 TTFT、TPOT、吞吐、OOM 和 preemption。
 
-当前官方 V1 guide 已明确 V0 完全 deprecated，因此新部署的合理方向是适配 V1 语义；但每次升级仍需以所锁定版本的 release notes 和 feature matrix 为准。
+官方 V1 指南已明确将 V0 标记为废弃（deprecated），因此新部署应直接面向 V1 语义做适配；每次升级仍需以所锁定版本的 release notes 和 feature matrix 为准。
 
 ## 怎样定位一次延迟抖动
 

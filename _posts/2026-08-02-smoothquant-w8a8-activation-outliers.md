@@ -3,7 +3,7 @@ layout: post
 title: "SmoothQuant：把 Activation Outlier 迁移到 Weight"
 subtitle: "从等价通道缩放到 W8A8 INT8 GEMM、Q/DQ 融合与 Serving 收益"
 date: 2026-08-02 09:00:00 +0800
-last_modified_at: 2026-10-15
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-quantization
@@ -13,13 +13,13 @@ mathjax: true
 tags: [模型量化, GPU优化, LLM推理]
 ---
 
-INT8 矩阵乘已经很成熟，但让语言模型的一次线性层同时使用 INT8 权重和 INT8 activation，仍可能遇到明显的质量下降。困难之一是 activation 的少数通道幅度很大，而常用 kernel 又希望输入整行或整个 tensor 共享 scale。
+INT8 矩阵乘在 GPU 上已经相当成熟，但想让大语言模型的线性层同时跑在 **W8A8（8-bit 权重 + 8-bit 激活值）** 上，直接量化往往会导致严重的精度崩塌。罪魁祸首之一，是 Transformer 激活值（activation）中顽固存在的通道级异常值（outlier）：少数几个特征通道的幅值比其他通道高出一两个数量级，而高效 INT8 矩阵乘（GEMM）又希望输入按整行（per-token）甚至整张张量（per-tensor）共享同一把缩放尺子（scale）。
 
-Transformer 的 activation 里经常存在少数幅度很大的通道。若整个 tensor 共用一个 INT8 scale，这些 outliers 会把量化范围拉得很宽，大多数普通值只能挤在少量整数格点上；若缩小 scale 来照顾普通值，outliers 又会被截断。两种选择都会累积误差。
+一旦整张激活张量共用一个 INT8 scale，两难困局就出现了：若为了包住异常值而拉宽范围，绝大多数普通值会被压缩到寥寥几个整数格点上，精度尽失；若为了保住普通值而收窄 scale，异常值又会被严重截断。无论怎么选，误差都会一路累积。
 
-SmoothQuant 不删除 outlier，也不像 [LLM.int8()]({% post_url 2026-10-15-llm-int8-outlier-decomposition %}) 那样为异常维度保留运行时浮点支路。它在量化前通过数学等价的通道缩放，重塑 activation 与 weight 的数值范围。原始线性计算保持不变，之后两侧落到整数格点上的误差却可以重新分配。
+**SmoothQuant** 提出了一条非常巧妙的折中路线：它既不删除异常值，也不像 [LLM.int8()]({% post_url 2026-10-15-llm-int8-outlier-decomposition %}) 那样在运行时为异常通道单独开辟浮点计算支路，而是在量化之前做一次**数学严格等价的通道缩放**——把激活值里特别“尖”的通道压平，同时把对应的缩放因子乘进静态权重里。这样一来，量化前的线性计算分毫不差，但量化时原本一边倒的难度被均匀分摊到了两侧。
 
-完整路径可以概括为：
+整套 SmoothQuant W8A8 落地链路包含八个步骤：
 
 ```text
 calibration data
@@ -32,11 +32,11 @@ calibration data
   → rescale, fuse epilogue, and produce the next tensor
 ```
 
-只完成前四步会得到 INT8 weights，却不一定得到 W8A8 加速；只有运行时和 kernel 真正消费 INT8 activation，W8A8 的计算路径才闭合。
+只做完前四步，你得到的只是平滑后的 INT8 权重，未必有计算提速；只有运行时真正把激活值也量化为 INT8 并送进 INT8 Tensor Core GEMM，W8A8 的性能闭环才算成立。
 
 ## INT8 量化究竟损失在哪里
 
-先固定本文的对称均匀量化约定。设浮点 tensor 为 $$x$$，量化 scale 为 $$s_q>0$$，采用最近偶数舍入 RNE：
+为方便后文手算，我们先固定本文使用的对称均匀量化规则。设浮点张量为 $$x$$，正缩放因子为 $$s_q>0$$，采用最近偶数舍入（RNE，round to nearest, ties to even）：
 
 $$
 q=\operatorname{clip}
@@ -46,83 +46,80 @@ q=\operatorname{clip}
 \right)
 $$
 
-反量化近似值为：
+反量化重建值为：
 
 $$
 \hat{x}=s_q q
 $$
 
-有的 runtime 会使用完整的 $$[-128,127]$$ 编码范围，或引入 zero point 做非对称量化；这里使用对称形式便于说明。全零 tensor 约定正 scale 1、全零 codes，不能由 absmax 算出 scale 0 再继续除法。编码、舍入和饱和的完整关系可对照 [量化数值基础]({% post_url 2026-10-15-quantization-numerical-foundations %})。误差主要来自两处：
+实际推理引擎有的会用满 $$[-128,127]$$ 全部 256 个编码，有的会加零点做非对称量化；本文采用对称形式便于聚焦核心机制。若遇到全零张量，则约定 $$s_q=1$$、编码全为 0，避免除零（完整编码、舍入与饱和细节可参阅 [量化数值基础]({% post_url 2026-10-15-quantization-numerical-foundations %})）。
 
-- **Rounding error**：连续实数只能落到离散整数格点；
-- **Clipping error**：超出表示范围的值被截到边界。
+均匀量化引入的误差始终来自两股力量的拉锯：
 
-scale 大，覆盖范围宽，但相邻格点间距也大；scale 小，普通值更精细，但极值更容易饱和。对近似均匀、范围稳定的 weight，这个折中比较容易处理。对带有稳定通道 outlier 的 activation，一个 tensor 共用一个 scale 时就会很困难。
+- **舍入误差（Rounding error）**：连续实数被迫贴靠到最近的离散整数格点；
+- **截断误差（Clipping error）**：超出可表示范围的极值被强行截在边界 $$\pm 127$$。
 
-例如，一个 activation tensor 的绝大多数值落在 $$[-2,2]$$，少量 outlier 接近 40。若 scale 要覆盖 40，则一个整数步长约为：
+步长 $$s_q$$ 越大，覆盖越宽但格点越稀疏；步长越小，主体越精细但极值越容易饱和。权重分布通常相对平稳、范围固定，权衡起来并不困难；但对于带有剧烈通道异常值的激活张量，整张张量共用一把尺子就捉襟见肘了。
+
+举个直观数字：假设某激活张量绝大多数值落在 $$[-2,2]$$，却有少数异常通道冲到 40。为了不截断 40，步长至少要拉到：
 
 $$
 s_q\approx\frac{40}{127}\approx0.315
 $$
 
-大量小值会被粗粒度舍入。若按 2 来定 scale，分辨率提高约 20 倍，但 outlier 会严重饱和。SmoothQuant 要改变的正是这个分布，而不是 INT8 编码规则本身。
+于是原本在 $$[-2,2]$$ 内的海量普通值只能挤在大约 13 个整数格点里，分辨率骤降；反过来，若按 2 定步长，主体精度提高约 20 倍，40 却会被拦腰截断成 2。SmoothQuant 并不改写 INT8 的编码公式，它要改造的正是送进量化器之前的数值分布。
 
 ## 等价变换怎样迁移量化难度
 
-考虑一个不写 bias 的线性层：
+直觉很简单：乘法满足“一个因数除以 $$s$$、另一个因数乘以 $$s$$，乘积不变”。SmoothQuant 把这个小学算术搬到了矩阵乘法上。
 
-$$
-Y=XW
-$$
+考虑不含偏置（bias）的线性层 $$Y=XW$$，沿用本系列维度约定：
 
-令 $$X\in\mathbb{R}^{M\times K}$$、$$W\in\mathbb{R}^{K\times N}$$。为每个 input channel 选择有限正数 $$s_j$$，组成 $$K\times K$$ 对角矩阵 $$S$$：
+- 输入激活 $$X\in\mathbb{R}^{M\times K}$$，其中 $$M$$ 是本次参与计算的 token 行数，$$K$$ 是输入通道维（也是矩阵乘的归约维）；
+- 静态权重 $$W\in\mathbb{R}^{K\times N}$$，其中 $$N$$ 是输出通道维。
+
+为每一个输入通道 $$j\in\{1,\ldots,K\}$$ 选定一个有限正数 $$s_j$$，拼成 $$K\times K$$ 对角矩阵 $$S=\operatorname{diag}(s_1,\ldots,s_K)$$，在 $$X$$ 与 $$W$$ 之间插入一对互逆矩阵 $$S^{-1}S=I$$：
 
 $$
 Y=XW=(XS^{-1})(SW)
 $$
 
-定义：
+记平滑后的新激活与新权重为：
 
 $$
 X'=XS^{-1},\qquad W'=SW
 $$
 
-则有：
-
-$$
-X'W'=XW
-$$
-
-对第 $$j$$ 个 input channel 来说：
+那么在实数代数下严格有 $$X'W'=XW$$。拆到第 $$j$$ 个输入通道来看（$$X_j$$ 表示 $$X$$ 的第 $$j$$ 列，即该输入通道在全部 token 上的激活；$$W_j$$ 表示 $$W$$ 的第 $$j$$ 行，即该输入通道连向全部输出通道的权重）：
 
 $$
 X'_j=\frac{X_j}{s_j},\qquad W'_j=s_jW_j
 $$
 
-若希望压小某个幅度异常大的 activation channel，可以为它选择大于 1 的 $$s_j$$，同时放大对应输入方向的权重。两者相乘时缩放抵消，所以实数代数下输出不变；实际浮点改写则应在数值容差内比较。
+如果第 $$j$$ 个激活通道幅值异常高，就给它配一个 $$s_j>1$$：把激活压低 $$s_j$$ 倍，同时把对应权重行放大 $$s_j$$ 倍。相乘时 $$s_j$$ 恰好抵消，浮点输出在数值容差内保持不变，但原本集中在激活侧的“尖刺”被分摊进了权重侧。
 
-这条等式有三个重要边界：
+理解这条变换需要牢记三条边界：
 
-1. $$S$$ 沿 **input-channel / GEMM K 维**定义，左右两边必须使用同一组因子；
-2. 变换在量化前是数学等价的，量化后误差会重新分布，但不能保证消除；
-3. smoothing factor 与后续 INT8 quantization scale 不是同一个概念。
+1. **对齐轴向**：$$S$$ 沿 **输入通道 / GEMM 归约维 $$K$$** 定义，激活的列与权重的行必须配对使用同一组因子；
+2. **误差重分配而非清零**：量化前严格等价，量化后两侧误差会重新分配，通常更均衡，但并不保证误差归零；
+3. **区分两类尺度**：平滑因子 $$s_j$$ 用来离线重塑张量分布，而量化步长 $$s_q$$ 用来把重塑后的张量映射到 INT8（可静态保存或在线统计），二者含义与作用阶段截然不同。
 
-第三点尤其容易混淆。$$s_j$$ 改造 tensor 的分布，通常离线确定；$$s_q$$ 把改造后的 tensor 映射到 INT8，可能静态保存，也可能在线计算。
+来看一个能手算的两通道例子：令 $$X=[10,1]$$，$$W=[0.1,1]^\top$$，真实点积为 $$10\times 0.1+1\times 1=2$$。
 
-具体看两个输入通道：$$X=[10,1]$$，$$W=[0.1,1]^\top$$，原始输出为 2。选 $$S=\operatorname{diag}(10,1)$$，得到 $$X'=[1,1]$$、$$W'=[1,1]^\top$$，乘积仍然是 2。
-
-现在对两侧分别做 per-tensor 对称 INT8 量化。变换前输入 scale 为 $$10/127$$，code 为 $$[127,13]$$；权重 scale 为 $$1/127$$，code 为 $$[13,127]$$。重建后点积为：
+- **平滑前（直接 per-tensor INT8）**：输入步长 $$s_{q,x}=10/127$$，编码为 $$[127,13]$$；权重步长 $$s_{q,w}=1/127$$，编码为 $$[13,127]$$。重建点积为：
 
 $$
 \hat{y}=\frac{10}{127^2}(127\times13+13\times127)
-\approx2.047244
+=\frac{260}{127}\approx2.047244
 $$
 
-变换后两侧都是 $$[1,1]$$，都可以被 code 127 与 scale $$1/127$$ 精确重建，输出恢复为 2。这个构造展示了等价变换如何改善某次量化，不保证任意张量都能通过一个 $$S$$ 消除全部误差。
+- **平滑后**：取 $$S=\operatorname{diag}(10,1)$$，变换为 $$X'=[1,1]$$、$$W'=[1,1]^\top$$。两侧所有元素恰好对齐到最大编码 127（步长均为 $$1/127$$），重建点积精确恢复为 $$2$$。
+
+这个极简算例直观演示了等价缩放如何把原本失衡的两侧拉平；在真实大模型的高维张量里，它追求的是让两侧整体分布更友好，而非把所有通道都变成零误差。
 
 ## Alpha 在 Activation 与 Weight 之间做平衡
 
-SmoothQuant 使用 calibration statistics 估计每个 activation input channel 的最大幅度，同时观察 weight 对应通道的幅度。一种常见表达是：
+既然知道可以对每个输入通道选一个 $$s_j$$，具体该选多大？SmoothQuant 利用离线校准集（calibration data）统计每个输入通道的激活最大幅度 $$a_j=\max\lvert X_j\rvert$$，同时读取权重对应行的最大幅度 $$b_j=\max\lvert W_j\rvert$$，按如下公式计算平滑因子：
 
 $$
 s_j=
@@ -131,7 +128,7 @@ s_j=
 {\max(\lvert W_j\rvert)^{1-\alpha}}
 $$
 
-其中 $$\alpha\in[0,1]$$ 控制 activation 与 weight 之间的量化难度分配。令 $$a_j=\max\lvert X_j\rvert>0$$、$$b_j=\max\lvert W_j\rvert>0$$，变换后的对应通道最大幅度为：
+超参数 $$\alpha\in[0,1]$$ 扮演“迁移旋钮”的角色，控制把多少量化难度从激活转移到权重。在 $$a_j>0,b_j>0$$ 的前提下，将公式变形并代入平滑后的幅度，结构瞬间一目了然：
 
 $$
 s_j=\frac{(a_jb_j)^\alpha}{b_j},\qquad
@@ -139,29 +136,29 @@ a'_j=\frac{a_j}{s_j}=(a_jb_j)^{1-\alpha},\qquad
 b'_j=b_js_j=(a_jb_j)^\alpha
 $$
 
-这给出三个直观的端点与中点：
+看两个端点与中点就能抓住 $$\alpha$$ 的物理含义：
 
-- $$\alpha=0$$ 时，$$s_j=1/b_j$$，weight 对应输入通道的最大幅度归一到 $$1$$，activation 接下 $$a_jb_j$$ 的通道间差异；这通常不是保持原始 weight 不变。
-- $$\alpha=1$$ 时，$$s_j=a_j$$，activation 通道的最大幅度归一到 $$1$$，weight 接下这些差异。
-- $$\alpha=0.5$$ 时，两边的最大幅度均为 $$\sqrt{a_jb_j}$$。它平衡了这两个范围统计，但不保证真实量化误差或任务质量达到最优。
+- **$$\alpha=0$$**：$$s_j=1/b_j$$，权重每个输入通道的最大幅度都被归一到 $$1$$，全部通道间尺度差异（$$a_jb_j$$）交由激活承担（注意这并不会让原始权重保持不变）；
+- **$$\alpha=1$$**：$$s_j=a_j$$，激活每个输入通道的最大幅度都被归一到 $$1$$，全部差异转移给权重承担；
+- **$$\alpha=0.5$$**：激活与权重在变换后的最大幅度相等，均为几何平均 $$\sqrt{a_jb_j}$$。它均衡了两侧的幅值范围，但是否对应最优的真实量化误差或任务指标，仍需按模型实测。
 
-因此，[原论文第 4 节](https://arxiv.org/html/2211.10438v7#S4) 所说的迁移强度，应理解为跨通道量化难度的分配，不能解释为每个通道都随 $$\alpha$$ 增大而绝对放大。由 $$\partial s_j/\partial\alpha=s_j\ln(a_jb_j)$$ 可知，只有 $$a_jb_j>1$$ 时 $$s_j$$ 才随 $$\alpha$$ 增大；若 $$a_jb_j<1$$，方向相反。例如 $$a_j=64$$、$$b_j=0.01$$ 时，$$\alpha=0,0.5,1$$ 对应 $$s_j=100,80,64$$。合适的 $$\alpha$$ 仍取决于模型、模块、量化粒度和目标 kernel。
+这里有一个容易读偏的细节：[原论文第 4 节](https://arxiv.org/html/2211.10438v7#S4)把 $$\alpha$$ 称为“迁移强度”，它衡量的是**跨通道量化难度的分配比例**，而不是“$$\alpha$$ 越大，每个通道的 $$s_j$$ 就必然越大”。对 $$s_j$$ 求导可得 $$\partial s_j/\partial\alpha=s_j\ln(a_jb_j)$$：只有当 $$a_jb_j>1$$ 时，$$s_j$$ 才随 $$\alpha$$ 递增；若 $$a_jb_j<1$$，变化方向恰好相反。例如当 $$a_j=64,b_j=0.01$$（此时 $$a_jb_j=0.64<1$$）时，$$\alpha=0,0.5,1$$ 反而对应递减的 $$s_j=100,80,64$$。因此，最合适的 $$\alpha$$ 需要结合具体模型、模块、量化粒度与目标 kernel 确定。
 
-假设某通道的 activation 最大幅度为 64，weight 最大幅度为 1，且 $$\alpha=0.5$$：
+再看两组具体数值：
+
+- 若某通道 $$a_j=64,b_j=1$$（$$a_jb_j=64>1$$），取 $$\alpha=0.5$$，则：
 
 $$
 s_j=\frac{64^{0.5}}{1^{0.5}}=8
 $$
 
-在这组 $$a_jb_j>1$$ 的数值下，activation 最大幅度从 64 降到 8，weight 最大幅度从 1 增到 8。乘积没变，两侧的范围却更均衡。
+激活峰值从 64 降到 8，权重峰值从 1 升到 8，乘积不变而两侧范围持平。
 
-前面的两个输入通道分别满足 $$a_jb_j=1$$，所以 $$\alpha=0.5$$ 恰好给出 $$s=[10,1]$$，并把两侧通道范围都变成 1。
+- 回看前面的两通道算例 $$X=[10,1],W=[0.1,1]^\top$$，两个通道恰好满足 $$a_jb_j=1$$（此时 $$s_j=1/b_j$$ 与 $$\alpha$$ 无关），取 $$\alpha=0.5$$ 自然算出 $$s=[10,1]$$，把两侧幅值都拉到 1。
 
-上述纯公式要求统计值为正。固定官方实现会对 weight statistics 及最终 smoothing factor 使用最小值 clamp，以处理零通道或过小值；这类约定不能和正值公式混成“任意输入逐 bit 等价”。[固定版本 smooth.py](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/smooth.py)
+上述解析式默认统计值严格为正。在实际工程中，针对全零或极小通道，固定版本官方实现会对权重统计值及最终平滑因子施加 $$10^{-5}$$ 下限截断（clamp）以防除零；这些防护分支在零通道附近会偏离理想正值公式，不能混为一谈。[固定版本 smooth.py](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/smooth.py)
 
-下面用标准库复算两个通道与 alpha 端点。`smoothing_factor` 是采用上述 clamp 顺序的 Python 浮点参考；官方代码还会把统计值和因子转换到权重 dtype，因此这里不承诺与 FP16/BF16 运算逐 bit 相同。正且有限的因子也不能独自保证后续的除法、权重乘法或参数改写不溢出、不下溢，实际实现仍需检查所用 dtype 的范围。
-
-代码模拟量化与反量化，输出仍为 Python 浮点数；全零量化向量使用本文约定的 scale 1，不复制 `fake_quant.py` 的 epsilon 处理。它不调用 INT8 GEMM，也不是覆盖任意动态范围的模型量化库。
+下面用纯 Python 标准库复算两通道算例与 $$\alpha$$ 端点性质。其中 `smoothing_factor` 遵循官方的 clamp 顺序，但运行在 Python 64 位浮点上（官方代码会将统计与因子转换到 FP16/BF16 等权重 dtype，因此生产落地时还需针对目标 dtype 检查乘除是否溢出或下溢）。`qdq_int8` 在浮点域模拟对称量化再反量化（全零向量按本文约定取 scale 1），用于透明核验数值关系。
 
 <!-- example: smoothquant-two-channel-int8 -->
 ```python
@@ -218,19 +215,18 @@ print({"factors": s, "original": dot(x, w),
 
 ## 为什么 Weight 更适合接住 Outlier
 
-把量化难度从 activation 移到 weight，不意味着 weight 不会受伤，也不要求 weight 一定采用 per-channel 量化。前面的两通道构造中，输入和权重都是 per-tensor，仍然因为范围重新平衡而得到更小输出误差。
+看到这里，读者自然会问：把难题丢给权重，权重难道不会受损吗？答案是权重确实会分担一部分幅度波动，但 SmoothQuant 利用的是**静态权重与动态激活之间的结构不对称**：
 
-Activation 由请求在运行时产生。若每个 input channel 都单独动态统计和量化，会引入 reduction、scale 计算、内存读写与复杂 kernel 接口。很多执行路径因此只给 activation 使用 per-tensor 或 per-token scale。
+- **激活是动态产生的，且通道缩放落在归约轴上**：激活值随每个请求实时变化。如果为了对付通道异常值而给每个输入通道单独动态统计 scale，不仅在热路径引入额外的归约与读写开销，更麻烦的是这组 scale 沿矩阵乘的归约维 $$K$$ 变化，导致硬件无法做完一次纯整数点积后统一缩放。因此，高效推理路径往往只对激活采用 per-tensor 或 per-token（逐行）粒度。
+- **权重是静态固定的，且分布原本更均匀**：权重的平滑、定标与打包全部离线完成，运行时零统计开销；即便两侧都维持简单的 per-tensor 粒度（如上面的两通道算例），把极端不平衡的分布拉平本身就能大幅压低整体误差；若后端支持，权重还可以进一步使用 per-output-channel 或分组 scale。
 
-Weight 是静态的，变换、范围选择和 packing 可以离线完成；如果 backend 支持，也能为不同 output channel 或 group 保存独立量化参数。Activation 则随请求动态产生，若为每个 input channel 在线统计和编码，尺度又沿 GEMM 的归约轴变化，就不再是一次整数点积后统一缩放的简单路径。
+因此，SmoothQuant 并不是假设“权重天生不怕量化”，也不是靠给权重无限细分粒度免费解题，而是通过离线重分布，让**硬件友好**的粗糙粒度（如 per-tensor / per-token）也能把误差控制在可接受范围内。
 
-SmoothQuant 利用的是这种不对称性：用离线变换把通道间范围差异分摊到两侧，让支持高效 INT8 GEMM 的粒度也有机会保留精度。它不是以“所有 weight 天生容易量化”为前提，更不是靠给 weight 无限细粒度就能免费解决问题。
-
-还要分清两条轴：SmoothQuant 的 $$s_j$$ 沿 input channel 重塑 $$X$$ 与 $$W$$；weight 的 INT8 scale 可能沿 output channel 或某种 group 计算。前者保证等价变换，后者决定整数编码精度，它们不能互换。
+在编码时务必分清两条正交的轴：平滑因子 $$s_j$$ 沿**输入通道 $$K$$** 同时改写 $$X$$ 与 $$W$$，负责保证代数等价；而权重的 INT8 量化 scale 则可能沿**输出通道 $$N$$** 或分组切分，负责决定整数格点精度。二者作用于不同维度，绝不能混用。
 
 ## Calibration 阶段真正收集什么
 
-SmoothQuant 是 post-training quantization，不需要重新训练模型，但需要有代表性的 calibration data。对每个目标线性层，至少要得到 activation input channels 的范围统计，例如：
+SmoothQuant 属于训练后量化（PTQ），无需重新训练模型，但需要一小批代表性的校准数据（calibration data）来统计每个线性层输入激活在各通道上的最大幅度：
 
 ```text
 # 统计流程示意，不是可执行框架程序
@@ -241,26 +237,24 @@ for batch in calibration_data:
     amax = maximum(amax, abs(x).amax(over_all_dims_except_hidden))
 ```
 
-只拿无代表性的随机 token 或极短文本做 calibration，统计出的范围未必覆盖生产分布。数据集至少要考虑：
+校准集的质量直接决定平滑因子是否靠谱。若只用随机 token 或极短句子校准，很容易漏掉线上才会触发的异常通道。构建校准集至少需要覆盖：
 
-- 真实输入语言和领域；
-- 常见与长尾 prompt 长度；
-- system prompt、tool schema、代码块等结构；
-- 长上下文位置上的 activation 分布；
-- MoE 模型中访问频率不同的 experts；
-- 多模态模型的不同输入模态与 projector。
+- 真实业务的语言与垂直领域；
+- 常见长度与长尾超长 prompt；
+- system prompt、工具调用 schema、代码块等结构化模板；
+- 长上下文靠后位置上的激活分布；
+- MoE 模型中触发频率较低的稀疏专家（experts）；
+- 多模态模型中的不同输入模态与投影层（projector）。
 
-最大值对异常样本非常敏感，有些实现会比较 percentile、clipping 或其他稳健统计。但改变统计方式会改变论文 recipe，需要以质量实验验证，不能只因为 histogram 看起来更平滑就认为更好。
-
-Calibration set 只用于选择变换和量化参数；最终质量必须在未参与 calibration 的 validation set 与任务集上测量，否则容易把参数调到样本本身。
+由于最大值统计对极端样本非常敏感，部分工程实践也会对比分位数（percentile）或截断统计。这类改动会改变原论文 recipe，应通过下游任务评测确认收益，避免只凭直方图“看上去更平滑”就拍板。此外，校准集只负责选参，最终精度验证必须在完全独立的验证集与业务任务集上进行。
 
 ## 离线 Smoothing 怎样消除额外算子
 
-直接根据公式执行 $$X'=XS^{-1}$$，会在每个请求中增加一次逐元素乘法。它的 FLOPs 很少，却可能产生额外 kernel launch 和显存读写，抵消低精度收益。
+如果照着公式在线执行 $$X'=XS^{-1}$$，每次前向都会在矩阵乘之前多出一次逐元素除法/乘法。虽然它的浮点计算量微乎其微，但在 GPU 上却可能引入额外的 kernel 启动延迟和整张激活张量的显存读写，得不偿失。
 
-更好的方式是尽可能把 $$S^{-1}$$ fold 进产生 $$X$$ 的前序参数，把 $$S$$ fold 进当前 linear weight。例如在可等价合并的 normalization / linear 边界上，离线改写相邻参数，使运行时自然产生 $$X'$$。当前权重则保存为已经平滑并量化后的 $$W'$$。
+优雅的工程解法是**离线参数折叠（folding）**：把 $$S^{-1}$$ 提前融进生成 $$X$$ 的前序算子参数里，同时把 $$S$$ 融进当前线性层的静态权重里，让运行时“天生”就产出已经平滑好的 $$X'$$。
 
-具体看 LayerNorm 的仿射部分。令均值、方差归一化后的向量为 $$z$$，原输出为 $$X=z\odot\gamma+\beta$$。若将参数改为：
+以最常见的 LayerNorm 为例。记均值、方差归一化后的中间向量为 $$z$$，LayerNorm 原输出为 $$X=z\odot\gamma+\beta$$（$$\odot$$ 表示逐元素相乘，$$\oslash$$ 表示逐元素相除）。离线将仿射参数改写为：
 
 $$
 \gamma'=\gamma\oslash s,
@@ -268,11 +262,13 @@ $$
 \beta'=\beta\oslash s
 $$
 
-则新输出自然变为 $$X'=X\oslash s$$。这里 $$\oslash$$ 表示逐元素相除。只除 gamma、忘记 beta，不能得到相同变换。当前 Linear 的 bias 则不需要随 $$S$$ 修改，因为 $$X'W'+b=XW+b$$；它与前序 LayerNorm 的 beta 不是同一个参数。[固定版本 folding 实现](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/smooth.py#L19)
+那么推理时 LayerNorm 的输出自然变成 $$X'=z\odot(\gamma\oslash s)+(\beta\oslash s)=X\oslash s$$。这里有三个极易踩坑的拓扑细节：
 
-若同一份归一化输出送给 Q、K、V 三个投影，必须使用同一组 $$s$$，同时变换三份权重。计算 weight 统计时也应考虑这组共享 consumers，而不是为了每个投影分别把同一个 norm 除三次。RMSNorm 没有 LayerNorm 这份 beta，其可折叠的仿射参数按对应结构处理；固定代码分别实现这两种情况。
+1. **$$\gamma$$ 与 $$\beta$$ 必须同步相除**：若只除缩放项 $$\gamma$$ 却忘了平移项 $$\beta$$，等价性立刻破坏（RMSNorm 不含平移项 $$\beta$$，则按对应公式只改缩放参数，官方实现对此分别处理）；
+2. **当前 Linear 的 bias 保持不变**：因为 $$X'W'+b=(XS^{-1})(SW)+b=XW+b$$，当前线性层的偏置 $$b$$ 与前序 LayerNorm 的 $$\beta$$ 属于不同位置，不应跟着乘除 $$s$$；[固定版本 folding 实现](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/smooth.py#L19)
+3. **共享消费者必须共用同一组 $$s$$**：例如同一份 LayerNorm 输出同时喂给注意力的 Q、K、V 三个投影时，必须先综合三个投影权重算出同一套 $$s$$，把归一化参数只改一次，再把三份投影权重全部乘上 $$s$$。
 
-理想 graph 变为：
+完成折叠后，运行时计算图干净地消除掉了额外乘除节点：
 
 ```text
 before:
@@ -282,19 +278,17 @@ after folding:
 modified previous op → X' → quantize → INT8 GEMM with transformed W'
 ```
 
-folding 必须尊重模型拓扑。一个 activation 若分叉给多个 consumers，或同时经过 residual path，不能只修改一条支路而假设仍然等价。工程实现应沿 graph 确认所有 consumers，并逐层比较 smoothing 前后的高精度输出。
+参数折叠必须严格遵守计算图语义。如果某个激活张量同时分叉给多个消费层，或直接汇入残差连接（residual path），就不能只改其中一条支路；同理，缩放因子也不能随意穿透 GELU、SiLU 等非齐次非线性函数。工程改写必须逐一核查上游输出的所有下游消费者。
 
-同样，不能任意把缩放穿过 GELU、SiLU 等非线性函数。对一个选定的 norm→linear 边界成立，不等于把整个 Transformer 任意相邻算子重写都成立。
-
-验证离线变换最直接的方法是先不做 INT8：
+检验折叠是否写对有一个黄金步骤——**先完全关闭 INT8 量化，在高精度浮点下直接核对改写前后的输出差**：
 
 $$
 \operatorname{maxabs}(XW-X'W')<\epsilon
 $$
 
-若此时已经不一致，问题属于轴、转置、bias、folding 或 graph rewrite，而不是量化精度。
+如果关闭量化时输出就已经对不上，说明问题出在轴向、转置、bias、漏掉分支等图改写 bug，而非量化精度。
 
-下面只取归一化之后的 $$z$$ 为已知值，专门核对仿射参数与三个共享投影，不涉及均值、方差的实现。正确结果保持三个输出不变；随后刻意漏掉 beta 或 K 分支的权重变换，检查输出确实改变。
+下面的标准库示例固定归一化后的中间向量 $$z$$，验证 Q/K/V 共享 LayerNorm 折叠的严格等价性，并刻意演示“漏除 $$\beta$$”和“漏乘 K 权重”两类常见错误如何破坏输出。
 
 <!-- example: smoothquant-shared-norm-folding -->
 ```python
@@ -340,23 +334,23 @@ print({"original": original, "folded": folded,
 
 ## Smoothing 之后为何仍要在线量化 Activation
 
-SmoothQuant 把 activation range 变得容易处理，但 GEMM 输入仍然是浮点 tensor，必须经过 Quantize 才成为 INT8。运行时大致有三种策略。
+离线平滑只是把激活分布“磨平”了，推理时前序算子吐出来的 $$X'$$ 依然是浮点张量，进入 INT8 GEMM 前必须在线完成量化编码。根据激活 scale 的计算时机和粒度，运行时通常有三种选择：
 
-### Static Per-tensor Scale
+### Static Per-tensor Scale（静态逐张量）
 
-Calibration 阶段为某个 activation tensor 固定一个 scale。线上无需再做 amax reduction，开销最低，但流量分布漂移时可能饱和，也可能因范围留得太宽而损失分辨率。
+校准阶段为每个激活张量离线定死一个 scale。线上无需再扫 `amax` 归约，延迟最低；但如果线上流量分布发生偏移，容易出现截断饱和或分辨率浪费。
 
-### Dynamic Per-tensor Scale
+### Dynamic Per-tensor Scale（动态逐张量）
 
-每次执行时根据当前 tensor 的 amax 计算 scale。它适应请求分布，但 reduction 和 quantization 是真实成本；若不能与上游算子融合，小 batch Decode 尤其容易被固定开销主导。
+每次前向根据当前整张激活张量实时计算 `amax` 与 scale。它能自适应不同请求的分布波动，但 `amax` 归约和量化转换会带来真实延迟——若未能与前序算子融合，小 batch Decode 阶段容易被这笔固定开销拖慢。
 
-### Dynamic Per-token Scale
+### Dynamic Per-token Scale（动态逐 token 行）
 
-每个 token row 使用独立 scale，可减少不同 token 范围差异造成的误差。代价是更多 scale metadata、更复杂的 GEMM 接口和额外的统计工作。是否支持取决于硬件与 runtime，不是导出 checkpoint 时写一个配置就会自动生效。
+为每个 token 对应的行独立计算一个 scale，能有效缓解同一个 batch 内不同 token 之间幅值差异悬殊的问题。代价是需要维护更多 scale 元数据，并要求硬件与推理引擎支持逐行缩放的 GEMM 接口。
 
-SmoothQuant 解决 channel outlier，per-token scale 解决 token 之间的范围差异，两者处理的轴不同，可以组合，也有各自成本。
+顺带理清分工：**SmoothQuant 平滑的是同一 token 内不同输入通道之间的异常值，per-token 量化隔离的是不同 token 行之间的范围差异**，二者作用于正交的两条轴，可以叠加使用。
 
-论文把三种 activation 选择组织为 O1、O2、O3。它们是不同量化配置，不是依次执行的三个阶段：
+SmoothQuant 原论文将上述三种激活量化策略命名为 **O1、O2、O3** 三个配置档位（注意它们是并列可选的配置方案，而不是先后执行的三个阶段）：
 
 | 配置 | Weight 量化粒度 | Activation 量化粒度与时机 |
 | --- | --- | --- |
@@ -364,11 +358,11 @@ SmoothQuant 解决 channel outlier，per-token scale 解决 token 之间的范�
 | O2 | per-tensor | per-tensor dynamic |
 | O3 | per-tensor | per-tensor static |
 
-这三项的 weight 均为 per-tensor，不能把 O1 自动解释成 per-channel weight。SmoothQuant 的变换可以与其他粒度组合，后续模型实验和不同实现也可能使用别的配置，但不应改写原表的含义。O3 不再在线估计 activation scale，仍然必须把当前浮点 activation 编成整数；省掉统计不等于省掉 Quantize。[论文 v7 表 2](https://arxiv.org/html/2211.10438v7#S5.SS1)
+请留意原表中的两个关键事实：第一，O1～O3 的**权重粒度全都是 per-tensor**，不要把 O1 误读为 per-channel 权重（虽然平滑变换在后续实践中常与 per-channel 权重搭配，但不应改写原表定义）；第二，O3 省去的是在线 `amax` 统计，依然需要把当前浮点激活编码成 INT8 整数。[论文 v7 表 2](https://arxiv.org/html/2211.10438v7#S5.SS1)
 
 ## 从 Q/DQ Graph 到真实 INT8 GEMM
 
-在显式量化 graph 中，Quantize/Dequantize 节点表达低精度边界：
+在显式量化计算图中，Quantize（Q）与 Dequantize（DQ）节点划定了低精度计算的边界：
 
 ```text
 BF16 activation
@@ -379,40 +373,37 @@ BF16 activation
   → BF16 output or requantized INT8 output
 ```
 
-若 $$X\in\mathbb R^{M\times K}$$、$$W\in\mathbb R^{K\times N}$$，activation 按 token row 使用 scale $$s_{x,m}$$，weight 按 output channel 使用 $$s_{w,n}$$，对称整数点积可以写成：
+当输入 $$X\in\mathbb{R}^{M\times K}$$ 采用 per-token 尺度 $$s_{x,m}$$、权重 $$W\in\mathbb{R}^{K\times N}$$ 采用 per-output-channel 尺度 $$s_{w,n}$$ 时，对称整数矩阵乘可以写成：
 
 $$
 Y_{mn}\approx s_{x,m}s_{w,n}\sum_{k=1}^{K}(q_x)_{mk}(q_w)_{kn}
 $$
 
-两侧各用一个标量的 per-tensor scale 是它的特例。scale 必须在这次 $$K$$ 维求和内保持不变才能移到 epilogue；若按 input channel 或 K-group 变化，就要对局部部分和分别处理，不能直接套用上式。这里也未包含非对称 zero-point 修正。[SmoothQuant v7 §3、式 (2)](https://arxiv.org/html/2211.10438v7#S3)
+两侧均为标量的 per-tensor 方案是上式的特例。这条高效公式之所以成立，前提是 $$s_{x,m}$$ 和 $$s_{w,n}$$ 在沿归约维 $$K$$ 求和的过程中保持不变，因此可以先用宽位宽整数累加器（通常为 INT32）跑完纯整数点积，再到尾声阶段（epilogue）统一乘回缩放系数并转换输出 dtype（若引入非对称零点或沿 $$K$$ 分组，则需额外处理零点修正项或分组部分和）。[SmoothQuant v7 §3、式 (2)](https://arxiv.org/html/2211.10438v7#S3)
 
-整数乘加通常需要更宽的 accumulator，随后再应用 scale 并转换到输出 dtype；准确的 accumulator、rounding 和 saturation 规则由 kernel contract 决定。
-
-Q/DQ 节点只是语义，不保证性能。优化器需要把它们与 GEMM、bias、activation 或 residual epilogue 融合。如果实际执行变成：
+需要分清**语义图与执行性能**：Q/DQ 节点只声明了数值语义，推理编译器必须把 Q/DQ 与矩阵乘、偏置、残差融合起来才能跑出加速。如果底层实际执行退化成了：
 
 ```text
 INT8 weight → dequantize to BF16 → BF16 GEMM
 ```
 
-那么只有权重存储可能变小，并没有使用 INT8 Tensor Core。若又单独 launch activation quantization 和 output dequantization，端到端速度甚至可能更差。
+那么只剩权重显存变小，完全没有吃到 INT8 Tensor Core 的算力红利；若再加上未融合的独立激活量化/反量化 kernel，端到端延迟反而可能变慢。核验是否命中真 INT8 路径，应直接检查推理引擎的算子日志或 GPU profiler 中的 kernel 名称。
 
-确认计算路径时，应查看 runtime engine、kernel 名称或 profiler trace，而不是只检查 checkpoint dtype。
+这里也值得区分官方仓库中的两套代码产物：
 
-一个具体区别来自官方仓库。固定 commit `c61476d728e42ae0d8a35e7e78494edcac3237b5` 的 `fake_quant.py` 在浮点 buffer 上执行 round 与重建，`W8A8Linear.forward` 再调用浮点 `F.linear`。它适合分析量化误差，不是已经实现 packed INT8 kernel 的性能程序。[固定版本 fake_quant.py](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/fake_quant.py)
-
-但不能反过来概括为“论文的 PyTorch 实现只是 fake quant”。论文 §5.1 明确说明，PyTorch/Hugging Face 与 FasterTransformer 两个性能 backend 都用 CUTLASS INT8 GEMM 实现 Linear 和 BMM。误差模拟脚本与真实性能路径是不同产物，不能因为框架名字相同就混为一谈。[论文 v7 Implementation](https://arxiv.org/html/2211.10438v7#S5.SS1)
+- **误差模拟脚本**：固定 commit `c61476d728e42ae0d8a35e7e78494edcac3237b5` 里的 `fake_quant.py` 在浮点张量上执行舍入与反量化，`W8A8Linear.forward` 随后调用浮点 `F.linear`，定位是快速评测量化精度，不包含打包的 INT8 kernel；[固定版本 fake_quant.py](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/fake_quant.py)
+- **真实高性能后端**：论文 §5.1 明确说明，其 PyTorch/Hugging Face 与 FasterTransformer 两个推理后端均采用 **CUTLASS INT8 GEMM** 实现线性层与批量矩阵乘（BMM）。二者目的不同，切忌因为同在 PyTorch 下就把模拟脚本的耗时当成真实 W8A8 性能。[论文 v7 Implementation](https://arxiv.org/html/2211.10438v7#S5.SS1)
 
 ## W8A8 的内存收益应该怎样算
 
-单看 dense weights：
+单看稠密线性层的权重显存：
 
 ```text
 BF16: 2 bytes / parameter
 INT8: 1 byte / parameter + scales and metadata
 ```
 
-因此权重主体接近减半，但不能直接宣称整个服务显存减半。总显存还包括：
+权重主体显存几乎减半，但在真实线上推理中，总显存账单由七大块共同组成：
 
 ```text
 model weights
@@ -424,80 +415,70 @@ model weights
 + communication buffers
 ```
 
-SmoothQuant 不会自动压缩 KV Cache。若服务主要受长上下文 KV 容量限制，W8A8 权重节省对最大并发的提升会小于权重占主导的短上下文场景。
-
-Activation 是否常驻 INT8 也取决于 graph。若每层 GEMM 后马上转回 BF16，主要收益来自 GEMM 输入和 weight；若算子链能够保留低精度并融合，才可能进一步减少 activation 带宽。
+SmoothQuant 针对的是线性层权重与激活，**不会自动量化 KV Cache**。在短上下文、权重占大头的场景里，显存释放非常可观；而在超长上下文、KV Cache 占主导的服务中，权重减半对最大并发数的撬动幅度则会相对有限。至于激活值在层间传递的显存带宽能否减少，取决于计算图是否让低精度结果尽量保留在融合算子内部，而不是每层 GEMM 结束后立刻全量写回 BF16。
 
 ## Prefill 与 Decode 的收益为什么不同
 
-Prefill 通常有较大的 $$M$$ 维，GEMM 更接近 compute-bound。目标 GPU 的 INT8 Tensor Core 吞吐、shape、并行切分和融合都合适时，W8A8 更容易产生计算吞吐收益。
+从硬件瓶颈视角看，W8A8 在两个推理阶段的收益机制截然不同：
 
-Decode 的 batch 较小时，矩阵乘经常更受 weight memory bandwidth 限制。INT8 权重比 BF16 小约一半，理论上有带宽优势；但在线 activation reduction、quantize、scale 读取、kernel launch 和调度延迟可能占据更大比例。
+- **Prefill（首字预填充）**：输入 token 行数 $$M$$ 很大，矩阵乘接近**计算受限（compute-bound）**。只要 GPU 的 INT8 Tensor Core 算力充沛、矩阵维度与算子融合匹配，W8A8 更容易兑现显著的计算提速。
+- **Decode（逐字生成）**：小 batch 下每步行数 $$M$$ 很小，瓶颈转向**权重显存带宽**。INT8 权重读取量比 BF16 少约一半，理论上有利于压低单步延迟，但在线激活统计、量化编码、kernel 启动和调度等固定开销在小矩阵上的占比也会被放大。
 
-因此应分别报告：
+因此，评估 W8A8 线上收益时，应拆开报告以下指标，避免用离线大 batch 吞吐掩盖在线固定开销：
 
-- Prefill latency 与 TTFT；
-- Decode step latency 与 TPOT；
-- 不同 batch / sequence bucket 的 tokens/s；
-- 在同一延迟 SLO 下的 goodput；
-- quantize、GEMM、epilogue 各自的时间。
-
-只报告一个大 batch 离线吞吐，会掩盖真实在线请求中的固定开销。
+- Prefill 延迟与首字延迟（TTFT）；
+- Decode 单步延迟与单 token 生成延迟（TPOT）；
+- 不同 batch 与序列长度分桶下的 tokens/s；
+- 同一延迟服务等级目标（SLO）下的有效吞吐（goodput）；
+- 量化、GEMM 与 epilogue 各自的时间拆解。
 
 ## Tensor Parallel 与分片之后还等价吗
 
-量化 artifact 要与并行分片的轴一致。若 weight 先 SmoothQuant、再 INT8 quantize、再 tensor-parallel shard，部署端必须以同一顺序解释 smoothing factors、quantization scales 和 packed layout。
+进入多卡张量并行（Tensor Parallel，TP）部署后，离线平滑、权重 INT8 量化与多卡分片的**顺序和切分轴**必须与推理端严丝合缝。常见隐患集中在六处：
 
-常见风险包括：
+- 导出端与推理端对权重是否转置（$$K\times N$$ vs $$N\times K$$）的约定不一致；
+- 沿输入通道定义的平滑因子在列并行（column-parallel）或行并行（row-parallel）切分时切错轴；
+- per-channel 权重 scale 未随权重分片同步切分；
+- 对齐填充（padding）隐藏维后，未同步扩展或清零对应元数据；
+- 在 AllReduce / ReduceScatter 集合通信前后重复执行反量化或重量化；
+- 部分 rank 命中 INT8 kernel，另一些 rank 因形状不对齐悄悄回退浮点。
 
-- exporter 与 runtime 对 weight 转置约定不同；
-- input-channel smoothing factors 在 column/row parallel 中切错轴；
-- per-channel weight scales 没随 shard 一起切分；
-- padding 后的 hidden dimension 未同步处理 metadata；
-- AllReduce/ReduceScatter 前后错误地重复 dequant 或 requant；
-- 某些 rank 走 INT8，另一些因 shape 不支持而 fallback。
-
-最低限度要在单卡 reference、每个 shard 的局部输出、collective 后的完整输出三个层面比较误差。
+上线前至少应在三个层面逐一核对数值误差：单卡参考输出、每个分片的局部输出，以及跨卡集合通信汇聚后的完整输出。
 
 ## SmoothQuant、FP8 与 AWQ 的边界
 
-三者都在解决低精度推理，但执行契约不同：
+三者都是主流低精度推理方案，但切入点与执行契约各不相同：
 
-| 方法 | 典型路径 | Activation | 核心问题 | 主要收益 |
+| 方法 | 典型路径 | Activation | 核心思路 | 主要收益 |
 | --- | --- | --- | --- | --- |
-| SmoothQuant | W8A8 INT8 | INT8 | 把 activation outlier 迁移到 weight | 权重容量、带宽与原生 INT8 GEMM |
-| FP8 | FP8 weight + FP8 activation | FP8 | 用浮点编码、scale recipe 覆盖动态范围 | FP8 Tensor Core 计算与较低带宽 |
-| AWQ | W4A16 | BF16/FP16 | 用 activation 判断哪些 weights 更需保护 | 更强的权重压缩，常偏向 Decode 带宽 |
+| SmoothQuant | W8A8 INT8 | INT8 | 通过等价通道缩放将激活异常值迁移给权重 | 权重减半、激活降带宽与原生 INT8 GEMM |
+| FP8 | FP8 weight + FP8 activation | FP8 | 借助浮点指数位与动态/分块 scale 覆盖宽动态范围 | FP8 Tensor Core 算力与低访存带宽 |
+| AWQ | W4A16 | BF16/FP16 | 利用激活统计识别并保护关键权重通道 | 更极致的权重显存与 Decode 带宽压缩 |
 
-SmoothQuant 的 activation-aware 体现在重塑 activation/weight 分布，并在运行时量化 activation；AWQ 的 activation-aware 主要用于离线判断 weight importance，典型 W4A16 路径并不把 activation 量化到 INT4。
-
-FP8 有指数，较容易容纳跨数量级数值；INT8 是等距格点，依赖 smoothing 与 scale granularity 缓解 outlier。FP8 是否优于 INT8 仍取决于硬件代际、kernel、模型质量和部署目标。
+对比细节清晰地划出了适用边界：SmoothQuant 与 AWQ 都“激活感知”，但前者用激活统计重塑两侧分布并在线量化激活，后者在典型 W4A16 路径中保留高精度激活，只借激活统计指导 4-bit 权重的保护；而 FP8 凭借内置指数位天生更容易跨越数量级，INT8 则是等距格点，更依赖平滑与尺度粒度缓解异常值。最终选哪条路线，仍取决于目标 GPU 架构、算子库成熟度与业务 SLA。
 
 ## 分开验证变换误差与量化误差
 
-SmoothQuant 有一个特别有用的诊断顺序：先关掉量化，仅比较 folding 前后的高精度输出。若 gamma、beta、分叉 consumer 或 scale 轴有一处不匹配，此时就会暴露；不应通过修改 alpha 来掩盖 graph rewrite 错误。
+排查 SmoothQuant 精度问题，有一套事半功倍的四步诊断流水线：
 
-只有变换对齐后，才用 Q/DQ 参考比较不同 alpha、范围统计与 activation recipe。逐层记录 rounding、saturation、zero rate 和输出误差，可以区分是迁移过多损伤了 weight，还是 activation 仍被少数通道主导。校准集外的长序列、领域输入和结构化 prompt 需要单独观察，不能只看样本内平均指标。
-
-接着将相同参数交给真实 INT8 kernel，对齐 codes、scale 广播、累加、padding 和输出转换。这里的比较对象不是原始 BF16，而是选定数值合同下的 Q/DQ reference；否则很容易把本来就存在的量化误差和 kernel 实现错误混为一谈。
-
-最后才把变化放回完整模型，观察 perplexity、代码、数学、多语言、长上下文与结构化输出等具体任务。某个局部误差下降不保证任务质量单调上升，某个平均分不变也不保证长尾请求没有退化。
+1. **关掉量化，先验图折叠**：仅对比离线平滑/折叠前后的高精度浮点输出。只要 $$\gamma/\beta$$、共享分支或缩放轴有一处对不上，这一步就会立刻暴露——千万不要试图靠调 $$\alpha$$ 去掩盖图改写错误。
+2. **开启浮点 Q/DQ，选定 recipe**：确认折叠无误后，再在 Q/DQ 模拟下对比不同 $$\alpha$$、统计策略与激活配置（O1/O2/O3），逐层记录舍入误差、饱和率与归零率，并把长序列、跨领域与结构化 prompt 单独拿出来测，分清瓶颈是“迁移过头伤了权重”还是“激活仍被少数通道主导”。
+3. **对齐真实 INT8 kernel**：把同一套参数喂给真实 GPU kernel，**以选定数值契约下的 Q/DQ 参考（而非原始 BF16）为对照基准**，逐项验证编码、scale 广播、累加与 padding，把“量化固有误差”与“kernel 实现 bug”彻底剥离。
+4. **回到完整端到端任务**：检验困惑度（perplexity）以及代码、数学、多语言、长上下文和结构化输出等真实业务任务，重点排查长尾请求退化。
 
 ## 保存变换状态而不只保存 INT8 权重
 
-一份可复现的 SmoothQuant artifact 至少要能回答：基座和 calibration 来自哪个版本，采用什么 alpha、统计与零通道 clamp，哪些 norm/linear 参数已经完成 folding，以及 activation 选用 O1/O2/O3 还是其他 recipe。
+一份可复现、可安全部署的 SmoothQuant 产物（artifact），除了 INT8 权重和 scale，还必须明确记录**变换状态**：基座模型与校准集版本、选用的 $$\alpha$$ 与零通道 clamp 规则、激活配置（O1/O2/O3 等），以及**哪些前序归一化/线性层参数已经完成离线折叠**。
 
-“是否已经 fold”尤其重要。若权重与 norm 已被变换，加载时又根据同一组 smoothing factors 再变换一遍，就会重复改写。相反，若只发布平滑后的权重，却没有对应前序参数，也不能恢复原来的等价关系。
-
-随后才是编码与执行合同：weight/activation 各自的粒度、scale 方向与精度、zero point、rounding、packing 版本，以及 TP 分片和目标 kernel。相同的 W8A8 名称不能代替这些信息。性能检查也应包含统计、量化与合并后的完整单层，再回到真实 Prefill/Decode 流量，而不是把单个整数 matmul 的时间当作服务加速。
+“是否已经完成折叠”这一标记至关重要：如果权重和 LayerNorm 已经离线改写过，加载时推理引擎却拿着同一组平滑因子再折一遍，就会把模型改坏；反过来，若只导出平滑后的权重却忘了同步导出改写后的前序参数，等价关系同样失效。除此之外，权重与激活各自的粒度、scale 乘除方向与精度、零点、舍入规则、打包格式和 TP 分片约定也都要随产物一并固化。
 
 ## 小结
 
-SmoothQuant 的核心不是“把异常值消掉”，而是利用线性层的通道缩放不变性，让 activation 和 weight 在有限整数格点上分摊误差。alpha 管理的是范围统计的平衡，并不直接指定某个可保证的模型精度。
+SmoothQuant 的精髓不在于“把异常值抹掉”，而是巧用线性层的通道缩放恒等式，把原本全压在激活侧的量化难度平滑分摊到权重侧，让有限的 INT8 整数格点物尽其用。超参数 $$\alpha$$ 调控的是两侧幅值范围的平衡点，最优取值需由目标模型与硬件实测敲定。
 
-数学等价性、参数 folding 和真实 W8A8 是三个连续但不同的环节。先把共享 consumer、gamma/beta 与输入轴改写正确，再选择编码和运行时粒度，最后让真实 kernel 消费 INT8 operands，才构成完整路径。
+工程落地必须按顺序打通三道关卡：先在浮点域验证共享分支、$$\gamma/\beta$$ 与归约轴的等价折叠，再选定合适的编码与激活量化粒度，最后确保底层 kernel 真正以融合方式执行 INT8×INT8 矩阵乘。
 
-W8A8 把 weight 与 activation 都压到 8-bit，适合与原生 INT8 矩阵乘结合。[AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 用 activation 统计保护低比特权重，而 [W4A8]({% post_url 2026-08-04-w4a8-progressive-quantization-kernel %}) 进一步讨论 INT4 存储怎样供应 INT8 计算。阅读时应继续区分“权重占几个 bit”和“乘法使用什么精度”。
+W8A8 把权重与激活同时压到 8 bit，主打原生 INT8 计算；接下来的 [AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 将进一步把权重压到 4 bit（W4A16），而 [W4A8]({% post_url 2026-08-04-w4a8-progressive-quantization-kernel %}) 则探索如何用 4-bit 权重存储去高效喂给 8-bit 矩阵乘指令。阅读后续两篇时，不妨始终把“权重存储位宽”与“矩阵乘操作数精度”分开对照。
 
 ## 参考资料
 

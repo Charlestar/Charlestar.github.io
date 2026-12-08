@@ -3,7 +3,7 @@ layout: post
 title: "FlashAttention：IO-aware 的精确注意力"
 subtitle: "从在线 Softmax 到 GPU 分块流水线"
 date: 2026-03-17
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: attention-long-context
@@ -35,7 +35,7 @@ $$
 
 可以把 Query 理解成当前 token 提出的问题，Key 是每个 token 的索引，Value 是被汇总的内容。$S_{ij}$ 表示第 $i$ 个 Query 与第 $j$ 个 Key 的匹配程度，Softmax 将一整行分数归一化成权重，最后用这些权重对 Value 求和。
 
-如果序列只有 4 个 token，$S$ 和 $P$ 都只是 4×4；当 $N=4096$ 时，每个矩阵已有约 1678 万个元素。对 batch、多头和多层模型，保存这些中间结果的成本会迅速放大。
+如果序列只有 4 个 token，$S$ 和 $P$ 都只是 $4 \times 4$；当 $N=4096$ 时，单个矩阵就包含 $4096^2 = 16{,}777{,}216$（约 1678 万）个元素——按 FP16/BF16（每元素 2 字节）计算，单头单个矩阵就要占 32 MiB。若 batch size 为 4、包含 32 个头，仅这一层同时保存 $S$ 和 $P$ 就会消耗 $2 \times 4 \times 32 \times 32\text{ MiB} = 8\text{ GiB}$ 显存，且随序列长度呈平方级放大。
 
 朴素 GPU 实现往往对应三组 kernel：
 
@@ -49,7 +49,7 @@ Q @ K.T  ──► 将 S 写入 HBM
                读取 P 和 V，计算 P @ V
 ```
 
-HBM 是 GPU 上容量较大的全局显存；寄存器和 shared memory 容量更小，但离计算单元更近、带宽更高。上面的流程让 $N\times N$ 数据在 HBM 中往返，许多时间不是花在乘加运算上，而是等待数据。
+这里涉及 GPU 内部两类差距悬殊的存储层级：**HBM（High Bandwidth Memory，高带宽显存）**是容量达数十 GB 的全局显存，但离计算单元较远；**片上 SRAM**（包括寄存器和共享内存 shared memory）容量极小（全卡合计通常仅几十 MB，分到每个计算核心只有几十至上百 KB），却紧贴计算单元、访问带宽比 HBM 高出一个数量级。上面的朴素流程让巨大的 $N\times N$ 矩阵在 HBM 中反复往返，大量时间并非花在乘加运算上，而是卡在等待数据搬运。
 
 ## 计算瓶颈为什么由 IO 决定
 
@@ -66,10 +66,10 @@ FlashAttention 的思路类似在厨房里一次取来本轮需要的食材，�
 
 具体做法是：
 
-1. 将 $Q$ 按行分块，将 $K, V$ 按序列维分块；
-2. 把当前块搬入 SRAM/shared memory 或寄存器；
-3. 计算局部 score、Softmax 统计量和输出累积；
-4. 避免把完整 score/probability 写回 HBM，只维护输出与少量归一化信息。具体循环顺序仍可能把中间输出累积读写 HBM；“不物化完整注意力矩阵”不等于任何版本都只写一次输出。
+1. 将 $Q$ 按行（序列维）分块，将 $K, V$ 也沿序列维分块；
+2. 把当前块搬入片上 SRAM（shared memory 与寄存器）；
+3. 在片上连续完成局部 score 计算、Softmax 统计量更新与输出累积；
+4. 避免把 $N \times N$ 的完整 score 或 probability 矩阵写回 HBM，只在显存中维护输出与每行少量归一化信息。
 
 困难在于 Softmax 必须看到整行数据。一个 Query 行可能跨越多个 KV 块，不能分别对每个块做 Softmax 后直接拼起来。
 
@@ -91,40 +91,53 @@ $$
 \ell=\sum_{j\in \text{old}}e^{x_j-m}
 $$
 
-新块最大值为 $m_b$，相对于它的指数和为 $\ell_b$。合并后的最大值与指数和为：
+新块最大值为 $m_b$，相对于它的指数和为 $\ell_b = \sum_{j \in \text{new}} e^{x_j - m_b}$。合并后的全局最大值与指数和为：
 
 $$
-m' = \max(m,m_b)
+m' = \max(m, m_b)
 $$
 
 $$
 \ell' = e^{m-m'}\ell + e^{m_b-m'}\ell_b
 $$
 
-两个指数因子把旧块和新块都换算到共同基准 $m'$。输出累积也用同样方式缩放，因此不需要保存此前的全部 score。
+两个指数缩放因子 $$e^{m-m'}$$ 和 $$e^{m_b-m'}$$ 把旧块和新块统一换算到了共同基准 $$m'$$ 下。输出累积也遵循完全相同的代数结构：设已处理部分对 Value 的**未归一化**加权和为 $$\tilde o = \sum_{j \in \text{old}} e^{x_j - m} v_j$$，新块在公共基准 $$m'$$ 下的贡献为 $$\sum_{j \in \text{new}} e^{x_j - m'} v_j$$，则合并后的未归一化输出为：
 
-例如第一块分数是 $[1,2]$，第二块是 $[3,4]$。第一块可以用 $m=2$ 保存统计量；读到第二块后，全局最大值变成 4，第一块对应的指数和乘上 $e^{2-4}$ 即可。若先分别对两块归一化，每块权重之和都会变成 1，之后已经无法知道两块之间谁更重要。
+$$
+\tilde o' = e^{m-m'}\tilde o + \sum_{j \in \text{new}} e^{x_j - m'} v_j
+$$
+
+由于分子 $\tilde o$ 与分母 $\ell$ 始终共享同一基准 $m$，等遍历完所有块之后再统一执行一次除法 $o = \tilde o / \ell$，即可得到与全局 Softmax 严格一致的输出，中途无需保留此前的任何 score。
+
+用一个具体数字验证这个性质：假设第一块分数是 $$[1, 2]$$，第二块是 $$[3, 4]$$。处理完第一块时，局部最大值 $$m_1 = 2$$，指数和 $$\ell_1 = e^{1-2} + e^{2-2} = e^{-1} + e^{0}$$；读到第二块后，局部最大值 $$m_2 = 4$$，指数和 $$\ell_2 = e^{-1} + e^{0}$$。合并时新基准为 $$m' = \max(2, 4) = 4$$，将旧统计量乘以 $$e^{2-4} = e^{-2}$$ 再相加：
+
+$$
+\ell' = e^{-2}(e^{-1} + e^{0}) + e^{0}(e^{-1} + e^{0}) = e^{-3} + e^{-2} + e^{-1} + e^{0}
+$$
+
+这与把 $[1, 2, 3, 4]$ 拼在一起一次性计算的结果完全恒等。相反，若先分别对两块做归一化，每块权重之和都会变成 1，丢失了各自相对基准的幅度信息，之后便无法再合并还原。
 
 ## 分块算法的完整数据流
 
-对一个 Query block，算法依次遍历 KV blocks，并为每个 Query 行维护：
+对一个 Query block，算法依次遍历 KV blocks，并为每个 Query 行维护三项片上状态：
 
 - 当前最大值 $m_i$；
 - 当前指数和 $\ell_i$；
-- 尚未除以 $\ell_i$ 的输出累积 $o_i$。
+- 尚未除以 $\ell_i$ 的输出累积 $\tilde o_i$。
 
-下面用 Q-major 循环说明合并原理，并对每行的空 KV 块单独处理；这是教学变体，不是原始 FlashAttention-1 的 KV-major Algorithm 1 的逐行翻译：
+为了最直观地展示在线 Softmax 的合并过程，下面采用以 $Q$ 块为外层循环（Q-major）的伪代码（其中 `scale` $= 1/\sqrt{d}$）。在这种顺序下，每个 $Q$ 块在片上遍历完所有 $K/V$ 块后再一次性写出 $O$ 块，这也是 FlashAttention-2 采用的循环顺序；而原始 FlashAttention-1 论文的 Algorithm 1 以 $K/V$ 为外层循环、$Q$ 为内层循环，在切换不同 $K/V$ 块时仍需把中间的 $O, m, \ell$ 在 HBM 与片上之间反复读写，但两种顺序都彻底避免了将 $O(N^2)$ 注意力矩阵写入 HBM：
 
 ```text
+# scale = 1 / sqrt(d)
 for each Q block:
-    load Q block
+    load Q_block from HBM to SRAM
     m = -inf
     l = 0
     o = 0
 
     for each K/V block:
-        load K and V block
-        s = Q_block @ K_block.T * scale
+        load K_block and V_block from HBM to SRAM
+        s = (Q_block @ K_block.T) * scale
         apply mask to s
 
         for each query row i:
@@ -140,12 +153,12 @@ for each Q block:
 
     for each query row i:
         O_block[i] = o[i] / l[i] if l[i] > 0 else 0
-    write O_block
+    write O_block to HBM
 ```
 
-这里假定合法位置的 score 为有限值。空块不能直接计算 `exp(-inf - (-inf))`，否则会产生 NaN；整行没有合法 Key 时，数学上的 Softmax 分母为零，未定义。伪代码明确采用输出零向量的接口约定，实际使用前还应核对后端对全 mask 行的处理。
+这里有两个数值边界值得注意（前提是有效位置的 score 与 $V$ 均为有限值）：第一，当某行在当前 tile 中没有合法 Key 时，不能盲目计算 `exp(-inf - (-inf))`，否则会产生 `NaN`，因此需要直接跳过该空块，并在首个有效块到来时将旧状态缩放系数 `alpha` 置零；第二，若整行在全部 KV 块中都没有合法 Key，数学上 Softmax 分母为零而无定义，上述伪代码按主流后端常见约定输出零向量，工程落地时仍应核对具体框架对全 mask 行的行为约定。
 
-真实 kernel 会把矩阵乘法、mask、位置偏置、dropout、归一化与数据搬运进一步融合。tile 尺寸也不是越大越好：块太小会增加循环与调度开销，块太大则可能超过 shared memory 或寄存器容量，降低 occupancy。实现需要根据 head dimension、dtype、GPU 架构和 mask 类型选择布局。
+真实 kernel 会把矩阵乘法、mask、位置偏置、dropout、归一化与数据搬运进一步融合。tile 尺寸也不是越大越好：块太小会增加循环与调度开销，块太大则可能超过 shared memory 或寄存器容量，降低线程占用率（occupancy，即每个流多处理器上实际活跃 warp 数占硬件上限的比例）。实现需要根据 head dimension、dtype、GPU 架构和 mask 类型选择布局。
 
 ### 因果掩码带来的额外机会
 
@@ -157,7 +170,7 @@ for each Q block:
 
 训练时，反向传播需要 Softmax probability 等中间信息。朴素实现会在 forward 保存 $N\times N$ 的 $P$，以便 backward 使用。
 
-FlashAttention 在 forward 只保存输出 $O$ 和每行的归一化统计量；backward 再按块重算局部的 $S$ 与 $P$。这是一种有意识的取舍：
+FlashAttention 在 forward 只保存输出 $O$ 和每行 $O(1)$ 个归一化统计量（如 $m, \ell$，后续版本进一步合并为单个 logsumexp 标量），总计仅占 $O(N)$ 额外显存；backward 再按块重算局部的 $S$ 与 $P$。这是一种有意识的取舍：
 
 ```text
 少量额外矩阵计算
@@ -177,7 +190,7 @@ $$
 \text{time complexity}=O(N^2d)
 $$
 
-它避免在 HBM 中保存完整 $S$ 和 $P$，使额外显存占用随序列长度近似线性增长。论文还从 IO complexity 角度分析了 SRAM 大小时的 HBM 访问量。
+它避免在 HBM 中保存完整 $S$ 和 $P$，使额外显存占用从 $O(N^2)$ 降为随序列长度线性增长的 $O(N)$。从 IO 复杂度来看，设单个计算单元可用的片上 SRAM 容量为 $M$（以元素个数计），标准注意力需要 $\Theta(Nd + N^2)$ 次 HBM 访问，而 FlashAttention 将其降至 $\Theta(N^2 d^2 M^{-1})$。当 $d=64$（$d^2=4096$）、每块流多处理器可用 SRAM 约 100 KB（约 5 万个 FP16 元素）时，$M / d^2$ 超过一个数量级，HBM 读写量因此大幅减少。
 
 因此需要区分三种说法：
 
@@ -215,9 +228,9 @@ LLM 推理分为两个形状差异很大的阶段。
 
 **Prefill** 一次处理提示词中的许多 Query，$Q, K, V$ 都较长，矩阵规模足以发挥 Tensor Core 与 tiling 的效率，避免 $N^2$ 中间张量也非常重要。
 
-**Decode** 每轮通常只产生一个新 Query，却要读取全部历史 KV Cache。单请求的 $Q$ 很短，问题更偏向内存带宽和并行度不足。Serving 引擎会通过 continuous batching，把多个请求组织在一起，并可能选择 paged、split-KV 等专用 decode kernel。
+**Decode** 每轮通常只产生一个新 Query，却要读取全部历史 KV Cache。单请求的 $Q$ 很短，问题更偏向内存带宽和并行度不足。Serving 引擎会通过连续批处理（continuous batching），把多个请求动态组织在一起，并可能选择分页（paged）或沿 KV 维切分并行（split-KV）的专用 decode kernel。
 
-所以，“FlashAttention 在训练中很快”不能直接推出“单请求 decode 也按相同比例加速”。应分别测量 prefill latency、time per output token 和端到端吞吐。
+所以，“FlashAttention 在训练中很快”不能直接推出“单请求 decode 也按相同比例加速”。应分别测量 prefill latency、单 token 生成延迟（time per output token，TPOT）和端到端吞吐。
 
 ## 在 PyTorch 中使用和确认后端
 
@@ -283,7 +296,7 @@ torch.cuda.synchronize()
 print("average ms:", starter.elapsed_time(ender) / 100)
 ```
 
-只测一个 $N$ 不足以支持结论。至少扫描序列长度、batch、head 数、head dimension、dtype 和 mask；同时记录峰值显存，并确认没有因为不支持的 shape 回退到 math backend。最终还要回到模型端到端指标，因为 Attention 之外的 MLP、通信和 KV Cache 管理也可能成为瓶颈。
+只测一个 $N$ 不足以支持结论。至少扫描序列长度、batch、head 数、head dimension、dtype 和 mask；同时记录峰值显存，并确认没有因为不支持的 shape 回退到未融合的朴素数学实现（math backend）。最终还要回到模型端到端指标，因为 Attention 之外的 MLP、通信和 KV Cache 管理也可能成为瓶颈。
 
 ## 小结
 

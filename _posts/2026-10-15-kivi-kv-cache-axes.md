@@ -3,7 +3,7 @@ layout: post
 title: "KIVI：Key 和 Value 为什么选择不同的量化轴"
 subtitle: "从 2-bit 分组误差到 residual buffer、混合缓存注意力与真实容量预算"
 date: 2026-10-15
-last_modified_at: 2026-10-15
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-quantization
@@ -13,46 +13,48 @@ mathjax: true
 tags: [模型量化, KV Cache, LLM推理]
 ---
 
-权重量化压缩的是模型参数，KV Cache 量化压缩的则是每个请求持续增长的历史状态。一个模型的权重已经降到 4-bit，并不意味着长上下文也能低成本运行：每生成一个 token，Attention 仍要读取这个请求在各层积累的 Key 和 Value。上下文变长、并发提高之后，这部分容量和读取流量会越来越重要。
+权重量化压缩的是静态的模型参数，而 KV Cache 量化压缩的是推理过程中每个请求不断膨胀的历史状态。即便模型权重已经压到 4-bit，长上下文和高并发依然容易撑爆显存：在自回归解码（decode）阶段，每生成一个新 token，Attention 都要从头到尾读取前面所有层积累的 Key 和 Value，显存容量与读取带宽很快就会成为主瓶颈。
 
-KIVI 在 2024 年提出的方案不是删掉一部分历史 token，而是用很低的位宽表示历史 KV，同时保留一小段高精度状态。它最有辨识度的选择是：**Key 按通道量化，Value 按 token 量化。** 两者在缓存中看起来形状相同，为什么不能直接复用同一套分组方式？答案需要同时看数值分布、Attention 中的计算位置，以及缓存逐 token 增长时的状态变化。
+2024 年提出的 KIVI 选择了一条不丢弃历史 token 的路线：把大部分历史 KV 压到极低的 2-bit，同时只在末尾保留一小段高精度残留窗口（residual buffer）。它最核心、也最反直觉的设计决策是：**Key 按通道（per-channel）量化，Value 按 token（per-token）量化。**
 
-## 1. Key 改变注意力分布 Value 改变加权内容
+明明在显存里 Key 和 Value 的张量形状一模一样，为什么不能套用同一套分组方式？要回答这个问题，必须同时看清三件事：数值异常值分布在不同维度上、Key 与 Value 在 Attention 公式里扮演的角色不同，以及流式解码时缓存沿时间轴不断增长的工程约束。
 
-先只看一个 head，省略 batch 和层编号。已有 $$T$$ 个可见 token，每个 head 有 $$D$$ 个通道：
+## 1. Key 改变注意力分布，Value 改变加权内容
+
+先聚焦到单个注意力头（head），省去 batch 和层索引。假设当前已有 $$T$$ 个可见历史 token，每个头的通道维（head dimension）为 $$D$$，缓存张量与当前步的查询向量为：
 
 $$
 K,V\in\mathbb R^{T\times D},\qquad q\in\mathbb R^{1\times D}.
 $$
 
-一次 decode 的 Attention 可以写为：
+单步 decode 的注意力计算可以拆成三步：
 
 $$
 s=\frac{qK^T}{\sqrt D},\qquad
 p=\operatorname{softmax}(s),\qquad o=pV.
 $$
 
-$$s$$ 是各 token 的 logits，$$p$$ 是总和为 1 的注意力权重，$$o$$ 是该 head 的输出。这里的 $$K$$ 表示实际进入点积的 Key；模型使用 RoPE 时，也要遵循其对应的旋转与缓存位置约定。
+其中 $$s\in\mathbb R^{1\times T}$$ 是各历史 token 的注意力打分（logits），$$p\in\mathbb R^{1\times T}$$ 是归一化后总和为 1 的注意力概率分布，$$o\in\mathbb R^{1\times D}$$ 是该头的输出。注意这里的 $$K$$ 指的是实际参与点积的 Key；若模型使用旋转位置编码（RoPE），$$K$$ 需按对应框架约定保持旋转前后的缓存语义一致。
 
-令量化重建后的缓存为 $$\widehat K=K+E_K$$、$$\widehat V=V+E_V$$。Key 误差首先进入 logits：
+现在把量化误差引入公式。记反量化重建后的缓存为 $$\widehat K=K+E_K$$、$$\widehat V=V+E_V$$，其中 $$E_K,E_V$$ 分别是 Key 和 Value 的量化误差。首先，Key 误差直接扰动注意力打分：
 
 $$
 \widehat s-s=\frac{qE_K^T}{\sqrt D}.
 $$
 
-它经过 softmax 后，会改变“关注哪些 token”。Value 则影响这些 token 提供的内容。记 $$\widehat p=\operatorname{softmax}(\widehat s)$$，输出误差有一个精确分解：
+打分再经过非线性的 softmax，就会改变模型“把注意力分给哪些历史 token”。而 Value 决定的则是被选中 token 贡献出的具体内容。记受扰动后的注意力分布为 $$\widehat p=\operatorname{softmax}(\widehat s)$$，最终输出误差满足一个精确的代数分解：
 
 $$
 \widehat o-o=(\widehat p-p)V+\widehat pE_V.
 $$
 
-第一项来自注意力分布改变，第二项来自用这个分布读取了近似的 Value。因此，单看 $$K$$、$$V$$ 各自的重建 MSE，不足以说明最终 Attention 输出的误差。例如 Key 误差若只是给所有 logits 加上同一个常数，softmax 会把这次统一平移抵消；而某个 Value token 即使只占整个矩阵的一小行，也可能恰好承载大部分注意力权重。
+第一项 $$(\widehat p-p)V$$ 源于注意力权重分错对象，第二项 $$\widehat pE_V$$ 源于读取了失真的 Value 内容。这一分解说明，孤立地看 $$K$$ 或 $$V$$ 各自的均方误差（MSE）并不足以判断 Attention 输出是否稳定：比如如果 Key 误差恰好给所有 token 的打分加上了同一个常数，softmax 的平移不变性会把它完全抵消；反过来，某个 Value 行即便在整个 $$T\times D$$ 矩阵里只占极小比例，只要它恰好拿走绝大部分注意力权重，它的一点误差就会被直接放大进输出。
 
-KIVI 根据所测模型的分布和实验发现，Key 有较稳定的通道异常值，而 Value 没有同样明显的模式；两者更合适的量化轴不同。这个观察是方法动机，不是“任何矩阵、任何任务中某种轴一定更优”的数学定理。[KIVI v2，§3.1–3.2](https://arxiv.org/html/2402.02750v2#S3.SS2)
+KIVI 对主流大语言模型（如 Llama 系列）的缓存分布做实证分析后发现了一个鲜明的分化规律：**Key 矩阵中往往有少数固定通道在几乎所有 token 上持续出现大幅异常值，而 Value 矩阵缺乏这种稳定的通道级异常模式，反而是不同 token 之间的整体幅值差异更为明显。** 这正是 KIVI 对 Key 和 Value 采取不同量化轴的出发点——它是顺应真实模型激活分布的经验设计，而非“对任意矩阵都成立”的普遍数学定理。[KIVI v2，§3.1–3.2](https://arxiv.org/html/2402.02750v2#S3.SS2)
 
 ## 2. 2-bit 量化保存的原点不是整数 zero point
 
-先把单个 group 的数值合同写清楚。对一组有限实数，KIVI 使用的 min-max 表示可以写为：
+进入轴选择对比前，先把单个量化分组（group）的数值定义写准确。对一组有限实数 $$\{x_i\}$$，KIVI 采用非对称 min-max 均匀量化：
 
 $$
 m=\min_i x_i,\qquad
@@ -64,24 +66,24 @@ c_i=\operatorname{RNE}\!\left(\frac{x_i-m}{\Delta}\right),\qquad
 \widehat x_i=m+\Delta c_i.
 $$
 
-当 $$b=2$$ 时，codes 是 $$0,1,2,3$$。论文将 $$m$$ 称为 zero-point，但这里它是**原数值单位下的浮点原点**，不是 [仿射量化基础]({% post_url 2026-10-15-quantization-numerical-foundations %}) 中以整数码为单位的 $$z$$。两种写法不能直接混用。
+其中 $$b$$ 是位宽，$$\operatorname{RNE}$$ 表示最近偶数舍入（Round-to-Nearest-Even，即中点向偶数格点舍入）。当 $$b=2$$ 时，$$2^b-1=3$$，离散编码 $$c_i$$ 只能取 $$0,1,2,3$$ 四个整数。需要特别留意术语差异：KIVI 论文沿用习惯把 $$m$$ 称作 zero-point，但在这里 $$m$$ 是**以原始浮点数值为单位的下界原点**，不同于 [仿射量化基础]({% post_url 2026-10-15-quantization-numerical-foundations %}) 中以整数码为单位的 $$z$$。
 
-例如一组范围是 $$[-1,1]$$，四个重建格点为 $$-1,-1/3,1/3,1$$，并没有精确的零格点。把 $$m$$ 换成整数 $$z$$ 而不改网格，会改变原来的量化规则；$$-m/\Delta$$ 也未必是整数。
+举个直观例子：对范围 $$[-1,1]$$ 做 2-bit 量化，$$m=-1,\ \Delta=2/3$$，四个重建格点是 $$-1,-1/3,1/3,1$$，网格里并不包含精确的 0（因为 $$-m/\Delta=1.5$$ 不是整数）。如果把浮点原点 $$m$$ 误换成整数零点 $$z$$ 而不调整公式，重建网格就会整体错位。
 
-如果整个 group 都相同，就会出现 $$\Delta=0$$。下面的 CPU 参考显式约定：常量组保存原点 $$m$$，令正步长为 1、codes 全为 0，准确重建这个常量。这是教学参考的特殊分支。固定版 `new_pack.py` 的相关路径直接计算差值再相除，没有相同的常量分支，不能把参考代码的处理自动视为所有真实 kernel 的行为。[固定版 new_pack.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/new_pack.py)
+当整个分组内所有元素完全相等时，$$\max_i x_i - m = 0$$，步长 $$\Delta$$ 会变成 0。下文 CPU 参考代码对此作了显式安全分支：常量组保存浮点原点 $$m$$，设步长为 1、所有编码为 0，从而无损还原该常量。需要说明，这是本文参考代码的防御性约定；官方固定版本 `new_pack.py` 的对应路径直接相减做除法，并未设置同类常量分支，阅读或迁移真实核函数时需单独核对零跨度输入的行为。[固定版 new_pack.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/new_pack.py)
 
-KIVI 的 asymmetric 包含两个需要分开的含义：数值上，每组使用自己的 min 和 max，不要求正负对称；策略上，Key 与 Value 采用不同量化轴。它不是把同一套对称 INT2 简单应用到全部缓存。
+顺便厘清 KIVI 标题中 “asymmetric（非对称）” 的双重含义：在**数值层面**，每组独立记录最小值和最大值，不要求区间关于 0 正负对称；在**策略层面**，Key 与 Value 选用截然不同的量化轴与缓存刷新机制。
 
 ## 3. 同一个大通道为什么会污染一整行
 
-在 $$T\times D$$ 的矩阵中，本文明确使用以下分组定义，避免只说“沿通道维”而产生歧义：
+提到“按通道”或“按 token”，在二维 $$T\times D$$ 缓存矩阵上最容易把“固定哪一维”和“沿哪一维凑够一组”说混。本文严格采用下表的切片定义（设每组含 $$G$$ 个元素）：
 
-| 缓存 | 共享一套参数的元素 | 固定什么 | 在哪一维收集 $$G$$ 个元素 |
+| 量化方式 | 共享一套 $$(m,\Delta)$$ 的元素切片 | 固定哪一维 | 沿哪一维收集 $$G$$ 个元素 |
 | --- | --- | --- | --- |
-| Key per-channel | $$K[t:t+G,d]$$ | 通道 $$d$$ | 时间轴上的连续 token |
-| Value per-token | $$V[t,d:d+G]$$ | token $$t$$ | 该 token 的连续通道 |
+| Key 按通道（per-channel） | $$K[t:t+G,\,d]$$ | 固定通道 $$d$$ | 沿时间轴收集 $$G$$ 个连续 token |
+| Value 按 token（per-token） | $$V[t,\,d:d+G]$$ | 固定 token $$t$$ | 沿通道轴收集 $$G$$ 个连续通道 |
 
-先构造一个 Key：
+用两个 $$4\times 4$$ 的极简矩阵就能看清两种轴为什么各有所长。先构造一个带有持续大通道（第 0 列约为 100）的 Key 矩阵：
 
 $$
 K=\begin{bmatrix}
@@ -92,13 +94,13 @@ K=\begin{bmatrix}
 \end{bmatrix}.
 $$
 
-如果每行的 4 个通道共享 2-bit 参数，第一行的最小值是 $$-1$$、最大值是 $$100$$，步长为 $$101/3$$。普通通道的 $$0$$ 和 $$1$$ 都会落到最低码，整行重建成 $$[100,-1,-1,-1]$$。一个大通道决定了整个 token 的数值范围。
+假设我们错误地对 Key 按 token（逐行）做 2-bit 量化：第一行 4 个通道共享一套参数，最小值 $$-1$$、最大值 $$100$$，步长一下子被拉宽到 $$101/3\approx 33.67$$。结果同一行里原本精细的普通通道数值 $$0$$ 和 $$1$$ 全被挤进最低码，整行崩塌成 $$[100,-1,-1,-1]$$——**一个异常大通道毁掉了同 token 的所有其余通道**。
 
-如果改为每列跨 4 个 token 共享参数，每列的范围都很窄。第一列用格点 $$100,101,102,103$$，第二列用格点 $$0,0.5,1,1.5$$，其余列也恰好落在自己的网格上。这一构造中，按通道量化可以完全重建 Key。
+换成按通道（逐列）跨 4 个 token 共享参数后，大通道被关进了自己的列里：第 0 列独立使用格点 $$100,101,102,103$$，第 1 列独立使用格点 $$0,0.5,1,1.5$$，其余两列也各自保有极窄的动态范围。在这个特意挑选的算例里，按通道量化甚至能无损还原整个 $$K$$。
 
-这里的“完全重建”来自特意选择的格点数值；真实模型当然不会都恰好落在格点上。它展示的是隔离机制：一个持续偏大的通道，不再把其他通道的步长一起拉粗。如果再取 $$q=[0,1,0,0]$$，原始 Attention 最大概率落在第二个 token，按 token 量化后却落在第四个；按通道重建则保持原分布。这样不仅看到了权重范围变化，也看到了它如何影响这次读取历史的决策。
+当然，真实模型权重与激活不会恰好踩在均匀格点上，这里的“零误差”旨在凸显隔离效应：持续偏大的通道不再拉宽其他通道的量化步长。再配一个查询向量 $$q=[0,1,0,0]$$（关注第 1 列）来观察注意力分布：原始矩阵的最高注意力落在第 2 个 token（索引 1）；按 token 量化后，最高注意力竟偏移到了第 4 个 token（索引 3）；按通道量化则完整保住了原始注意力排序。
 
-Value 还要考虑另一种污染。构造：
+再看另一面的 Value 矩阵，这里构造跨 token 幅值剧烈跳变的情形（第 0 行全为 $$-100$$，第 2 行全为 $$+100$$）：
 
 $$
 V=\begin{bmatrix}
@@ -109,13 +111,13 @@ V=\begin{bmatrix}
 \end{bmatrix},\qquad p=[0,1,0,0].
 $$
 
-这里人为给定 $$p$$，只为隔离 Value 误差，并不是声称某个有限的 Q/K softmax 恰好产生了这个 one-hot 分布。原输出是第二行 $$[1,0,1,0]$$。
+这里直接把注意力权重设为 one-hot 向量 $$p=[0,1,0,0]$$，以便把观察焦点隔离在 Value 误差上（实际有限 logits 经 softmax 后不会产生严格零概率，但高置信度注意力非常接近这一极端）。显然真实输出应为第二行 $$[1,0,1,0]$$。
 
-按 token 量化时，第二行独立使用 $$[0,1]$$ 的范围，可以准确表示。若改为每列跨 token 共用范围，其他两行的 $$-100$$、$$100$$ 会把步长拉到 $$200/3$$，第二行的元素全被重建成约 $$33.3333$$。完全没有被注意力选中的 token，反而决定了重要 token 的重建分辨率。
+如果对 Value 按 token（逐行）量化，第二行独立使用 $$[0,1]$$ 区间，能够精准重建 $$[1,0,1,0]$$。但如果改成按通道（逐列）跨 token 共享参数，另外两行毫无注意力权重的 $$-100$$ 和 $$+100$$ 会把每一列的步长撑到 $$200/3$$，导致第二行里的 $$1$$ 和 $$0$$ 全部被扭曲成 $$100/3\approx 33.3333$$——**完全没被注意到的无关 token，反而决定了关键 token 的重建分辨率。**
 
-这不是说 Value 没有异常值就可以随意量化，而是说：**按 token 分组，可以避免其他 token 的幅度直接决定本 token 的网格。** 一个 token 内部仍可能有难处理的分布，所以还需要分组与高精度残留，而不是只换一条轴就保证质量。
+由此可见，对 Value 按 token 分组的核心价值在于**切断无关历史 token 对当前重要 token 的幅值污染**。当然，单个 token 内部不同通道之间依然可能存在分布不均，所以 KIVI 仍需配合更细的通道分组 $$G$$ 和末尾高精度残留，而不是仅凭切换量化轴就能无条件保证质量。
 
-下面每行或每列的 4 个元素是一组，两种分组使用相同 group size。代码同时提供一个低位在前、每 byte 放 4 个 code 的教学 packing，并显式保存逻辑长度；它不是官方 INT32 artifact 布局。参考只处理有限、非空的规则小矩阵，拒绝不可表示的步长、非有限重建与中间结果；它不提供全动态范围高精度保证，也不承诺与 FP16/BF16 后端逐位相同。
+下面的纯标准库参考脚本以 $$G=4$$ 复现上述 Key、Value 对比，并附带一个“低位在前、每字节装 4 个 2-bit 编码”的教学打包函数（显式保存逻辑长度；注意这不同于官方基于 INT32 容器的物理打包布局）。参考函数聚焦于有限、非空的规则小矩阵，在步长不可表示或中间量非有限时直接抛出异常，用来透明核对分组数值逻辑（不替代 FP16/BF16 GPU 后端）。
 
 <!-- example: kivi-axes-and-2bit-reconstruction -->
 ```python
@@ -230,52 +232,64 @@ assert quantize_group([0.0] * 4)[3] == [0.0] * 4
 print("first-column codes:", codes)
 ```
 
-本例的矩阵尺寸完整成组。后面讨论真实流式缓存时，不足组的 Key 不会被当成一组随意量化；它们先留在 residual buffer 中。Value 则要求通道维能按目标格式分组或采用实现明确支持的补齐规则。
+上面的静态示例刚好凑齐了完整分组。一旦进入真实自回归生成的流式缓存，没凑够一组的新 Key 不会被勉强量化，而是先暂存在高精度残留区（residual buffer）里；Value 则因为每次到达都是完整的一行通道，只要头维度 $$D$$ 能按 $$G$$ 整除（或遵循后端约定的补齐规则）即可随时成组。
 
 ## 4. 时间分组带来了一个流式问题
 
-按 token 量化 Value 很自然：新 token 到来后，它的所有通道已经齐了，可以立即确定这一行的 min 和 max。但是 Key 按通道沿时间分组，新 token 的同组后续成员还没有出现。若每来一个 token 都重新量化整个历史，不仅重复计算，还会改变旧 codes 和参数，破坏稳定的追加布局。
+静态分析完量化轴，马上就会撞上一个工程难题：**decode 阶段 token 是一个一个冒出来的。**
 
-KIVI 因此把缓存分成两部分：已经封存的量化历史，以及尚未封存的高精度残留。这里的 full precision 是模型原有的 FP16/BF16 等浮点表示，并不意味着额外保存 FP32 或数学精确实数。
+对按 token 量化的 Value 来说，这毫不费力：新 token 刚算出来，它的全部 $$D$$ 个通道已经齐备，随时可以算出本行的最小、最大值并分组量化。但按通道量化的 Key 需要把时间轴上连续 $$G$$ 个 token 凑成一组——刚来的新 token，同组后面那几个 token 压根还没生成呢！如果每多生成一个 token 就把全部历史重新扫描、重新量化一遍，既浪费算力，又会不断推翻已写入显存的旧编码和参数，彻底破坏只追加（append-only）的缓存布局。
 
-要分清两个参数：$$G$$ 是量化 group size，$$R$$ 是 residual length。Key 的一个 group 是同通道的 $$G$$ 个连续 token；Value 的一个 group 是同 token 的 $$G$$ 个连续通道。$$R$$ 则控制残留状态的封存或保留策略，要求 Key 的 $$R$$ 能被 $$G$$ 整除，但 $$R$$ 不必等于 $$G$$。论文主要实验使用 $$G=32$$、$$R=128$$。[KIVI v2，§3.3 与 §4.1](https://arxiv.org/html/2402.02750v2#S3.SS3)
+KIVI 用一套**双区混合缓存**优雅地化解了这个矛盾：把每层的 Key 和 Value 各自拆成“已封存的 2-bit 量化历史”与“末尾的高精度浮点残留区”。这里的“高精度（full precision）”指的是模型原有的 FP16/BF16 推理精度，而非升格成 FP32。
 
-Key 的策略是攒满一段再整体封存：新 Key 追加到 residual；达到 $$R$$ 个 token 后，把这一段按每 $$G$$ 个 token 分组量化，接到历史后面，然后清空 Key residual。于是单 token decode **持久化之后**的残留长度会在 $$0$$ 到 $$R-1$$ 之间变化，不是始终保留最近 $$R$$ 个 Key。
+理解这套状态机，必须分清两个容易混淆的超参数：
+- **量化分组大小 $$G$$（group size）**：决定每多少个元素共享一套 $$(m,\Delta)$$。对 Key 是同一通道上连续 $$G$$ 个 token，对 Value 是同一 token 内连续 $$G$$ 个通道。
+- **残留窗口长度 $$R$$（residual length）**：控制高精度残留区的封存周期或保留上限。为了保证整段封存时刚好切出整数个 Key 分组，要求 $$R$$ 能被 $$G$$ 整除，但 $$R$$ 通常大于 $$G$$（例如论文主实验取 $$G=32,\ R=128$$）。[KIVI v2，§3.3 与 §4.1](https://arxiv.org/html/2402.02750v2#S3.SS3)
 
-Value 不需要等待时间上的同组数据，却仍为质量保留最近的一段浮点状态。它使用 FIFO：新 Value 加到末尾，长度超过 $$R$$ 后，把最老的一行按通道分组量化并移入历史。成熟状态下，持久化的 Value residual 长度为 $$R$$。
+由于两个张量成组所需的维度不同，它们的残留区刷新策略天生是不对称的：
 
-这两种策略并不对称。论文所说 Key 的平均高精度窗口约为 $$R/2$$，也不能读成每一步的最低保护长度。按刚才的持久化时点，在完整周期中均匀观察，长度平均值是 $$\left(R-1\right)/2$$，封存之后甚至可以是 0。
+```text
+Key（凑满整段再批量封存）：
+  新 K 追加进 residual → 长度满 R 时整段按每 G 个 token 分组量化并入历史 → residual 清空
+  ⇒ 持久化后的 Key residual 长度周期性在 0, 1, ..., R-1 之间锯齿波动
+
+Value（滑动窗口 FIFO）：
+  新 V 追加进 residual → 长度超过 R 时将最老的 1 行按每 G 个通道量化并入历史
+  ⇒ 预热满之后，持久化后的 Value residual 长度恒定保持为 R
+```
+
+这种不对称直接影响了对最近上下文的保护窗口：Value 始终稳稳保留最近 $$R$$ 个 token 的浮点状态；而 Key 在刚完成一次整段封存后，持久化残留区瞬间归零。论文提到的“Key 平均拥有约 $$R/2$$ 的高精度窗口”指的是长期平均值——更精确地说，在单 token decode 持久化后的完整周期里均匀采样（长度依次取 $$1,2,\ldots,R-1,0$$），平均长度是 $$(R-1)/2$$，绝不能误解为每一步都至少保留 $$R/2$$ 个浮点 Key。
 
 ## 5. 当前计算和持久状态是两个时点
 
-仅知道上面的缓存形状，还不足以还原一次 Attention。必须问：**是在算当前输出之前封存，还是算完之后封存？**
+光知道残留区怎么刷新，还不足以精确还原单步 decode 的 Attention 计算。还有一个容易被忽略的时序问题：**当新 token 触发封存或 FIFO 弹出时，是先算完当前步 Attention 再封存，还是先封存再算 Attention？**
 
-论文 Appendix A 的 Algorithm 1，先追加新 K/V，再处理 Key 封存和 Value FIFO，然后用更新后的混合缓存计算 Attention。固定到官方 commit `876b4d2`，`LlamaFlashAttention_KIVI` 的 decode 路径采用不同的操作顺序：
+论文 Appendix A 的 Algorithm 1 与固定官方实现（commit `876b4d2` 的 `LlamaFlashAttention_KIVI`）在这点上选择了不同顺序：
 
 ```text
-论文 Algorithm 1
-  追加 K/V → 调整两种缓存 → 计算混合缓存 Attention → 保存状态
+论文 Algorithm 1：
+  追加新 K/V → 立刻触发 K 封存与 V FIFO → 用更新后的混合缓存算 Attention → 保存状态
 
-固定 Flash decode
-  追加 K → 计算当前 logits → 封存满段 K → 全局 softmax
-  → 追加 V → 计算当前输出 → 移走最老 V → 保存状态
+固定版 Flash decode 实现：
+  追加新 K → 立刻用含新 K 的缓存算当前 logits → 若满 R 则封存 K → 全局 softmax
+  → 追加新 V → 立刻用含新 V 的缓存算当前输出 → 若超 R 则移走最老的 V → 保存状态
 ```
 
-因此，刚好使 Key residual 达到 $$R$$ 的新 Key，在该固定实现的**当次 logits**中仍走浮点分支，尽管随后保存的缓存里，它已经进入量化历史。Value 的当前计算也可能暂时用到 $$R+1$$ 行浮点状态，计算结束才把最老的一行移走。[论文 Algorithm 1](https://arxiv.org/html/2402.02750v2#A1)、[固定版 llama_kivi.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
+别小看这一先一后的差别：在固定版 Flash decode 实现中，刚好把 Key residual 填满到 $$R$$ 的那个新 token，在**当次计算 logits 时**仍走浮点高精度分支，直到算完 logits 才随整段一起封存进 2-bit 历史；同理，Value 在当次计算输出时也会短暂出现 $$R+1$$ 行浮点状态，算完输出才把最老那一行挤出 FIFO。[论文 Algorithm 1](https://arxiv.org/html/2402.02750v2#A1)、[固定版 llama_kivi.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
 
-用 $$R=4,G=2$$ 展示固定 Flash decode 的顺序，从空状态逐个追加 token，部分关键时点如下。表格记录浮点分支的长度，量化历史与浮点残留合起来始终包含全部可见 token：
+用 $$R=4,\ G=2$$ 追踪固定版 Flash decode 从空缓存起步的前 9 步，能一目了然地看到“当前计算快照”与“落盘持久化状态”之间的错位（下表只列浮点分支长度，量化历史与浮点分支合起来始终覆盖全部已生成 token）：
 
-| 追加后的总 token 数 | 当前 logits 用到的 K 浮点长度 | 保存后的 K 浮点长度 | 当前输出用到的 V 浮点长度 | 保存后的 V 浮点长度 |
-| --- | --- | --- | --- | --- |
+| 总 token 数 | 当前 logits 用到的 K 浮点长度 | 保存后的 K 浮点长度 | 当前输出用到的 V 浮点长度 | 保存后的 V 浮点长度 |
+| ---: | ---: | ---: | ---: | ---: |
 | 3 | 3 | 3 | 3 | 3 |
 | 4 | 4 | 0 | 4 | 4 |
 | 5 | 1 | 1 | 5 | 4 |
 | 8 | 4 | 0 | 5 | 4 |
 | 9 | 1 | 1 | 5 | 4 |
 
-特别看第 9 步：当前 Key 分界是“8 个历史量化 token + 1 个浮点 token”，Value 却是“4 个历史量化 token + 5 个浮点 token”。不能拿 Key 的边界去切分 Value 的注意力概率。
+请重点盯住第 9 步：计算这一步 Attention 时，Key 的分界线是 **“8 个量化历史 + 1 个浮点残留”**，而 Value 的分界线却是 **“4 个量化历史 + 5 个浮点残留”**。两者边界完全不同，因此绝不能拿 Key 的切分点去切 Value 的注意力权重！
 
-下面只保存 token 编号，专门检查状态转移，不搭建完整缓存 runtime。`k_compute` 和 `v_compute` 是当前计算使用的快照，`kq/kr/vq/vr` 是持久化状态。示例的 $$R=4,G=2$$ 是状态教学尺寸，**不能直接交给官方原生 2-bit packing**：其 INT32 容器每个装 16 项，kernel 还可能有额外尺寸要求。
+下面这段纯状态机脚本只追踪 token 编号，专门核对 `k_compute`、`v_compute`（当前步计算快照）与 `kq/kr/vq/vr`（持久化状态）的转移关系。其中 $$R=4,\ G=2$$ 仅作状态演示尺寸——实际官方原生 2-bit 打包将 16 个 2-bit 编码装进一个 INT32 容器，核函数对 $$G$$ 和 $$R$$ 还有相应的对齐要求。
 
 <!-- example: kivi-streaming-compute-versus-persist -->
 ```python
@@ -322,41 +336,41 @@ assert key_compute == (list(range(1, 9)), [9])
 assert value_compute == (list(range(1, 5)), list(range(5, 10)))
 ```
 
-Prefill 也应区分当前计算与留给 decode 的状态。固定 Flash 路径先用原始浮点 K/V 完成 prefill Attention，随后才构造量化历史与 residual。它不是把当前 prompt 的自注意力直接替换成“全部低比特 KV”的计算。[固定版 prefill 分支](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
+在首阶段预填充（prefill，一次性并行处理整段输入 prompt）时，同样需要区分“当前计算”与“留给后续 decode 的缓存”。固定版 Flash 路径会先用完整的原始浮点 K/V 完成 prompt 自注意力计算，之后再把产生的 K/V 切分打包成量化历史与浮点残留供 decode 使用，从而保证首阶段输出不受 KV 量化影响。[固定版 prefill 分支](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
 
 ## 6. 混合缓存也只能有一个全局 softmax
 
-Key 被分成量化历史 $$\widehat K_q$$ 与浮点残留 $$K_r$$，可以分两次点积得到 logits：
+当 Key 被拆成量化历史 $$\widehat K_q$$ 与浮点残留 $$K_r$$ 两段存放时，点积打分可以拆开各算各的：
 
 $$
 s_q=\frac{q\widehat K_q^T}{\sqrt D},\qquad
 s_r=\frac{qK_r^T}{\sqrt D}.
 $$
 
-但归一化必须覆盖全部可见 token：
+但到了 softmax 这一步，归一化分母必须横跨全部可见 token：
 
 $$
 p=\operatorname{softmax}\!\left(\operatorname{Concat}(s_q,s_r)\right).
 $$
 
-不能分别计算 $$\operatorname{softmax}(s_q)$$、$$\operatorname{softmax}(s_r)$$ 再把两段输出直接相加。两段概率会各自总和为 1，相当于丢掉了它们原本应有的相对概率质量。实现可以融合或分块计算 softmax，但各块必须共享等价的全局归一化结果，而不是独立归一化。
+如果图省事分别算 $$\operatorname{softmax}(s_q)$$ 和 $$\operatorname{softmax}(s_r)$$ 再把两段结果直接相加，就会酿成大错：两段各自归一化成总和为 1 的概率分布，相当于直接抹掉了“量化历史区”与“浮点残留区”之间的真实打分高低对比（总权重还变成了 2）。工程上固然可以用类似在线 softmax（online softmax）的分块融合核函数来避免显式拼接，但无论怎样分块，最终数学上都必须等价于一次全局归一化。
 
-取得完整 $$p$$ 之后，再**按 Value 自己的 token 分界**切为 $$p_{vq}$$、$$p_{vr}$$：
+算完统一的全局注意力分布 $$p$$ 之后，再**按照 Value 自己的历史/残留分界线**把 $$p$$ 切成 $$p_{vq}$$ 和 $$p_{vr}$$ 两段，分别与量化 Value 和浮点 Value 加权求和：
 
 $$
 o=p_{vq}\widehat V_q+p_{vr}V_r.
 $$
 
-固定实现正是拼接 Key 两条路径的 logits 后统一 softmax，再按 `value_full_length` 切概率；量化部分的矩阵乘法使用融合反量化入口，而不是必须把整个缓存先完整解压回显存。[固定版模型路径](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)、[固定版 matmul.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/matmul.py)
+固定版官方实现正是如此操作：先拼起 Key 两路打分做统一 softmax，再按 `value_full_length` 切分概率权重；针对量化历史部分的矩阵乘则通过融合反量化核函数在寄存器内边解包边乘加，无需先把整个 2-bit 缓存完整解压回显存。[固定版模型路径](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)、[固定版 matmul.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/matmul.py)
 
-接着第 9 步的分界，构造一个可以精确解释的 logits 例子：前 8 个 token 的 logit 为 0，最后一个为 $$\ln9$$。全局分母是 $$8+9=17$$，前 8 个各得 $$1/17$$，最后一个得 $$9/17$$。如果 Value 第一维依次是 $$1,2,\ldots,9$$，正确输出就是：
+延续上节第 9 步的分界（Key 拆为 8+1，Value 拆为 4+5），构造一个能手算到底的数值例子：假设前 8 个历史 token 的打分都是 0，第 9 个最新 token 的打分是 $$\ln 9$$。全局 softmax 的分母为 $$8\cdot e^0 + e^{\ln 9} = 8+9=17$$，因此前 8 个 token 各占权重 $$1/17$$，第 9 个占 $$9/17$$。若 9 个 token 的 Value 第 0 维依次取 $$1,2,\ldots,9$$，则正确加权输出为：
 
 $$
 \frac{1+\cdots+8+9\times9}{17}=\frac{117}{17}
 \approx6.882353.
 $$
 
-错误地对两段分别 softmax，再直接相加，则得到 $$4.5+9=13.5$$。下面假定量化历史已经被解出为给定浮点块，只检查混合路径和归一化合同，不模拟 CUDA kernel。Key 的两段长度为 8 和 1，Value 的两段长度为 4 和 5。
+反之，如果错把两段各自独立 softmax 再相加，前 8 个的均值为 $$4.5$$、第 9 个独占权重 1 贡献 $$9$$，总和暴涨成 $$13.5$$，偏差超过一倍。下面的参考代码假设量化历史已解出为给定浮点块，专门验证“全局 softmax + 按 Value 独立分界切分”的计算逻辑（同时断言用 Key 分界去切 Value 会直接报错）。
 
 <!-- example: kivi-global-softmax-and-value-boundary -->
 ```python
@@ -424,27 +438,29 @@ print("global probabilities:", probabilities)
 print("mixed output:", mixed, "separate-softmax error:", wrong)
 ```
 
-混合路径与完整重建参考相等，只能证明这个分段计算本身没有再引入错误，并不证明量化缓存等于原始缓存。前面分解中的 $$E_K$$、$$E_V$$ 仍然存在，softmax 也不会把它们自动消除。
+需要说明，分段混合路径与完整解压后的参考结果一致，只说明分段切分与全局 softmax 实现无误；前文分解中的量化误差 $$E_K$$ 与 $$E_V$$ 依然存在于量化历史中，不会因为归一化正确而消失。
 
 ## 7. 2-bit 不等于整个服务显存缩小八倍
 
-先看未量化 KV。若有 $$L$$ 层、batch 为 $$B$$、每层保存 $$H_{kv}$$ 个 KV head、head dimension 为 $$D$$，每个浮点元素占 $$f$$ bytes，则长度为 $$T$$ 的缓存主体占用：
+看到“FP16 压到 2-bit”，很容易下意识除以 8 得出“省 8 倍显存”。实际落地前，必须把元数据、残留区以及头数结构算清。
+
+先看未量化 KV Cache 的基线占用。设模型有 $$L$$ 层、并发批大小为 $$B$$、每层实际保存 $$H_{kv}$$ 个 KV 头、头维度为 $$D$$、每个浮点元素占 $$f$$ 字节（FP16/BF16 时 $$f=2$$），上下文长度为 $$T$$，则 K 和 V 两份缓存的主体字节数为：
 
 $$
 M_{\mathrm{full}}=2LBH_{kv}TDf.
 $$
 
-这里是实际保存的 $$H_{kv}$$，不是 Query head 数 $$H_q$$。GQA/MQA 模型的 KV head 数较少，不能按每个 Query head 都保存一份 KV 来计算。这个容量公式本身也不表示某个固定实现已经支持所有 GQA 路径。
+注意公式里乘的是实际缓存的 KV 头数 $$H_{kv}$$，而非 Query 头数 $$H_q$$：在采用分组查询注意力（GQA）或多查询注意力（MQA）的现代模型里，多个 Query 头共享一组 KV 头，$$H_{kv}$$ 远小于 $$H_q$$，千万别按 $$H_q$$ 重复算账（同时也要核对所选代码分支是否完整支持 GQA）。
 
-再看量化后的预算。每组不只有 2-bit codes，还要保存浮点原点与步长。如果二者各用 FP16、$$G=32$$，每个量化元素的平均成本是：
+再看 2-bit 量化区自身的真实位宽。每个分组除了 2-bit 编码，还要配套存一个浮点原点 $$m$$ 和一个浮点步长 $$\Delta$$。以最常见的 $$G=32$$ 且原点与步长均用 FP16（各 16 bit）为例，均摊到每个元素的真实成本是：
 
 $$
 2+\frac{16+16}{32}=3\ \text{bits}.
 $$
 
-即便完全没有 residual 和 padding，量化部分相对 16-bit 也只是约 $$16/3=5.33$$ 倍，而不是 8 倍。固定版 pack 路径为 min/max 分配与输入相同 dtype 的 tensor，步长也由它们计算；因此 metadata 的实际 bytes 应按所用 dtype 计入，不要一律假定是 FP32 或忽略不计。[固定版 new_pack.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/new_pack.py)
+哪怕完全不计残留区和对齐填充，量化历史相对于 16-bit 基线的理论上限也只是 $$16/3\approx 5.33$$ 倍，而不是 8 倍。查看固定版 `new_pack.py` 可知，其 min/max 与步长张量默认跟随输入张量的 dtype，因此核算元数据时应按实际数据类型计入，不能漏算或一律假设为 FP32。[固定版 new_pack.py](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/quant/new_pack.py)
 
-更完整地，设持久化后 Key、Value 的浮点残留长度分别为 $$r_K,r_V$$，codes 位宽为 $$b$$，每个原点或步长占 $$e$$ bytes，浮点残留每元素占 $$f$$ bytes。暂不计 padding，每层、每 KV head、每个请求的缓存成本为：
+把残留区也纳进账本：记持久化后 Key、Value 的浮点残留长度分别为 $$r_K,r_V$$，编码位宽为 $$b$$，原点与步长各占 $$e$$ 字节，浮点残留每元素占 $$f$$ 字节。在 Key 量化历史长度与 Value 通道维都恰好整除 $$G$$、且暂不计对齐填充的前提下，单层、单 KV 头、单请求的 KV 缓存字节数为：
 
 $$
 M=D\left[
@@ -453,23 +469,23 @@ M=D\left[
 \right].
 $$
 
-这个式子假设 Key 的量化时间长度与 Value 的通道维都完整成组；整批还要乘上层数、请求数和 KV head 数。
+整批推理的总占用再乘上 $$LBH_{kv}$$ 即可。代入一组典型长上下文数字感受一下：取 $$T=4096,\ D=128,\ G=32,\ R=128$$，在恰好完成一次 Key 封存的持久状态下有 $$r_K=0,\ r_V=128$$，取 $$b=2,\ e=f=2$$：
+- **未量化基线**：单层单 KV 头占用 $$2\times 4096\times 128\times 2 = 2\ \text{MiB}$$；
+- **KIVI 混合缓存**：量化历史占 $$378\ \text{KiB}$$，浮点残留占 $$32\ \text{KiB}$$，合计 $$410\ \text{KiB}$$，实际压缩比约 $$5.0\times$$。
 
-例如持久状态 $$T=4096,D=128,G=32,R=128$$，恰好有 $$r_K=0,r_V=128$$，并取 $$b=2,e=f=2$$。未量化的单层单 KV head 是 2 MiB；量化历史约 378 KiB、浮点残留 32 KiB，总计 410 KiB，约压缩 5 倍。真实分配还包括 packing 对齐、tensor metadata、临时 logits 和 workspace；模型权重更不会因为量化 KV 同步缩小。
+真实推理引擎中还要额外留出打包对齐填充、张量元数据、临时 logits 缓冲和核函数工作区，而且模型权重本身并不会因为压缩了 KV Cache 而同步缩小。上下文较短时，固定大小的浮点残留区占比高，显存节省会进一步打折；上下文很长时容量优势才真正凸显，但最终能否转化为端到端延迟或吞吐收益，还要看在线量化写入、融合反量化读取与 Attention 核函数的执行效率。论文报道的高吞吐提升很大程度上来自显存释放后得以拉大并发 batch size，不能直接换算为固定单请求的纯延迟加速比。[KIVI v2，§4.2.4](https://arxiv.org/html/2402.02750v2#S4.SS2.SSS4)
 
-短上下文下 residual 占比很高，收益会进一步降低。长上下文下量化历史占比提高，但写入量化、读取反量化和 Attention kernel 是否高效，又决定容量节省能否变成延迟或吞吐收益。论文中的吞吐改善还包含显存释放后允许更大 batch 的收益，不能换算成任意单请求、固定 batch 的加速承诺。[KIVI v2，§4.2.4](https://arxiv.org/html/2402.02750v2#S4.SS2.SSS4)
+## 8. KIVI 保留了历史位置，但改变了历史数值
 
-## 8. KIVI 保留了历史位置 但改变了历史数值
+从系统设计维度看，KIVI 与其他 KV 优化手段处于不同正交轴上：它不像 KV 驱逐（eviction）那样直接删除历史 token，也不像 GQA/MQA 那样修改模型架构减少 KV 头数，而是完整保留全部历史位置、以更低位宽近似历史数值。这些技术以及 PagedAttention 分页显存管理在理念上互补，但组合落地时必须重新适配缓存物理布局与核函数入口，无法只靠叠加配置开关直接生效。
 
-KIVI 没有主动删掉旧 token，也没有把模型改成更少的 KV heads。它与 KV eviction、GQA/MQA、分页管理可以影响不同维度的成本，但组合起来需要实际适配缓存格式和执行路径，不能只在配置中叠几个开关。
+落到具体源码实现时，也要把“算法原理”、“容量公式”和“某一版本代码的全路径支持”区分开。例如固定版源码中的普通 `LlamaAttention_KIVI` 分支对 KV 头分组数有显式约束；Flash 分支虽在多处引入了 `repeat_kv`，仍需针对短序列、量化历史为空等边界条件逐一验证 GQA 兼容性。本文全部脚本仅以 Python 标准库验证数值、状态转移与容量公式，不代表对 Torch/Triton/CUDA 真实核函数、下游任务精度或 GPU 实测性能的复现。[固定版模型实现](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
 
-例如固定版普通 `LlamaAttention_KIVI` 对 KV 分组数有明确限制；Flash 分支虽然在若干位置使用 `repeat_kv`，也不能据此推导所有短缓存、量化历史为空或非空的 GQA 状态都已验证兼容。量化 axes 的原理、容量公式与某个实现的全路径支持，是三种不同结论。这里的代码只执行标准库数值和状态示例，不构成对真实 Torch/Triton/CUDA 路径、任务质量或 GPU 性能的复现。[固定版模型实现](https://github.com/jy-yuan/KIVI/blob/876b4d2d08e3b1d5f70d0969c299d8c7c42ddfb6/models/llama_kivi.py)
+此外，论文强调的 **tuning-free（免调优/免校准）** 指的是无需像 AWQ、GPTQ 那样提前准备离线校准集或搜索量化缩放系数——每组到达后直接在线计算 min/max 即可完成量化。这并不意味着超参数 $$G,R$$ 可以随意设定，也不意味着 2-bit 量化对所有任务都无损。长文本大海捞针检索、位置敏感任务以及超长自回归解码中的误差累积，都必须在量化后的完整模型上实测评估，不能仅凭单矩阵的静态重构 MSE 拍板。
 
-论文中的 tuning-free 指该方法不依赖 AWQ 那样的离线校准集和参数搜索：min/max 随在线到达的 group 确定，而不是先训练一个量化器。它不等于无需选择 $$G$$、$$R$$，也不等于“2-bit 对所有输入无损”。group size、残留长度和模型分布都会影响结果。长文本检索、位置敏感任务以及持续 decode 中的缓存演化，应针对量化后的模型判断，不能只看一个静态矩阵的重建误差。
+若希望沿这条主线继续深入，可对比 [NVFP4 KV Cache]({% post_url 2026-06-02-nvfp4-kv-cacheblackwell %})，看新一代 4-bit 浮点编码、微块缩放与 Blackwell 硬件执行如何改写权衡；或者延伸阅读 [QuantSpec]({% post_url 2026-05-21-QuantSpec-Self-Speculative-Decoding-with-Hierarchical-Quantized-KV-Cache-for-Long-Context-Inference-Acceleration %})，了解当量化 KV Cache 遇上推测解码（speculative decoding）时，草稿与目标模型如何维护不同缓存视图并处理 token 接受、拒绝与回滚（这超出了 KIVI 单向追加状态机的范围）。
 
-若继续比较 [NVFP4 KV Cache]({% post_url 2026-06-02-nvfp4-kv-cacheblackwell %})，重点会转向另一种数值表示、缩放与硬件执行；若继续读 [QuantSpec]({% post_url 2026-05-21-QuantSpec-Self-Speculative-Decoding-with-Hierarchical-Quantized-KV-Cache-for-Long-Context-Inference-Acceleration %})，还会遇到草稿和目标的不同缓存视图，以及接受、拒绝和回滚。KIVI 的单向追加示例不能自动证明推测解码的事务状态也正确。
-
-KIVI 值得记住的不是“KV 可以压到 2-bit”这一句话，而是其完整设计关系：Key 用跨 token 的通道分组隔离大通道，Value 用单 token 内的分组限制跨 token 污染；Key 等待整段封存，Value 保留最近 FIFO；两种缓存的分界不必相同，但它们共同参与一次全局归一化的 Attention。数值轴、时间轴和计算时点三者对齐，才是一套能解释清楚的 KV 量化方法。
+回顾全篇，KIVI 真正值得记住的远不止“KV 能压到 2-bit”这一句口号，而是环环相扣的三层设计对齐：**数值轴上**，Key 按通道隔离异常大列，Value 按 token 隔离无关行的幅值污染；**时间轴上**，Key 攒满整段 $$R$$ 再批量封存，Value 用 FIFO 恒定保留最近 $$R$$ 行；**计算时点上**，两路 Key 打分必须合并做一次全局 softmax，再按 Value 各自的分界线加权聚合。只有把数值轴、时间轴和计算时点全部对齐，一套流式 KV 量化方案才算真正自洽。
 
 ## 参考资料
 

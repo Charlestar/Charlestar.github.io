@@ -3,7 +3,7 @@ layout: post
 title: "训练数据管线：一个 Batch 怎样在 CPU 与 GPU 之间接力"
 subtitle: "沿 DataLoader 的取样、分片、预取和传输，理解吞吐瓶颈与训练语义为何需要一起检查"
 date: 2026-10-21
-last_modified_at: 2026-10-21
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -17,11 +17,11 @@ tags: [分布式训练, GPU优化]
 
 数据管线同时承担两项工作：及时准备输入，以及保持输入所代表的训练过程。理解它，需要把一个 batch 从数据源一直跟到模型，并分清“已经派发”“已经准备好”“已经传输”和“已经训练过”这几个位置。
 
-下面以 PyTorch 2.8 的 DataLoader 接口和 v2.8.0 实现为范围。系列中的 2017 年锚定 [PyTorch 公开发布的年份](https://pytorch.org/blog/a-year-in/)，不是 DataLoader 或异步数据加载的起源年份。文中的 Python 算例只用标准库验证调度与分片规则；实际吞吐、H2D 重叠和 GPU 空闲时间，需要在目标硬件上测量。
+下文结合 PyTorch 2.8 的 `DataLoader` 接口与 v2.8.0 实现拆解整条数据管线。文中的标准库 Python 算例用于在 CPU 上验证调度时序与分片规则；实际吞吐、H2D（Host-to-Device，主机内存到 GPU 显存传输）重叠与 GPU 空闲时间仍须在目标硬件上实测。
 
 ## 一个 Batch 经过哪些环节
 
-先考虑常见配置：map-style Dataset、自动组 batch、多个 worker，并启用 pinned memory。主要路径可以写成：
+先考虑常见配置：map-style Dataset（支持按整数索引随机访问 `__getitem__` 的数据集）、自动组 batch、多个 worker，并启用 pinned memory（锁页 CPU 内存，允许 GPU 通过 DMA 高速拷贝）。主要路径可以写成：
 
 ```text
 训练主进程：Sampler → BatchSampler → 派发一组索引
@@ -96,7 +96,7 @@ assert 6 * (12 + 6) == 108
 
 ## prefetch_factor 限制的是提前派发的任务
 
-在自动 batching 的常见路径中，一组 batch 索引就是一个任务。若有 $$W$$ 个 worker，`prefetch_factor=F`，DataLoader 会以约 $$WF$$ 个提前派发任务形成窗口。尚在读文件、正在解码、已经进入结果队列以及等待按序返回的任务，可能同时存在。
+在自动 batching 的常见路径中，一组 batch 索引就是一个任务。若有 $$W$$ 个 worker、将 `prefetch_factor` 设为 $$F$$，DataLoader 会以约 $$WF$$ 个提前派发任务形成窗口。尚在读文件、正在解码、已经进入结果队列以及等待按序返回的任务，可能同时存在。
 
 所以 `num_workers=8, prefetch_factor=2` 不意味着“总有 16 个准备好的 batch”，也不意味着“16 个 batch 已经在 GPU 上”。如果所有 worker 都被慢存储卡住，窗口可以很满，ready queue 却为空。[v2.8.0 DataLoader 实现](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/utils/data/dataloader.py)在初始化/重置时预先派发任务，并在向调用者处理返回结果时补充新任务；GPU 传输不属于这个预取窗口。
 
@@ -121,7 +121,7 @@ Sampler 先解决“各个 rank 应获得多少个索引”。若数据量不能
 
 第三行的每个 rank 都有两个 batch，但最后一批只有一个样本；第四行则每个 rank 只有一批。因而“没有小 batch”“各 rank 步数一致”“每个样本恰好出现一次”不是同一个目标。验证集尤其要避免把补齐的重复样本直接计入指标后，仍宣称做了精确的一次遍历。
 
-以下程序重现**不 shuffle 时**的索引规则，并把两个阶段分开。它不是 PyTorch 的替代实现，也不使用 Python 随机排列冒充 `torch.randperm`。
+下面的标准库函数复现**不打乱（`shuffle=False`）时**的分片与组批规则，直观拆开两层 `drop_last` 的作用边界：
 
 <!-- example: dataloader-two-drop-last -->
 ```python
@@ -168,7 +168,7 @@ Map-style 路径由主进程的 sampler 给 worker 分派索引；普通 Dataset
 
 IterableDataset 不同。每个 worker 持有一份 Dataset 副本，分别执行自己的 `__iter__`。如果这些副本都从同一条流的开头读取，数据就会重复。跨进程训练时，还要同时区分 rank，不能只对本地 worker 分片。
 
-设每个 rank 使用相同的 $$W$$ 个 worker，共有 $$R$$ 个 rank，可以定义全局消费者编号：
+设共有 $$R$$ 个 rank（编号 $$0\le r<R$$），每个 rank 使用相同的 $$W$$ 个 worker（编号 $$0\le w<W$$），可以定义全局消费者编号与总数：
 
 $$
 c=rW+w,\qquad C=RW.
@@ -211,7 +211,7 @@ assert sum(len(batch) for groups in worker_batches for batch in groups) == 21
 
 可复现性至少有三层：sampler 给出的样本顺序、每个样本采用的随机变换，以及多 worker 完成后向训练循环返回的顺序。固定一个 seed 不能替代这些层之间的设计。尤其当 worker 数量变化时，按 worker 连续推进的随机流会把不同随机数分配给样本。若业务要求增强与 worker 调度无关，可以由稳定的样本 ID、epoch 和增强轮次派生随机种子，并使用局部生成器；这样改变的是随机数的归属规则，而不是承诺所有算子跨硬件逐 bit 一致。
 
-在使用 `spawn` 的环境中，Dataset、collate 函数和 worker 初始化函数还需要能够被序列化。把入口放进 `if __name__ == "__main__":`，把需要传给 worker 的函数定义在模块顶层，是避免递归创建进程及局部函数无法序列化问题的基本结构。先用 `num_workers=0` 定位数据正确性和异常，再打开多进程，通常更容易获得直接的错误栈。
+在使用 `spawn` 多进程模式（启动全新 Python 解释器而非直接 `fork` 复制内存空间）的环境中，Dataset、collate 函数和 worker 初始化函数还需要能够被序列化（pickle）。把入口放进 `if __name__ == "__main__":`，把需要传给 worker 的函数定义在模块顶层，是避免递归创建进程及局部函数无法序列化问题的基本结构。先用 `num_workers=0` 定位数据正确性和异常，再打开多进程，通常更容易获得直接的错误栈。
 
 ## Pinned Memory 不等于已经完成 GPU 预取
 
@@ -231,7 +231,7 @@ Pinned memory 是 page-locked 的 **CPU 内存**。`pin_memory=True` 不把 batc
 
 固定复用的 CUDA 双 buffer 还有一条显式覆写依赖：copy stream 再次写某个 buffer 前，必须等待此前读取它的计算结束。`record_stream` 管的是释放之后的分配器复用，不会阻止程序自己对仍存活的 buffer 执行 `copy_` 等原地写入；这类复用仍需 compute-complete event 或等价的 stream 同步。
 
-正确的理想时间线应是：计算第 $$k$$ 批时复制第 $$k+1$$ 批；计算第 $$k+1$$ 批前只等待它自己的 copy 完成；只有相应读取结束后才复用各自 buffer。不同 stream 只是提供并行执行的可能，实际重叠还受 copy engine、链路带宽、kernel 占用和调度影响。Pageable memory 还可能涉及内部 staging，不能把它的 `non_blocking` 行为概括成与 pinned buffer 完全相同的后台 DMA 保证。
+正确的理想时间线应是：计算第 $$k$$ 批时复制第 $$k+1$$ 批；计算第 $$k+1$$ 批前只等待它自己的 copy 完成；只有相应读取结束后才复用各自 buffer。不同 stream 只是提供并行执行的可能，实际重叠还受 copy engine、链路带宽、kernel 占用和调度影响。普通可分页内存（pageable memory）还可能触发底层临时中转（staging），不能把它的 `non_blocking` 行为等同于 pinned buffer 的后台 DMA（直接内存访问）拷贝。
 
 ## 恢复训练要回到已消费位置
 

@@ -3,7 +3,7 @@ layout: post
 title: "NVFP4 KV Cache：Blackwell 上的 4-bit 缓存量化"
 subtitle: "从 E2M1 与双层缩放到容量、内核和精度验证"
 date: 2026-06-02 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: kv-cache-memory
@@ -15,11 +15,11 @@ tags: [模型量化, KV Cache, LLM推理]
 
 KV Cache 是用显存换计算：每生成一个 token，模型把它在各层产生的 Key 和 Value 保存下来；下一步只计算新 token，再读取历史 K/V 完成 attention。上下文越长、并发越高，省下的重复计算越多，驻留在显存中的状态也越大。
 
-把 KV 从 BF16/FP16 压到 FP8 已经能显著减少容量。NVFP4 继续把主要数值压到 4 bit，并用细粒度缩放维持动态范围。它带来的直接变化不是“模型以 4 bit 计算所有东西”，而是：
+把 KV 从 BF16/FP16（16 位浮点）压到 FP8（8 位浮点）已经能显著减少显存占用。NVFP4 则进一步把主要数值压到 4 bit，并用细粒度缩放维持动态范围。它带来的直接变化不是“模型全程以 4 bit 算完一切”，而是：
 
-- KV block 更小，相同 HBM 能放更多上下文或请求；
-- decode 读取历史 KV 的字节数减少；
-- 写入时要量化，读取时要反量化；
+- KV block 更小，相同 HBM（高带宽显存）能放更多上下文或并发请求；
+- decode 每步读取历史 KV 的字节数减少；
+- 写入缓存时要量化，读取缓存时要反量化；
 - attention 接收到的是带量化误差的 K/V。
 
 所以判断 NVFP4 是否合适，需要同时理解数值格式、缓存布局、attention 内核和业务精度，而不能只看 `4 bit` 这一个数字。
@@ -47,15 +47,15 @@ $$
 M_{token}=2LH_{kv}DB
 $$
 
-假设一个模型有 80 层、8 个 KV heads、head dimension 为 128：
+假设一个模型有 80 层、8 个 KV heads、head dimension 为 128，按 128K（$$128\times 1024 = 131{,}072$$）个 token 计算：
 
-| 存储精度 | 裸字节/token | 128K token 裸容量 |
+| 存储精度 | 裸字节/token | 128K（131,072）token 裸容量 |
 | --- | ---: | ---: |
-| BF16/FP16 | 320 KiB | 40 GiB |
-| FP8 | 160 KiB | 20 GiB |
-| 裸 FP4 payload | 80 KiB | 10 GiB |
+| BF16/FP16（2 字节） | 320 KiB | 40 GiB |
+| FP8（1 字节） | 160 KiB | 20 GiB |
+| 裸 FP4 payload（0.5 字节） | 80 KiB | 10 GiB |
 
-这个例子不是某个具体模型的配置，而是为了展示线性关系。实际容量还会受 page/block size、tensor parallel 切分、GQA/MLA、prefix cache、scale metadata、滑动窗口和混合 attention 层影响。
+这个例子不是某个具体模型的配置，而是为了展示线性关系（下一节计算双层缩放后，还会把 NVFP4 的真实开销加回这张账本）。实际容量还会受 page/block size、tensor parallel 切分、GQA（分组查询注意力）/MLA（多头潜在注意力）、prefix cache、scale metadata、滑动窗口和混合 attention 层影响。
 
 它也解释了为什么权重量化后，KV 更容易成为下一项瓶颈：权重大小对一个实例大体固定，KV 却随活跃 token 总数持续增长。
 
@@ -74,7 +74,7 @@ prompt hidden states
   -> write all prompt K/V blocks
 ```
 
-prefill 通常有较大的矩阵乘法，更容易偏向 compute-bound。KV 写入和容量仍重要，但不是所有场景的主导时间。
+prefill 通常有较大的矩阵乘法，更容易偏向 compute-bound（计算受限）。KV 写入和容量仍重要，但不是所有场景的主导时间。
 
 ### Decode
 
@@ -92,7 +92,7 @@ new token
 
 上下文较长时，每一步读取量随序列长度增长，decode attention 更容易受 HBM 带宽限制。把历史 K/V 压缩，既减少容量，也可能减少每个 decode step 的字节流量。
 
-但减少存储字节不等于 attention 时间按同一比例下降。反量化、scale 读取、kernel launch、softmax、Q/K/V projection、MLP 和 model parallel collective 仍然存在。只有 profile 显示 KV 访问确实处于关键路径，带宽节省才容易转化为 TPOT 改善。
+但减少存储字节不等于 attention 时间按同一比例下降。反量化、scale 读取、kernel launch、softmax、Q/K/V projection、MLP（前馈网络）和 model parallel collective（多卡集合通信）仍然存在。只有 profile 显示 KV 访问确实处于关键路径，带宽节省才容易转化为 TPOT（每输出 token 延迟）改善。
 
 ## NVFP4 中的 4 bit 表示什么
 
@@ -102,19 +102,19 @@ NVFP4 的数值 payload 使用 E2M1：
 1 sign bit | 2 exponent bits | 1 mantissa bit
 ```
 
-忽略特殊编码细节，可以把非负可表示值直观地看作：
+4 bit 除去 1 位符号位后只剩 3 位，因此非负可表示刻度一共只有 $$2^3=8$$ 个（不含 NaN/Inf 等特殊编码）：
 
 ```text
 0, 0.5, 1, 1.5, 2, 3, 4, 6
 ```
 
-负数使用对应符号。因此单看 E2M1，它能表示的点非常少，范围也只有约 $$[-6,6]$$。若直接把真实 K/V 四舍五入到这些点，较小值会被压成 0，较大值会被截断到 6，误差很难接受。
+负数使用对应符号对称表示。单看 E2M1，它能落脚的离散点非常稀疏，表示范围也只有 $$[-6,6]$$。若直接把真实 K/V 四舍五入到这些点，较小值会被直接压成 0，超过 6 的大值会被截断（clipping），误差很难接受。
 
-缩放因子负责把不同范围的真实数据映射到这组离散值上。量化的关键并不是“4 bit 能表示多少绝对数值”，而是每组数值能否找到合适的局部尺度。
+缩放因子负责把不同范围的真实数据先拉到 $$[-6,6]$$ 再离散化。量化的关键并不是“4 bit 本身能表示多大的绝对数”，而是能否为每一小段数值选出贴合局部幅度的缩放尺度。
 
 ## 双层缩放怎样恢复动态范围
 
-NVFP4 对每 16 个值使用一个 E4M3 FP8 block scale，并为更大张量使用一个 FP32 global scale。设某个 micro-block 的全局尺度为 $$s_t$$，局部尺度为 $$s_b$$，可以用下式理解量化与反量化：
+NVFP4 采用**双层缩放**：先用 1 个 FP32 global scale（全局尺度 $$s_t$$）覆盖整个张量，再为每 16 个连续数值配 1 个 FP8 E4M3 block scale（局部块尺度 $$s_b$$）。量化与反量化过程可以写成：
 
 $$
 q_i=Q_{E2M1}\left(\frac{x_i}{s_t s_b}\right)
@@ -124,68 +124,68 @@ $$
 \hat{x}_i=s_t s_b q_i
 $$
 
-其中 $$Q_{E2M1}$$ 表示舍入到最近 E2M1 值并处理超出范围的输入。
+其中 $$Q_{E2M1}$$ 表示把输入截断到 $$[-6,6]$$ 并舍入到最近的 E2M1 刻度。
 
 数据组织可以画成：
 
 ```text
-tensor global scale: FP32
+tensor global scale: FP32 (s_t)
 │
-├── values  0..15  -> one E4M3 scale -> sixteen E2M1 values
-├── values 16..31  -> one E4M3 scale -> sixteen E2M1 values
-├── values 32..47  -> one E4M3 scale -> sixteen E2M1 values
+├── values  0..15  -> one E4M3 scale (s_b) -> sixteen E2M1 values
+├── values 16..31  -> one E4M3 scale (s_b) -> sixteen E2M1 values
+├── values 32..47  -> one E4M3 scale (s_b) -> sixteen E2M1 values
 └── ...
 ```
 
-这种设计有两层意义：
+为什么需要“全局 FP32 + 局部 E4M3”两层，而不是只保留局部缩放？原因恰好对应两层分工：
 
-1. block size 只有 16，局部异常值只影响附近一小组数；
-2. E4M3 scale 不局限于 2 的整数次幂，能用小数精度贴近 block 的真实范围。
-
-相比之下，MXFP4 使用更大的 32-value block 和 E8M0 power-of-two scale。NVFP4 付出更密集、精度更高的 scale metadata，换取更低的量化误差。
+1. **为什么局部选 16 元素 + E4M3**：block size 只有 16，局部异常值（outlier）的影响被锁在极小邻域内；而且 E4M3 带 3 位尾数，不局限于 2 的整数次幂，能更精细地贴合每个微块的真实峰值（相比之下，MXFP4 使用更大的 32 元素块和纯指数的 E8M0 二次幂 scale，NVFP4 用稍多一点的元数据换取更低的量化误差）；
+2. **为什么还要外加一层 FP32 全局尺度 $$s_t$$**：E4M3 虽然精度比纯指数高，但自身的指数范围窄得多（最大约 448）。若整个张量的整体幅值非常大或非常小，单靠 E4M3 局部尺度可能溢出或下溢；FP32 全局尺度先负责把整张张量平移到 E4M3 最舒适的动态范围内，再交由每个微块的 E4M3 精细拟合。
 
 ## 用一组数直观看缩放的作用
 
-假设某个 micro-block 的值主要落在 $$[-0.7,0.7]$$，另一个 block 落在 $$[-5.5,5.5]$$。若二者共享同一尺度：
+假设某个 micro-block 的值落在 $$[-0.7,0.7]$$，另一个 block 落在 $$[-5.5,5.5]$$。若二者被迫共享同一个尺度：
 
-- 尺度按第二组选择时，第一组大量小值可能被舍入到 0 或少数几个点；
-- 尺度按第一组选择时，第二组的极值会被 clipping。
+- 按第二组峰值选尺度（$$s\approx 5.5/6\approx 0.92$$），第一组最大的 $$0.7$$ 除完只剩 $$0.76$$，像 $$0.2$$ 这样的小值会变成 $$0.22$$ 进而被直接压成 $$0$$，浪费了绝大部分 E2M1 刻度；
+- 按第一组峰值选尺度，第二组超出 $$0.7$$ 的大值又会被全部截断。
 
-让它们各自拥有 block scale 后，两个 block 都可以把自己的最大幅度映射到 E2M1 的 6 附近，充分使用有限的离散值。
+各自拥有独立的 block scale 后，第一组选 $$s_{b1}\approx 0.7/6\approx 0.117$$、第二组选 $$s_{b2}\approx 5.5/6\approx 0.917$$，两组都能把各自的最大幅度映射到 6 附近，把 8 个非负刻度用满。
 
-不过 max-based scale 也未必总是重建误差最小。一个孤立 outlier 可能把尺度拉大，让其余 15 个值精度降低。当前 vLLM 源码还出现了 `nvfp4_4over6` 模式，它会在 `max/6` 与 `max/4` 两类尺度中按重建误差选择，正说明量化策略不只由存储格式决定。
+不过，一味按最大值对齐到 6（`max/6`）也未必总是重建误差最小。假如 16 个数里只有 1 个孤立大值（outlier），强行把它映射到 6 会把其余 15 个正常值挤在最底部的少数几个刻度上。当前 vLLM 源码中就出现了 `nvfp4_4over6` 策略：对每个微块同时评估 `max/6` 与 `max/4` 两套尺度，按最小重建误差二选一——宁可让那个孤立极值在 `max/4` 下轻微截断，也要给其余 15 个数留出更高分辨率。这也说明量化质量不只由存储格式决定，还高度依赖尺度选择策略。
 
-文章讨论的 NVFP4 是格式与常见路径；具体 rounding、scale selection、stochastic rounding 或校准算法应以所用 Model Optimizer 和 backend 版本为准。
+本文讨论的是 NVFP4 的核心格式与常见数据路径；具体的舍入方式、scale 选择、随机舍入（stochastic rounding）或校准算法，应以所用 Model Optimizer 和推理后端版本为准。
 
 ## “4 bit”为什么不是严格的 4 bits/value
 
-一个 16-value micro-block 包含：
+一个 16-value micro-block 实际包含：
 
-- 16 个 E2M1：$$16\times4=64$$ bits，即 8 bytes；
+- 16 个 E2M1 数值：$$16\times4=64$$ bits，即 8 bytes；
 - 1 个 E4M3 block scale：8 bits，即 1 byte；
-- 另有 amortized FP32 tensor scale、padding 和布局元数据。
+- 另有按整张张量摊销（amortized）的 FP32 tensor scale、padding 和布局元数据。
 
-暂不计 global scale 与对齐，仅 payload + block scale 就是：
+暂不计 global scale 与页对齐，仅 payload 加 block scale 就已经达到：
 
 $$
 \frac{64+8}{16}=4.5\text{ bits/value}
 $$
 
-相对于 BF16 的 16 bits/value，理想压缩比约为：
+回到前面 80 层、8 个 KV heads、head dimension 为 128 的示例：按 4.5 bits/value（0.5625 字节/元素）计，单 token 实际需要 **90 KiB**（而非裸 FP4 的 80 KiB），128K（131,072）个 token 则需 **11.25 GiB**（而非 10 GiB），再加上全局 scale、对齐和页表开销会略高一些。
+
+按 4.5 bits/value 对比，相对于 BF16（16 bits/value）的理想压缩比约为：
 
 $$
 \frac{16}{4.5}\approx3.56\times
 $$
 
-相对于 FP8 的 8 bits/value，理想压缩比约为：
+相对于 FP8（8 bits/value）的理想压缩比约为：
 
 $$
 \frac{8}{4.5}\approx1.78\times
 $$
 
-因此 NVIDIA 对通用 NVFP4 格式使用过约 3.5 倍于 FP16、1.8 倍于 FP8 的内存缩减表述；KV Cache 博文则将实现效果概括为相对 FP8 约/最高 50% 的 footprint 降低。二者并不意味着可以忽略 scale，而是统计口径和具体布局不同。
+因此 NVIDIA 介绍通用 NVFP4 格式时常给出“相对 FP16 约 3.5 倍、相对 FP8 约 1.8 倍”的显存缩减，而 KV Cache 专题博文则结合具体实现将其概括为相对 FP8 最高约 50% 的 footprint 降低——这是不同统计口径与底层布局下的近似表达，绝不意味着可以忽略 scale 开销。
 
-容量规划不应手算 `4/8` 后直接把并发翻倍。应读取框架报告的真实 page size、可分配 block 数与 scale buffer；vLLM 当前的 KV cache interface 也为 NVFP4 使用专门的 real page size 计算，而不是把 dtype 大小简单乘到 head dimension 上。
+容量规划时不要手算 `4/8` 就直接把目标并发翻倍，而应以框架启动时报告的真实 page size、可分配 block 数与 scale buffer 为准；vLLM 当前的 KV cache interface 也正是为 NVFP4 单独计算含 scale 在内的 real page size，而不是把裸 dtype 字节数简单乘以 head dimension。
 
 ## KV 的写入与读取路径
 
@@ -212,28 +212,28 @@ KV page payload + scales
     └── produce FP8 values for attention kernel
 ```
 
-高性能实现会尽量把 unpack/dequant 与 attention 的 tile load 融合，避免先生成一份完整 FP8 临时 KV。若实现先反量化整个 cache 到额外 buffer，容量节省仍可能存在，但带宽和 workspace 成本会显著改变。
+高性能实现会尽量把 unpack/dequant 与 attention 的 tile load 融合为同一个 **fused kernel（融合内核）**，在片上寄存器/共享内存里边读边反量化，避免先在 HBM 中生成一份完整的 FP8 临时 KV。若实现先反量化整个 cache 到额外 buffer，容量节省仍可能存在，但带宽和 workspace 成本会显著改变。
 
 所以“框架接受 `nvfp4` 参数”只证明配置入口存在，不能证明当前模型、head dimension 与 GPU 上走了最优 fused kernel。启动日志、backend 选择和 profiler trace 都需要检查。
 
 ## K 与 V 的量化误差进入 attention 的位置不同
 
-attention 可写为：
+单头注意力可写为：
 
 $$
-A=\operatorname{softmax}\left(\frac{QK^T}{\sqrt{d}}+M\right),
+A=\operatorname{softmax}\left(\frac{QK^T}{\sqrt{D}}+M\right),
 \qquad O=AV
 $$
 
-量化后使用 $$K+\Delta K$$ 与 $$V+\Delta V$$：
+其中 $$D$$ 为 head dimension，$$M$$ 为因果注意力掩码矩阵（屏蔽未来位置，通常置为 $$-\infty$$）。量化后实际参与计算的是 $$K+\Delta K$$ 与 $$V+\Delta V$$：
 
-- $$\Delta K$$ 先影响 attention logits，再经过 softmax；当两个候选位置分数接近时，小误差可能改变注意力分配；
-- $$\Delta V$$ 在既定权重下进入加权和，误差会被 attention weights 组合；
-- 多层误差继续通过 residual stream 传递，最终可能改变 token logits。
+- $$\Delta K$$ 先影响 attention logits，再经过非线性的 softmax；当两个候选位置分数接近时，很小的误差就可能改变注意力权重分配；
+- $$\Delta V$$ 在既定权重 $$A$$ 下做线性加权和，误差直接按注意力权重组合；
+- 多层误差继续通过残差流（residual stream）逐层传递，最终可能改变输出 token 的 logits 排序。
 
-因此只测 KV 张量的平均 MSE 不足以代表生成质量。相同 MSE 若集中在关键 head、长距离检索位置或极少数 outlier 上，影响可能完全不同。
+因此只测 KV 张量的平均均方误差（MSE）不足以代表生成质量。相同 MSE 若集中在关键检索 head、长距离目标位置或极少数 outlier 上，对输出的影响可能天差地别。
 
-RoPE 也要纳入理解。实现通常缓存已经应用位置变换的 K；位置越长，数值分布和 attention pattern 可能变化。校准集只有短上下文时，不能保证 64K/128K 位置上的 scale 与误差仍具有代表性。
+RoPE（旋转位置编码）也要纳入考量。多数实现缓存的是已经旋转过的 K；随着上下文拉长，旋转后的数值分布与 attention 模式都可能发生变化。如果校准集里只有短上下文，就无法保证 64K/128K 长位置上的 scale 与误差仍具有代表性。
 
 ## Blackwell 支持不是一个单一布尔值
 
@@ -258,7 +258,7 @@ prefill and decode kernel
 prefix caching / chunked prefill
 ```
 
-不支持的组合应在服务初始化时 fail fast，而不是启动成功后在第一个请求上崩溃，更不能静默回退到 FP8 后继续宣称使用 NVFP4。
+不支持的组合应在服务初始化阶段 fail fast（显式报错退出），而不是启动成功后在第一条请求上崩溃，更不能静默回退到 FP8 后对外仍宣称启用了 NVFP4。
 
 ## TensorRT-LLM 的交付路径包含离线量化
 
@@ -286,7 +286,7 @@ llm = LLM(
 
 当前文档还说明，TensorRT-LLM 在 NVFP4 KV Cache 下要求 FP8 weight/activation quantization，因此不能把这一配置随意套到其他权重精度上。模型支持矩阵也不是全绿；每次升级都应查与所用 revision 对应的 matrix。
 
-Model Optimizer 可以执行 PTQ，也支持在需要时继续 QAT。对于 KV Cache，校准 forward 不只是决定权重量化尺度，还要覆盖运行时 K/V 的统计分布。选错 chat template、截断所有长样本或只使用单一领域，都会让 calibration 与服务流量脱节。
+Model Optimizer 可以执行 PTQ（训练后量化，Post-Training Quantization），也支持在精度敏感时继续做 QAT（量化感知训练，Quantization-Aware Training）。对于 KV Cache，校准前向不只决定权重量化尺度，更要覆盖运行时 K/V 的真实统计分布。选错 chat template、截断所有长样本或只覆盖单一领域，都会让校准分布与线上流量脱节。
 
 ## vLLM 中一个参数背后仍有多项约束
 
@@ -304,9 +304,9 @@ vllm serve <model> \
 3. GPU 架构存在对应 cubin/kernel；
 4. 模型的 head dimension、GQA/MLA 或 hybrid layer 已在支持范围；
 5. page-size 计算包含 block scale，调度器没有高估 token capacity；
-6. prefix caching、chunked prefill、speculative decoding 和 KV transfer 组合经过测试。
+6. prefix caching、chunked prefill（分块预填充）、speculative decoding 和 KV transfer 组合经过测试。
 
-只跑一个 32-token prompt 不能覆盖这些分支。长 prompt 会进入 chunked prefill，第二次相同 prompt 才会命中 prefix cache，多并发才会触发 block pressure，P/D 才会序列化并传输 cache layout。
+只跑一条 32-token 短 prompt 覆盖不了这些分支：长 prompt 才会进入 chunked prefill，第二次相同 prompt 才会命中 prefix cache，高并发才会触发 block pressure，P/D（Prefill/Decode 分离）才会序列化并跨节点传输 cache layout。
 
 ## 权重量化与 KV 量化是两个独立轴
 
@@ -407,13 +407,13 @@ top-1 / top-k token agreement
 first divergence position in greedy decode
 ```
 
-greedy 的首次分叉很敏感，但分叉后的文本不可逐 token 直接比较，因为上下文已经不同。logits 级对比应使用相同 teacher-forced prefix。
+greedy 解码的首次分叉非常敏感，但一旦分叉，后续文本因上下文已经不同而不可再逐 token 直接对齐。做 logits 级误差（如 KL 散度）对比时，应使用相同的 teacher-forced prefix（强制喂入同一段参考前缀）以消除误差累积干扰。
 
 ### 任务层
 
 覆盖量化可能放大的场景：
 
-- 长上下文 needle retrieval 和多文档问答；
+- 长上下文大海捞针检索（needle retrieval）和多文档问答；
 - 需要精确符号的代码生成与执行测试；
 - 数学/推理任务及答案一致性；
 - 多轮对话中很久以前的事实回忆；

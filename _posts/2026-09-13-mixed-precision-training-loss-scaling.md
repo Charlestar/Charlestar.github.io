@@ -3,7 +3,7 @@ layout: post
 title: "混合精度训练：从 FP16/BF16 的数值边界到一次正确的参数更新"
 subtitle: "区分计算与持久状态的精度，推导 loss scaling，并沿梯度累积、裁剪和跳步追踪训练目标"
 date: 2026-09-13
-last_modified_at: 2026-09-13
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -17,11 +17,11 @@ tags: [分布式训练, GPU优化]
 
 混合精度训练的关键，是把不同精度放在不同位置：矩阵乘的输入可以更窄，点积累积可以更宽；前向计算可以使用低精度副本，跨许多 step 积累的参数与 optimizer state 则采用另一种保存策略。Loss scaling 还会主动移动反向梯度的数值范围。
 
-本文沿着一次参数更新解释这些选择。技术年份 2017 指 [Mixed Precision Training 预印本](https://arxiv.org/html/1710.03740v3)首次公开，该工作发表于 ICLR 2018；不是说此前不存在低精度训练。论文部分主要核对其 §3 的权重更新、loss scaling 与累积精度，框架行为固定以 PyTorch v2.5.1 为基准，不将历史论文的显存或速度结论当作现代模型的普遍保证。
+本文沿着一次完整的参数更新拆解这些机制：数值原理结合 Micikevicius 等人的经典工作 [Mixed Precision Training §3](https://arxiv.org/html/1710.03740v3)（2017 年预印本、ICLR 2018 发表），框架行为则以 PyTorch v2.5.1 的 AMP（自动混合精度）接口为例展开。
 
 ## 同样占两个字节，FP16 与 BF16 的风险为什么不同
 
-浮点数把有限的位数分配给符号、指数和 fraction。指数决定大致能覆盖多大的数量级，fraction 决定同一数量级中，相邻可表示数离得多近。下面各格式都另有 1 个符号位；正常数还有隐含的首位 1。
+浮点数把有限的比特位分配给符号位（sign）、指数位（exponent）和尾数小数位（fraction）。指数位决定数值能覆盖多大的数量级范围，尾数位决定同一数量级内相邻可表示数的精细程度。下面各格式均包含 1 个符号位，且正规数（normal number）带有隐含的首位 1。
 
 | 格式 | 指数 / fraction 位数 | 最小正正常数 | 最大有限值 | 在 $$[1,2)$$ 内的间距 |
 | --- | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ tags: [分布式训练, GPU优化]
 
 BF16 与 FP32 的指数范围相近，但 BF16 的数值网格远比 FP32 粗，而且在同一数量级也比 FP16 粗。因此，“BF16 范围更大”和“FP16 局部分辨率更细”可以同时成立。Google 的 [BF16 格式说明](https://cloud.google.com/blog/products/ai-machine-learning/bfloat16-the-secret-to-high-performance-on-cloud-tpus)解释了这种位数分配；其中 TPU 对 subnormal 的处理是该硬件语境，不能直接推广到所有 GPU 算子。
 
-FP16 的最小正常数不是最小正数。若支持 subnormal，最小正 subnormal 是 $$2^{-24}$$。在 round-to-nearest-even 模型下，小于 $$2^{-25}$$ 的正数才会舍入为零，恰好半步也按偶数规则舍入为零；例如 $$0.75\times2^{-24}$$ 反而会舍入到 $$2^{-24}$$。具体硬件路径若采用 flush-to-zero，还要单独核对。
+FP16 的最小正规数并不是它能表示的最小正数。若硬件支持次正规数（subnormal），最小正次正规数是 $$2^{-24}$$。在 IEEE 754 就近舍入到偶数（round-to-nearest-even）规则下，严格小于 $$2^{-25}$$ 的正数才会舍入为零，恰好处于中点的 $$2^{-25}$$ 也按偶数规则舍入为零；而介于中点以上的数（例如 $$0.75\times2^{-24}$$）反而会舍入到 $$2^{-24}$$。如果具体硬件路径开启了下溢清零（flush-to-zero, FTZ），则需要另外核对这一边界。
 
 另一种丢失发生在完全正常的数值范围内。设权重 $$w=1.5$$，每次更新希望减去 $$\delta=2^{-12}$$。FP16 在这里的间距是 $$2^{-10}$$，更新只有四分之一个间距，于是：
 
@@ -66,7 +66,7 @@ $$
 | 一阶、二阶状态 | FP32，共 $$8P$$ | FP32，共 $$8P$$ |
 | 主体合计 | $$16P$$ bytes | $$16P$$ bytes |
 
-左列若改用 FP32 梯度累积，主体会变成 $$18P$$；右列也不能再凭空加一份“AMP 自动生成的 FP32 master”。表格省略 scalar step 等小项，也不包含 activation、临时转换、通信、workspace 与 allocator。分片怎样改变这些状态的 ownership，见 [ZeRO/FSDP]({% post_url 2026-08-06-data-parallel-zero-fsdp-memory-sharding %})。
+左列若改用 FP32 梯度累积，主体会变成 $$18P$$；右列因为参数本身就是 FP32，并不存在额外的“AMP 自动生成 FP32 master copy”。上表省略了标量 step 计数器等极小项，也不包含 activation、临时类型转换、通信缓冲、算子 workspace 与内存分配器碎片。分布式分片如何改变这些状态的显存归属，见 [ZeRO/FSDP]({% post_url 2026-08-06-data-parallel-zero-fsdp-memory-sharding %})。
 
 这里的右列是具体前提，不是 optimizer 的普遍承诺。PyTorch v2.5.1 的 [AdamW 初始化代码](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/optim/adamw.py)使用 `zeros_like(p)` 创建 moments：参数保持 FP32，状态才自然得到 FP32；先把模型永久转成 BF16，并不会因此自动获得 FP32 moments 或 master copy。
 
@@ -108,7 +108,7 @@ Scale 也不是越大越好。同一反向路径中更大的量可能被推向�
 
 ## Autocast 选算子，GradScaler 管梯度，两者并不替 optimizer 决定一切
 
-本文采用的普通 PyTorch 路线是：模型参数保留 FP32，前向和 loss 放在 `torch.autocast` 上下文中，反向放在上下文外。Autocast 按算子策略选择执行 dtype，不是把整个模型永久改成 FP16，也不是所有算子都必须用同一种精度。[v2.5.1 autocast 文档与实现](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/amp/autocast_mode.py)明确区分了这些行为。
+PyTorch 原生 AMP 的标准路线是：模型参数保留 FP32，将前向计算和 loss 放进 `torch.autocast` 上下文，反向传播放在上下文之外。Autocast 按算子白名单/黑名单策略决定每个算子的执行 dtype，而不是把整个模型永久改成 FP16，也不是让所有算子强制共用同一种精度。[PyTorch v2.5.1 autocast 实现](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/amp/autocast_mode.py)明确区分了这些行为。
 
 矩阵乘与线性层、数值敏感的归约和 loss，可以采用不同策略。原地算子、带显式 `out` 的调用、显式指定 dtype 的操作，也不能机械套用普通 autocast 的转换规则，具体范围以该版本的 [AMP 算子规则](https://github.com/pytorch/pytorch/blob/v2.5.1/docs/source/amp.rst)为准。
 
@@ -161,7 +161,7 @@ $$
 
 裁剪也不能从窗口末搬到每个 micro-batch 后。它是非线性操作：以两个标量梯度 3 和 -2、阈值 1 为例，先求和得到 1，再裁剪仍为 1；分别裁剪再相加却得到 0。即使 scale 全部一致、每个局部梯度都有限，这两种算法仍然不同。若目标就是对完整有效 batch 的梯度做 norm clipping，就必须先完成该目标要求的累积与同步。
 
-下面是单 optimizer 的窗口函数，而非自包含训练程序。调用前须已定义 `model` 和 `loss_fn`，将模型移到目标 CUDA 设备、保留 FP32 参数并设置训练模式；各 `(x, y)` 也须位于同一目标设备。`microbatches` 是已经收齐的非空窗口，每项的 `loss_fn` 都返回相同数量训练单元上的均值。代码按 PyTorch v2.5.1 API 核对，用来展示顺序，未在本文环境执行 GPU 训练。
+下面用一段单 GPU、单 optimizer 的窗口函数（基于 PyTorch v2.5.1 API）展示这一调用顺序。假定 `model`（保留 FP32 参数并处于训练模式）、`loss_fn` 及位于同一 CUDA 设备上的非空 `microbatches` 窗口均已就绪，且每项 `loss_fn` 返回等量训练单元上的均值：
 
 ```python
 import torch
@@ -198,7 +198,7 @@ BF16 路径常可关闭 scaler，但关闭后也失去了这套 scaler 的自动
 
 ## 梯度溢出跳过更新后，哪只时钟应该前进
 
-在本文核对的普通 optimizer 路径中，GradScaler 检测到非有限梯度会跳过 `optimizer.step()`。这意味着本次尝试没有消费梯度去更新参数和 moments，optimizer 内的更新计数也不因此前进；但是数据已经读过，前后向计算已经发生，scaler 仍可调低 scale。
+在 PyTorch 常规 optimizer 路径中，GradScaler 检测到非有限梯度时会跳过 `optimizer.step()`。这意味着本次尝试没有消费梯度去更新参数和 moments，optimizer 内的更新计数也不因此前进；但是数据已经读过，前后向计算已经发生，scaler 仍可调低 scale。
 
 于是训练同时拥有不同的时钟：消耗的数据或 token 数、尝试更新次数、成功 optimizer 更新次数。Scheduler 若按成功更新数定义，就不应每次尝试都无条件前进；若本来按已消费 token 数定义，则可以有不同的合理语义，关键是提前写清楚。
 
@@ -222,6 +222,6 @@ BF16 路径常可关闭 scaler，但关闭后也失去了这套 scaler 的自动
 node scripts/reviews/sep13-mixed-precision-examples.mjs
 ```
 
-这组标准库 CPU 检查采用明确的最近偶数舍入模型与理想梯度代数，没有调用上面的 PyTorch 骨架，不模拟 GPU 的 flush-to-zero，也不构成真实 GradScaler、分布式更新或收敛验证。
+这组脚本仅基于标准库在 CPU 上运行，用就近舍入到偶数模型与理想梯度代数独立核对上述数值边界与反例；真实硬件上的 FTZ 行为、GradScaler 内部调度、分布式通信同步以及长程收敛效果，仍需在目标 GPU 训练栈上实测验证。
 
-本文的数值例子不是 GPU benchmark，也没有声称验证了某个大模型的收敛。混合精度真正需要守住的，是从 loss 到参数更新的整条链：低精度没有提前抹掉关键信号，高精度保存了长期累积，缩放在同一窗口中可逆，而裁剪和 optimizer 最终看到的仍是原来定义的梯度。
+归根结底，混合精度真正要守住的，是从 loss 到参数更新的整条数值链：低精度没有提前抹掉关键信号，高精度承接了跨步累积，loss scaling 在同一窗口内严格可逆，而梯度裁剪与 optimizer 最终看到的仍是原始定义的梯度。

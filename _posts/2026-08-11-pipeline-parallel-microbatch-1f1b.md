@@ -3,7 +3,7 @@ layout: post
 title: "Pipeline Parallel：Micro-batch 怎样流过 Transformer Stages"
 subtitle: "从 GPipe、1F1B 到 Interleaving，理解流水气泡、Activation 生命周期与并行组合"
 date: 2026-08-11 09:00:00 +0800
-last_modified_at: 2026-09-03
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -66,70 +66,77 @@ stage 3: micro-batch 0 forward
 
 ## 为什么一定会出现 Pipeline Bubble
 
-设 pipeline 有 $p$ 个 stages。第一个 micro-batch 到达 stage $p-1$ 前，后面的 stages 没有输入，这是 warmup；最后一个 micro-batch 离开前面的 stages 后，前面 stages 又会提前空闲，这是 drain。两端的空闲区就是 bubble。
+设 pipeline 有 $p$ 个 stages。第一个 micro-batch 到达 stage $p-1$ 前，后面的 stages 没有输入，这是 warmup（预热填充）；最后一个 micro-batch 离开前面的 stages 后，前面 stages 又会提前空闲，这是 drain/cooldown（排空收尾）。两端的空闲区就是 pipeline bubble（流水气泡）。
 
-在各 stage Forward/Backward 耗时近似相同、忽略通信与重叠差异的简化模型下，一次 flush schedule 的 bubble fraction 可近似写为：
+假设各 stage 之间的前向耗时 $t_F$ 近似相等、反向耗时 $t_B$ 也近似相等（**无需假设 $t_F = t_B$**，典型 Transformer 中常有 $t_B \approx 2t_F$），且忽略通信延迟。在同步 flush 调度下，每个 stage 都要完成 $m$ 组有效前反向工作，总有效计算时间为 $m(t_F+t_B)$；同时首尾填充与排空会引入 $(p-1)(t_F+t_B)$ 的气泡时间，整步总耗时为 $(m+p-1)(t_F+t_B)$。分子分母的 $(t_F+t_B)$ 恰好消去，因此气泡占比可写为：
 
 $$
-f_{bubble}
+f_{\mathrm{bubble}}
 \approx
+\frac{(p-1)(t_F+t_B)}{(m+p-1)(t_F+t_B)}
+=
 \frac{p-1}{m+p-1}
 $$
 
-直觉是每个 stage 有 $2m$ 个有效 Forward/Backward slots，而整条流水还要支付由深度带来的填充与排空成本。增大 $m$ 能摊薄固定的 $p-1$，但会带来新的代价：
+需要留意的是，Megatron-LM 等论文有时用“气泡时间 / 理想有效计算时间”来衡量额外开销，写为 $\frac{p-1}{m}$；它与上面的“气泡时间 / 总耗时”口径分母不同，对比数据时需先对齐定义。
 
-- global batch 随 $m$ 增大，可能改变优化语义；
-- 若保持 global batch 不变，$B_{micro}$ 会变小，GEMM 利用率可能下降；
+增大 $m$ 能有效摊薄固定的 $p-1$，但也会带来新的代价：
+
+- global batch 随 $m$ 增大，可能改变优化与收敛语义；
+- 若保持 global batch 不变，$B_{\mathrm{micro}}$ 会被迫缩小，单次 GEMM 利用率可能下降；
 - 更多未完成 micro-batches 会增加 activation、RNG 与调度状态；
 - step latency 变长，故障时可能损失更多未提交工作。
 
-所以“micro-batch 越多越好”并不成立。目标是让 $m$ 足够大以接受 bubble，同时让 local GEMM shape、global batch 和 activation memory 仍合理。
+所以“micro-batch 越多越好”并不成立。目标是让 $m$ 足够大以把 bubble 压到可接受范围，同时让 local GEMM shape、global batch 和 activation memory 仍处于健康区间。
 
 ## GPipe：先完成全部 Forward，再完成全部 Backward
 
-GPipe 的经典同步 schedule 可以概括为：
+GPipe 的经典同步 schedule 可以概括为：先依次跑完所有 micro-batches 的前向 `F0, F1, ..., F(m-1)`，再依次跑完反向 `B(m-1), ..., B0`，最后统一执行 `optimizer.step()`。
+
+以 $p=4$ 个 stages、$m=6$ 个 micro-batches、且 $t_F=1, t_B=2$ 为例，一条严格满足跨 stage 数据依赖的时间轴如下（每个 `..` 表示 1 个空闲时间片，每个 `Bi` 占 2 格）：
 
 ```text
-F0, F1, F2, ... F(m-1)
-然后
-B(m-1), B(m-2), ... B0
-最后 optimizer.step()
+GPipe (p=4, m=6, tF=1, tB=2; total=27, ideal=18, bubble=9/27=33.3%)
+S0: F0 F1 F2 F3 F4 F5 .. .. .. .. .. .. .. .. .. B5 B5 B4 B4 B3 B3 B2 B2 B1 B1 B0 B0
+S1: .. F0 F1 F2 F3 F4 F5 .. .. .. .. .. .. B5 B5 B4 B4 B3 B3 B2 B2 B1 B1 B0 B0 .. ..
+S2: .. .. F0 F1 F2 F3 F4 F5 .. .. .. B5 B5 B4 B4 B3 B3 B2 B2 B1 B1 B0 B0 .. .. .. ..
+S3: .. .. .. F0 F1 F2 F3 F4 F5 B5 B5 B4 B4 B3 B3 B2 B2 B1 B1 B0 B0 .. .. .. .. .. ..
 ```
 
-这里 `Fi`、`Bi` 表示同一个 micro-batch 在当前 stage 上的 forward/backward。所有 micro-batches 完成 backward 前不更新参数，因此没有跨 micro-batch 的参数版本不一致。
-
-它的优势是执行关系直观，容易验证同步 SGD 语义；主要问题是 activation 生命周期很长。Stage 0 很早完成 `F0`，却要等 `F(m-1)` 穿过整条 pipeline、last stage 开始 backward 后，才能最终收到 `B0`。如果不做 recomputation，每个 stage 可能同时保存接近 $m$ 份 forward activations：
+所有 micro-batches 完成 backward 前都不更新参数，因此天然保持同步 SGD 语义，执行关系也很直观。但从时间轴一眼就能看出它的问题：activation 生命周期过长。Stage 0 在第 1 拍就完成了 `F0`，却要一直等到 `F5` 穿过整条流水线、Stage 3 反向一路传回，直到最后一拍 `B0` 结束才释放 `F0` 的激活。不做重算时，每个 stage 峰值都会同时存下全部 $m$ 份前向激活（上例中每个 stage 都是 6 份）：
 
 $$
-M_{activation,GPipe}
+M_{\mathrm{activation,GPipe}}
 \propto
-m\times M_{activation,micro}
+m\times M_{\mathrm{activation,micro}}
 $$
 
-Activation Checkpointing 可以少存中间结果、在 backward 前重算，但它用额外计算换显存，并没有缩短 micro-batch 的逻辑生命周期。
+Activation Checkpointing 可以少存中间结果、在 backward 前重算，但它用额外计算换显存，并没有缩短 micro-batch 在流水线里的逻辑存活时间。
 
 ## 1F1B：让 Forward 与 Backward 在稳态交替
 
-同步 1F1B（One Forward, One Backward）通常分三段：
+同步 1F1B（One Forward, One Backward）把一个 step 拆成三段：
 
-1. **Warmup**：先做若干 Forward，把足够多 micro-batches 推向下游；
-2. **Steady state**：每完成一个新 micro-batch 的 Forward，就尽快处理一个更早 micro-batch 的 Backward；
+1. **Warmup**：第 $i$ 个 stage（$i=0,1,\dots,p-1$）先执行若干次 Forward，把最早的 micro-batch 推到最后一级；
+2. **Steady state**：每完成一个新 micro-batch 的 Forward，就立刻执行一个最早到达的 Backward，及时释放旧激活；
 3. **Cooldown**：不再注入新 Forward，清空剩余 Backward。
 
-对某个中间 stage，稳态类似：
+仍用完全相同的参数（$p=4, m=6, t_F=1, t_B=2$）画出依赖对齐的 1F1B 时间轴：
 
 ```text
-... F4 → B1 → F5 → B2 → F6 → B3 ...
+1F1B  (p=4, m=6, tF=1, tB=2; total=27, ideal=18, bubble=9/27=33.3%)
+S0: F0 F1 F2 F3 .. .. .. .. .. .. B0 B0 F4 B1 B1 F5 B2 B2 .. B3 B3 .. B4 B4 .. B5 B5
+S1: .. F0 F1 F2 .. .. .. .. B0 B0 F3 B1 B1 F4 B2 B2 F5 B3 B3 .. B4 B4 .. B5 B5 .. ..
+S2: .. .. F0 F1 .. .. B0 B0 F2 B1 B1 F3 B2 B2 F4 B3 B3 F5 B4 B4 .. B5 B5 .. .. .. ..
+S3: .. .. .. F0 B0 B0 F1 B1 B1 F2 B2 B2 F3 B3 B3 F4 B4 B4 F5 B5 B5 .. .. .. .. .. ..
 ```
 
-它并不意味着同一张 GPU 真正同时执行一条 Forward 与一条 Backward；通常是交替排入执行流。价值在于更早释放旧 micro-batch 的 activations。Pipeline 前端需要更长 warmup，后端更早进入 Backward，因此各 rank 的 outstanding activations 上限不同，但通常明显小于“先完成全部 Forward”的 $m$ 份。
+注意稳态里交替执行的是**不同 micro-batch**（例如 Stage 0 稳态为 `F3 → B0 → F4 → B1 → F5 → B2`），而不是同一张 GPU 并行跑前向和反向。对比上面两张图可以直接得出两条核心结论：
 
-在理想等时模型中，同步 1F1B 不会凭空消除 flush bubble；它主要改变 Forward/Backward 的排列和 activation memory。吞吐提升常来自：
+1. **气泡率完全相同**：总耗时同样是 27、有效计算同样是 18、气泡占比同样是 $9/27 = 33.3\%$。在理想等时模型中，同步 1F1B 不会凭空消除 flush bubble；
+2. **激活显存上限与 $m$ 脱钩**：当 $m \ge p$ 时，第 $i$ 个 stage 最多只同时持有 **$p-i$** 份在途激活（上例中 S0~S3 的峰值分别为 `4, 3, 2, 1` 份，而 GPipe 全是 `6` 份）。即使把 $m$ 增大到 32 来压低气泡，1F1B 在 Stage 0 的在途激活仍封顶在 $p$ 份，而 GPipe 会暴涨到 32 份。
 
-- 较低峰值显存允许增大 micro-batch；
-- 更及时的 buffer 复用；
-- Forward/Backward 通信与不同 micro-batch 计算的重叠；
-- 更细的 interleaving 进一步缩短 bubble。
+因此 1F1B 带来的端到端吞吐提升，通常来自较低的峰值显存释放了更大的 micro-batch / 更高的 $m$ 空间、更及时的显存复用，以及更好的通信与计算重叠。
 
 ## Flush 为什么关系到参数版本正确性
 
@@ -157,17 +164,25 @@ rank 0 chunk 0 → rank 1 chunk 0 → rank 2 chunk 0 → rank 3 chunk 0
 → rank 0 chunk 1 → rank 1 chunk 1 → rank 2 chunk 1 → rank 3 chunk 1
 ```
 
-模型不是简单地在 rank 3 结束，而会回到 rank 0 的下一块。更细粒度的虚拟 stages 能降低每个逻辑 stage 的计算时间，让调度器在 bubble 区域插入更多可执行工作。Megatron-LM 的 interleaved 1F1B 正是用 model chunks 减少 pipeline bubble。
+模型不是简单地在 rank 3 结束，而会绕回 rank 0 继续下一块。假设每个物理 rank 持有 $v$ 个虚拟阶段（要求 $m$ 能被 $p$ 整除且 $m \ge p$），每个虚拟阶段的计算耗时缩短为原来的 $1/v$，理想气泡时间随之缩为原来的 $1/v$，气泡占比降至：
+
+$$
+f_{\mathrm{bubble,interleaved}}
+\approx
+\frac{p-1}{v m + p - 1}
+$$
+
+（对应 Megatron-LM 论文的“气泡/有效计算”比值 $\frac{p-1}{vm}$）。例如 $p=4, m=8$ 时，普通 1F1B 的气泡占比为 $\frac{3}{11}\approx 27.3\%$，而取 $v=2$ 的 interleaved 1F1B 可将其压到 $\frac{3}{19}\approx 15.8\%$。
 
 代价也很直接：
 
-- stage 边界增多，P2P 发送次数增加；
+- stage 边界增多：单次前向的跨卡 P2P（Point-to-Point，点对点 `send`/`recv`）次数从 $p-1$ 增至 $vp-1$（约增加 $v$ 倍）；
+- 首个 micro-batch 需要绕行多轮 chunk 才能回到 rank 0 释放全部激活，峰值激活显存通常会比普通 1F1B 略有上升；
 - 调度表、buffer ownership 与 chunk id 更复杂；
-- 小 chunk 可能让 kernel 太碎，降低局部效率；
-- rank 间可能出现多次往返，物理拓扑更重要；
-- checkpoint 要记录 layer 到 physical rank/chunk 的 logical mapping。
+- 小 chunk 可能让计算粒度过碎，且 rank 间形成首尾回环（`rank p-1 → rank 0`），对物理网络拓扑更敏感；
+- checkpoint 必须记录 layer 到 physical rank/chunk 的 logical mapping。
 
-只有当减少的 bubble 大于额外通信与调度成本时，interleaving 才有净收益。
+只有当减少的 bubble 收益大于额外 P2P 通信与调度成本时，interleaving 才有净收益。
 
 ## Stage 不能只按 Layer 数量平均切
 
@@ -196,32 +211,32 @@ $$
 若 stage 边界 activation 的逻辑 shape 是：
 
 $$
-[S,B_{micro},H]
+[S,B_{\mathrm{micro}},H]
 $$
 
-单次 Forward 发送量约为：
+其中 $S$ 为序列长度（sequence length）、$B_{\mathrm{micro}}$ 为单卡 micro-batch 样本数、$H$ 为隐藏层维度（hidden size），则单个 micro-batch 的一次 Forward 发送量约为：
 
 $$
-V_F=S\times B_{micro}\times H\times bytes(dtype)
+V_F=S\times B_{\mathrm{micro}}\times H\times \mathrm{bytes}(\mathrm{dtype})
 $$
 
-Backward 需要反向传递同 shape 的 activation gradient，因而还有相近的 $V_B$。对**一个逻辑 stage 边界**，一次 optimizer step 的逻辑流量约为：
+Backward 需要反向传递同 shape 的 activation gradient，因而还有等量的 $V_B = V_F$。跨单个逻辑 stage 边界时，一次 optimizer step（共 $m$ 个 micro-batches）的流量约为：
 
 $$
-V_{step,\mathrm{one\ boundary}}\approx m(V_F+V_B)
+V_{\mathrm{step,one\ boundary}}\approx m(V_F+V_B)
 $$
 
-若普通 $p$-stage pipeline 的 $p-1$ 个边界具有相同 tensor shape，则把每个边界发送的 payload 相加后，整条 pipeline 的累计逻辑流量近似为：
+对普通 $p$-stage pipeline 的 $p-1$ 个边界求和，整条流水线每步累计的 P2P 逻辑流量近似为：
 
 $$
-V_{step,\mathrm{all\ boundaries}}\approx (p-1)m(V_F+V_B)
+V_{\mathrm{step,all\ boundaries}}\approx (p-1)m(V_F+V_B)
 $$
 
-这里统计的是跨各边界发送的 payload 总和，不等同于关键路径时间；virtual/interleaved stages 还要按实际跨越的逻辑边界次数计算。
+这是全流水线跨边界传输的 payload 总量（并非串行关键路径耗时，各边界通信在稳态下可并行执行）；若启用 $v$ 个 virtual stages，逻辑边界数则变为 $vp-1$。
 
-实际 local bytes 会受到 TP/SP/CP layout 影响。例如 boundary tensor 已沿 sequence 或 hidden sharded 时，每个 rank 只发送自己的 shard；如果下游要求不同 placement，则还可能伴随 AllGather、ReduceScatter 或 layout transform。
+实际单卡发送字节数还会受 TP/SP/CP layout 影响。例如 boundary tensor 已沿 sequence 或 hidden sharded 时，每个 rank 只发送自己的 shard；如果下游要求不同 placement，则还可能伴随 AllGather、ReduceScatter 或 layout transform。
 
-PP 常被称为“通信量低于 TP”，因为它不是每个 layer 都做 collective，但这不代表跨节点发送可以忽略。长 sequence、大 hidden、多个 virtual stages 会让 P2P 流量进入 critical path。
+PP 常被称为“通信量低于 TP”，因为它只在 stage 边界而非每个 layer 都做通信，但这不代表跨节点发送可以忽略。长 sequence、大 hidden 或多层 virtual stages 会让 P2P 流量重新进入关键路径。
 
 ## PP、TP 与 DP 怎样组成设备网格
 
@@ -340,7 +355,7 @@ send/recv issue and completion time
 
 ## 怎样读 Pipeline Profiler
 
-端到端平均 MFU 不能说明 bubble、失衡还是通信在浪费时间。至少同时观察：
+端到端平均 MFU（Model FLOPs Utilization，模型算力利用率）不能说明到底是 bubble、stage 失衡还是通信在浪费时间。至少应同时观察：
 
 1. 每个 physical/virtual stage 的 Forward 与 Backward 时间；
 2. warmup、steady 1F1B、cooldown 的 slots；
@@ -354,16 +369,16 @@ send/recv issue and completion time
 可以先从一个简单利用率估算开始：
 
 $$
-U_{pipeline}
+U_{\mathrm{pipeline}}
 \approx
-(1-f_{bubble})
+(1-f_{\mathrm{bubble}})
 \times
-U_{balance}
+U_{\mathrm{balance}}
 \times
-U_{compute}
+U_{\mathrm{compute}}
 $$
 
-其中 $U_{balance}$ 描述 stage 不均衡，$U_{compute}$ 描述每个 stage 内 kernel 的实际效率。即使理论 bubble 只有 5%，local GEMM 太小或某 stage 慢 20%，整体仍不会接近满载。
+其中 $$U_{\mathrm{balance}}=\bar{t}_{\mathrm{stage}}/\max_i t_i\in(0,1]$$ 描述各 stage 的负载均衡度（平均 stage 耗时与最慢 stage 耗时之比），$$U_{\mathrm{compute}}$$ 描述每个 stage 内 kernel 的实际算力效率。即使理论 bubble 只有 5%，local GEMM 太小或某 stage 慢 20%，整体仍不会接近满载。
 
 ## 一条可执行的配置路径
 
@@ -412,7 +427,7 @@ Pipeline Parallel 沿模型深度切分 layers，并用 micro-batches 把不同 
 
 GPipe 的全 Forward/全 Backward 容易理解，但 activation 驻留多；同步 1F1B 更早回收 activation；interleaved 1F1B 用多个 virtual stages 进一步降低 bubble，却增加调度与 P2P 复杂度。真正的性能取决于 micro-batch shape、最慢 stage、网络映射和 local kernel 效率，而不只是一张理想时间线。
 
-下一篇会继续讨论 Sequence Parallel 与 Context Parallel：它们都沿 token 维切 activation，却为什么只在不同区域生效，以及 Attention 为什么必须额外交换全局上下文。
+至此，我们从模型深度维度看清了 Pipeline Parallel 的流水调度、气泡率与激活生命周期。如果想进一步把反向传播拆成输入梯度与权重梯度来逼近零气泡，可以继续阅读同系列的《Zero-Bubble Pipeline Parallel：为什么 Weight Gradient 可以延后计算》；而当超长上下文让单层激活本身撑爆显存时，则需配合 Sequence Parallel 与 Context Parallel 沿 token 维切分激活。
 
 ## 参考资料
 

@@ -3,7 +3,7 @@ layout: post
 title: "SpecForge：把 EAGLE3 从训练样本交付到 SGLang"
 subtitle: "理解特征对齐、Training-Time Test 与草稿模型的部署契约"
 date: 2026-05-27 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: speculative-decoding
@@ -27,7 +27,7 @@ SpecForge 的作用，就是把这些分散的约束组织成一条可复现的�
 
 ## 先看 checkpoint 最终要参与什么计算
 
-设目标模型为 $$p$$，EAGLE3 草稿模型为 $$q$$。一次生成循环可以简化为：
+设目标模型为 $p$，EAGLE3 草稿模型为 $q$。一次生成循环可以简化为：
 
 ```text
 目标模型 prefill / 上一轮验证
@@ -54,10 +54,10 @@ SpecForge 的作用，就是把这些分散的约束组织成一条可复现的�
 
 | 层次 | 典型指标 | 回答的问题 |
 | --- | --- | --- |
-| 预测质量 | token loss、top-1 命中、KL divergence | 草稿分布是否接近目标分布 |
+| 预测质量 | token loss、top-1 命中、KL 散度（KL divergence） | 草稿分布是否接近目标分布 |
 | 接受行为 | 每层接受率、平均接受长度、每轮接受 token 数 | 候选树是否真正命中目标路径 |
 | 局部开销 | draft latency、verify latency、候选节点数 | 为多接受 token 付出了多少计算 |
-| 端到端效果 | TTFT、TPOT、吞吐、P50/P99、显存 | 在真实负载下是否值得启用 |
+| 端到端效果 | TTFT（首词元延迟）、TPOT（每输出 token 耗时）、吞吐、P50/P99、显存 | 在真实负载下是否值得启用 |
 
 同一个 checkpoint 在 batch size 1 上可能显著降低延迟，在高并发下却因为目标模型本身已经被批处理充分利用，只获得较小收益。部署结论必须落到具体服务负载上。
 
@@ -82,36 +82,36 @@ EAGLE3 的变化不是简单地“再加几个隐藏层”，而是同时完成�
 
 ## 多层特征融合到底融合了什么
 
-假设目标模型隐藏维度为 $$d$$，从低层、中层、高层分别抽取同一 token 位置的向量：
+假设目标模型隐藏维度为 $d$，从低层、中层、高层分别抽取同一 token 位置的向量：
 
 $$
-h_t^{low},\quad h_t^{mid},\quad h_t^{high}\in\mathbb{R}^{d}
+h_t^{\text{low}},\quad h_t^{\text{mid}},\quad h_t^{\text{high}}\in\mathbb{R}^{d}
 $$
 
-先连接三个向量，再用全连接层投影回 drafter 的工作维度：
+先拼接三个向量（维度为 $3d$），再用全连接层投影回 drafter 的工作维度：
 
 $$
-g_t = W_f [h_t^{low};h_t^{mid};h_t^{high}]
+g_t = W_f [h_t^{\text{low}};h_t^{\text{mid}};h_t^{\text{high}}]
 $$
 
 不同深度的表征承担的功能并没有严格边界，但可以用一个直观视角理解：较低层保留更多局部词法和句法信息，中间层逐渐组织上下文，高层更直接地服务于下一个 token 的预测。融合并不是把信息简单平均，而是让训练学出在不同场景下如何组合这些视角。
 
-token embedding 仍然不可缺少，而且必须与目标特征错开一个位置。这里的 $g_t$ 表示目标模型处理输入位置 $t$ 后得到的融合特征；目标模型已经用该位置的 logits 采样了 anchor token $x_{t+1}$。drafter 需要同时知道 $g_t$ 与这个已选 token，才能起草再下一个位置。省略历史序列和内部 cache 的记号后，一步计算写作：
+token embedding 仍然不可缺少，而且必须与目标特征错开一个位置。原因在于：目标模型处理完输入位置 $$t$$ 后产出融合特征 $$g_t$$，并已经用该位置的 logits 采样出了锚点词（anchor token）$$x_{t+1}$$；drafter 需要同时拿到“截至位置 $$t$$ 的语义特征 $$g_t$$”以及“刚落定的具体分支 $$x_{t+1}$$”，才能准确起草再下一个位置 $$\hat{x}_{t+2}$$。省略历史序列和内部缓存的记号后，一步计算写作：
 
 $$
 a_{t+1}=D(e(x_{t+1}),g_t),\qquad
 \hat{x}_{t+2}\sim\operatorname{softmax}(\operatorname{LMHead}(a_{t+1}))
 $$
 
-其中 $D$ 是很浅的 drafter，$e(x_{t+1})$ 是 anchor 的 embedding，$a_{t+1}$ 是对应位置的草稿输出表示。$x_{t+1}$ 已由目标模型采样，首个新增 draft 候选是 $\hat{x}_{t+2}$。[EAGLE-3 论文 §3.1](https://arxiv.org/html/2503.01840v2#S3.SS1)用 “How can → I → do” 展示了这个对齐：目标模型先给出 “I”，drafter 再将 “can” 的融合特征与 “I” 的 embedding 配对，预测 “do”。
+其中 $$D$$ 是很浅的 drafter，$$e(x_{t+1})$$ 是 anchor 的 embedding，$$a_{t+1}$$ 是对应位置的草稿输出表示。由于 $$x_{t+1}$$ 已由目标模型采出，首个新增草稿候选是 $$\hat{x}_{t+2}$$。[EAGLE-3 论文 §3.1](https://arxiv.org/html/2503.01840v2#S3.SS1) 用 “How can → I → do” 展示了这个错位对齐：目标模型先基于 “How can” 采样出 “I”（$$x_{t+1}$$），drafter 再把 “can” 处的融合特征 $$g_t$$ 与 “I” 的 embedding 配对，共同预测 “do”（$$\hat{x}_{t+2}$$）。
 
 真正困难的地方出现在第二个草稿步。
 
 ## 第二步为什么没有“正确隐藏状态”可用
 
-在目标模型刚完成的位置 $t$，真实多层特征 $g_t$ 与已采样的 anchor $x_{t+1}$ 都已经存在。drafter 由二者得到 $a_{t+1}$，并提议 $\hat{x}_{t+2}$。
+在目标模型刚完成的位置 $$t$$，真实多层特征 $$g_t$$ 与已采样的 anchor $$x_{t+1}$$ 都已经存在。drafter 由二者得到 $$a_{t+1}$$，并提议 $$\hat{x}_{t+2}$$。
 
-如果继续起草 $\hat{x}_{t+3}$，理想输入应包含 $g_{t+1}$。但目标模型虽然已经**输出**了 $x_{t+1}$，还没有把它作为**输入**处理，因此 $g_{t+1}$ 尚不存在。如果专门为取得这个特征运行一次目标模型，就会重新引入希望消除的目标模型串行前向。
+如果继续起草 $$\hat{x}_{t+3}$$，理想输入应包含 $$g_{t+1}$$。但目标模型虽然已经**输出**了 $$x_{t+1}$$，还没有把它作为**输入**处理，因此 $$g_{t+1}$$ 尚不存在。如果专门为取得这个特征运行一次目标模型，就会重新引入希望消除的目标模型串行前向。
 
 EAGLE3 在后续草稿步中用前一步 drafter 输出 $a_{t+1}$ 代替尚不存在的 $g_{t+1}$，并与刚起草的下一 token 配对：
 
@@ -121,11 +121,11 @@ EAGLE3 在后续草稿步中用前一步 drafter 输出 $a_{t+1}$ 代替尚不�
 第 3 步：drafter 输出 a_(t+2)   + token x̂_(t+3) -> a_(t+3) -> x̂_(t+4)
 ```
 
-这解释了为何普通 teacher forcing 不够。若训练只覆盖第一行，模型看到的始终是真实目标特征和真实 token；推理时第二行开始，输入却来自模型自己的输出。训练分布与推理分布发生偏移，越深的候选越容易失真。
+这解释了为何普通 teacher forcing（教师强制，训练时始终喂给模型真实历史输入）不够。若训练只覆盖第一行，模型看到的始终是真实目标特征和真实 token；推理时从第二行起，输入却换成模型自己预测的表示和候选。训练分布与推理分布发生偏移，越深的候选越容易失真。
 
 ## Training-Time Test 如何把推理路径搬进训练
 
-Training-Time Test 的核心不是在训练结束后多跑一次测试，而是在训练过程中展开若干草稿步，让 drafter 接触自己在前一步产生的表示。
+Training-Time Test（TTT）的核心不是在训练结束后多跑一次测试，而是在训练过程中直接展开若干草稿步，让 drafter 面对自己在前一步产生的表示。
 
 一条训练样本不再只构造“一步输入、一步标签”，而是模拟：
 
@@ -136,7 +136,7 @@ Training-Time Test 的核心不是在训练结束后多跑一次测试，而是�
 
 为了并行训练这些展开路径，EAGLE3 使用专门的 attention mask。不同模拟步既要看到共享的历史上下文，又不能偷看本应在未来才出现的信息。可以把 mask 想成一棵在 batch 内展开的树：同一路径上的节点按因果顺序相互可见，不相关分支与未来标签被遮蔽。
 
-它解决的是 exposure bias：模型不是只在理想输入上学会第一步，而是在自己可能制造的输入上学习怎样继续生成。也正因如此，单看第一步准确率不足以判断 TTT 是否有效；接受率需要按树深度分别统计。
+这套机制直接缓解了暴露偏差（exposure bias，即模型在训练时只见过干净前缀、推理时却要消化自身误差带来的分布漂移）：模型不再只在理想输入上学第一步，而是在自己可能制造的中间表示上学习如何继续生成。也正因如此，单看第一步准确率不足以判断 TTT 是否有效，接受率需要按树深度分别统计。
 
 ## 从序列到动态草稿树
 
@@ -181,9 +181,7 @@ SpecForge 支持两类文本输入：
 {"id":"case-001","text":"<已按目标模板格式化的完整对话>"}
 ```
 
-第二种格式并不意味着可以省略模板配置。SpecForge 仍需知道使用了什么 chat template，才能识别 assistant span 并建立 loss mask。
-
-使用这种预格式化记录时，还必须在运行配置中显式设置 `data.is_preformatted: true`；否则 loader 会把它按对话记录解析。`chat_template` 在这里不是再次渲染文本，而是为 assistant 边界和 loss mask 提供同一份格式契约。
+使用这种预格式化文本时，需要在运行配置中显式设置 `data.is_preformatted: true`（否则数据加载器会按对话列表解析），同时仍需保留 `chat_template` 配置：这里它不会对文本二次渲染，而是作为解析契约帮助 loader 精准识别 assistant 回复片段并构建 loss mask（损失掩码）。
 
 若追求线上接受率，更稳妥的做法是保留输入问题，用目标模型重新生成 assistant 回答，并记录生成参数。这样得到的不是“更高质量答案”的保证，而是更忠实的目标分布样本。
 
@@ -214,7 +212,7 @@ reasoning 模型可能把可见回答与结构化的 `reasoning_content` 分开�
 
 EAGLE3 训练既需要 token，也需要目标模型隐藏状态。隐藏状态在哪里生成，决定了整条系统的形态。
 
-当前 SpecForge 需要区分“特征何时生成”和“producer/consumer 是否解耦”两件事。在线训练不是与解耦并列的第三种模式：**所有在线训练都采用 disaggregated 拓扑**；离线特征则既能在本地 colocated trainer 中读取，也能通过解耦 producer/consumer 交付。
+在 SpecForge 中，特征供给拆成两条正交的配置轴：一是**特征何时生成**（在线实时提取 vs 离线预先落盘），二是**生产者与消费者是否解耦**（本地同驻 colocated vs 独立进程 disaggregated）。其中，在线训练固定采用 disaggregated 拓扑，而离线特征既可以由本地 colocated trainer 直接读取，也能通过解耦的 producer/consumer 交付：
 
 | 组合 | 隐藏状态来源 | 优点 | 主要代价 |
 | --- | --- | --- | --- |
@@ -260,19 +258,19 @@ position | token_id | decoded token | loss_mask | feature row
 2        | ...      | ...           | 1         | 2
 ```
 
-逐行确认 assistant 起点、要预测的下一个 token 和特征索引。off-by-one 不一定导致 shape error，却会让模型稳定地学习错误对应关系，是最隐蔽也最昂贵的数据问题之一。
+逐行确认 assistant 起点、要预测的下一个 token 和特征索引。索引错一位（off-by-one）往往不会触发任何张量维度报错，却会让模型稳定地学习错误对应关系，是最隐蔽也最昂贵的数据隐患之一。
 
 ## 一份 YAML 为什么能成为运行契约
 
-SpecForge 当前将训练入口统一为：
+SpecForge 将训练入口统一为：
 
 ```bash
 specforge train --config path/to/run.yaml
 ```
 
-公开接口不再是每种方法各自的一组 `train_*.py`。YAML 以 typed schema 组织 `model`、`data`、`training`、`tracking`、`profiling`、`runtime` 和 `deployment`，另有 `run_id` 与 `output_dir`。未知字段会报错，避免拼写错误被静默忽略。
+统一的强类型 YAML schema 替代了早期按方法分散的 `train_*.py` 脚本，将 `model`、`data`、`training`、`tracking`、`profiling`、`runtime`、`deployment` 以及 `run_id`、`output_dir` 组织在同一份配置中；未知字段会直接报错，避免拼写错误被静默忽略。
 
-下面不是可直接复制到任意模型的万能配置，而是展示一份运行记录需要表达哪些关系：
+下面以一份典型配置为例，展示运行契约如何把模型、数据与解耦拓扑关联起来（实际字段以所用版本 schema 为准）：
 
 ```yaml
 model:
@@ -319,17 +317,17 @@ deployment:
 
 训练侧常见的并行方式解决不同问题：
 
-- Data Parallel 让不同 rank 处理不同样本；
-- FSDP 切分参数、梯度和优化器状态；
-- Tensor/Sequence Parallel 在受支持的模式中切分层内计算或序列维度；
-- 目标模型自己的 TP/DP 则由在线 SGLang server 管理。
+- Data Parallel（数据并行，DP）让不同 rank 处理不同样本；
+- FSDP（全分片数据并行，Fully Sharded Data Parallel）切分参数、梯度和优化器状态；
+- Tensor/Sequence Parallel（张量/序列并行，TP/SP）在受支持的模式中切分层内计算或序列维度；
+- 目标模型自身的 TP/DP 则由在线 SGLang server 管理。
 
 不能看到更多 GPU 就同时打开所有并行维度。EAGLE3 drafter 通常远小于目标模型，训练计算可能不是瓶颈；离线模式更可能卡在特征文件读取和解压，在线模式则可能卡在目标 rollout 或网络传输。
 
 可用一条简单的生产者—消费者关系定位问题：
 
 $$
-T_{step}\approx\max(T_{feature\ producer},T_{transfer},T_{trainer})
+T_{\text{step}}\approx\max(T_{\text{feature producer}},T_{\text{transfer}},T_{\text{trainer}})
 $$
 
 如果 trainer GPU 经常等待数据，继续增加 trainer rank 只会扩大饥饿。应先看特征生产速率、磁盘吞吐、网络带宽、队列占用和每步有效 token 数，再决定扩哪一侧。

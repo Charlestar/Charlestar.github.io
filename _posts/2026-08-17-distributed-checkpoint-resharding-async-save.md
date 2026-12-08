@@ -3,7 +3,7 @@ layout: post
 title: "Distributed Checkpoint：怎样保存并重分片多维训练状态"
 subtitle: "从 Sharded State Dict、两阶段提交到异步 I/O，构建真正可恢复的训练快照"
 date: 2026-08-17 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,7 +13,7 @@ mathjax: true
 tags: [分布式训练, 工程实践]
 ---
 
-当模型只在一张 GPU 上训练时，Checkpoint 看起来像一次 `torch.save(model.state_dict())`。进入 FSDP/ZeRO、Tensor Parallel、Pipeline Parallel 和 Context Parallel 后，任何 rank 都不再拥有完整训练状态：某个 weight 沿 output features 分片，另一个沿 input features 分片；optimizer moments 还会沿 Data Parallel group 再切一次；Pipeline ranks 只保存自己的 layers；data loader、RNG 与 LR scheduler 又属于不同范围的状态。
+当模型只在一张 GPU 上训练时，Checkpoint 看起来像一次 `torch.save(model.state_dict())`。进入 FSDP/ZeRO、Tensor Parallel、Pipeline Parallel 和 Context Parallel 后，任何 rank 都不再拥有完整训练状态：某个 weight 沿 output features 分片，另一个沿 input features 分片；optimizer moments 还会沿 Data Parallel group 再切一次；Pipeline ranks 只保存自己的 layers；data loader、RNG（Random Number Generator，随机数生成器）与 LR scheduler 又属于不同范围的状态。
 
 这时 Checkpoint 不再是“把当前进程的字典写进文件”，而是一次分布式一致性协议：
 
@@ -27,7 +27,7 @@ distributed in-memory state
   → later map global state into a possibly different device mesh
 ```
 
-一个目录里有很多 `.distcp` 或 rank files，只能证明发生过写入，不能证明它能恢复。真正的验收标准是：在故障后重新启动，加载完整训练语义，并让下一步 loss、gradient 与 optimizer update 符合预期。
+一个目录里有很多分片文件（如 PyTorch DCP 生成的 `.distcp` 或按 rank 命名的文件），只能证明发生过写入，不能证明它能恢复。真正的验收标准是：在故障后重新启动，加载完整训练语义，并让下一步 loss、gradient 与 optimizer update 符合预期。
 
 ## 先区分三种容易混淆的 Checkpoint
 
@@ -74,10 +74,10 @@ distributed in-memory state
 2. **网络瓶颈**：所有数据集中流向一个进程；
 3. **I/O 瓶颈**：只有一个 writer，无法利用并行文件系统或对象存储吞吐。
 
-若 checkpoint 总大小为 $C$，有效聚合写带宽为 $BW$，理想下界是：
+若 checkpoint 总字节数为 $S_{\mathrm{ckpt}}$，有效聚合写带宽为 $BW$（bytes/s），理想落盘下界是：
 
 $$
-T_{save}\ge\frac{C}{BW}
+T_{\mathrm{save}}\ge\frac{S_{\mathrm{ckpt}}}{BW}
 $$
 
 Gather-to-rank-0 的 $BW$ 会受单节点 NIC、host memory copy 和单 writer 限制；rank 0 还可能因完整 optimizer state OOM。Distributed Checkpoint 的基本方向是让每个 rank 直接保存自己负责的 shards，并用 metadata 把它们描述成一组 logical global tensors。
@@ -90,7 +90,7 @@ $$
 W\in\mathbb{R}^{F\times H}
 $$
 
-在 TP=4 时，它可能沿 output dimension 切分：
+其中 $F$ 为 FFN 中间维度、$H$ 为隐藏层维度（假设 $F$ 能被 4 整除）。在 TP=4 时，第 $r\in\{0,1,2,3\}$ 个 rank 沿 output dimension 持有自己的切片：
 
 $$
 W_r=W[rF/4:(r+1)F/4,:]
@@ -159,7 +159,23 @@ new TP=2:
   target 1: [F/2, F)     ← old shards 2 + 3
 ```
 
-若从 TP=2 改为 TP=4，则每个旧 shard 被切给两个 target ranks。真正系统还要处理：
+若从 TP=2 改为 TP=4，则每个旧 shard 被切给两个 target ranks。叠加多维并行时，本质完全一样——**把每个 source shard 与 target shard 都统一投影到全局逻辑坐标区间上，按区间交集按需读取字节段**。例如对同一个全局形状 $[F, H]$ 的权重，从 `TP=4 × FSDP=2` 切到 `TP=2 × FSDP=2`（假定 FSDP 在每个 TP 分片内沿第 0 维再切一半）：
+
+```text
+saved (TP=4 × FSDP=2, 8 physical shards covering [0, F)):
+  tp0.dp0: [0, F/8)       tp0.dp1: [F/8, F/4)
+  tp1.dp0: [F/4, 3F/8)    tp1.dp1: [3F/8, F/2)
+  tp2.dp0: [F/2, 5F/8)    tp2.dp1: [5F/8, 3F/4)
+  tp3.dp0: [3F/4, 7F/8)   tp3.dp1: [7F/8, F)
+
+loaded (TP=2 × FSDP=2, 4 target shards):
+  new_tp0.dp0: [0, F/4)    ← read intersection: tp0.dp0 + tp0.dp1
+  new_tp0.dp1: [F/4, F/2)  ← read intersection: tp1.dp0 + tp1.dp1
+  new_tp1.dp0: [F/2, 3F/4) ← read intersection: tp2.dp0 + tp2.dp1
+  new_tp1.dp1: [3F/4, F)   ← read intersection: tp3.dp0 + tp3.dp1
+```
+
+如果保存时某些维度（如普通 DDP）存在多份副本，loader 还会根据 replication metadata 只从主副本读取一次，避免重复 I/O。真正系统还要处理：
 
 - PP degree 改变导致 layers 重新归属；
 - DP/FSDP world size 改变导致 optimizer shards 重分配；
@@ -238,35 +254,48 @@ Barrier 能证明所有仍存活的 ranks 到达某个同步点，但不能证�
 同步保存的 step 时间可近似写为：
 
 $$
-T_{step,ckpt}
+T_{\mathrm{step,ckpt}}
 =
-T_{train}
-+T_{snapshot}
-+T_{storage}
-+T_{finalize}
+T_{\mathrm{train}}
++T_{\mathrm{snapshot}}
++T_{\mathrm{storage}}
++T_{\mathrm{finalize}}
 $$
 
-一种常见的异步保存路径是同步完成 staging，再把较慢的 $T_{storage}$ 与后续训练重叠：
+工程上常见的异步保存主要有两种 staging（主机内存中转暂存）生命周期设计。
+
+### 同步 D2H Staging + 异步写盘
+
+前台先完成从 GPU 到主机内存的 D2H（Device-to-Host）拷贝，一旦快照安全落入独立 host staging buffer，训练流就立刻继续下一步，把最慢的 $T_{\mathrm{storage}}$ 与 $T_{\mathrm{finalize}}$ 交给后台 worker 与后续训练重叠：
 
 ```text
-training rank:
-  freeze state → GPU-to-host staging → continue next step
-
-background worker:
-  host staging → storage write → checksum → finalize
+training stream:  step k | [freeze + D2H copy (stall)] | step k+1 fwd/bwd/opt ...
+storage worker:                                        | host → storage → checksum → finalize
 ```
 
-在这条路径中，前台 stall 包含 snapshot 与 staging；但不能把整个 GPU-to-host copy 都视为所有异步方案必付的前台停顿。[PyTorch DCP 的异步保存教程](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html#fully-asynchronous-staging-with-defaultstager)给出了 PyTorch 2.9 引入的 `DefaultStager`：D2H 可在后台与后续计算重叠，调用方在首次修改待保存状态前等待 `staging_completion`。教程示例将等待放在下一步 `optimizer.step()` 前；若 forward 会更新 buffer，或 RNG/data cursor 也在后台读取，它们必须更早冻结、复制或同步，不能机械照搬这个等待位置。磁盘上传完成是另一条 `upload_completion` 边界。
+这条路径语义最简单，但前台仍需承担完整的 D2H 拷贝停顿。
 
-所以应测量关键路径上真正暴露的 snapshot/staging 时间，而不是只给各阶段时长做加法。异步仍会消耗：
+### 全异步 D2H Staging + 异步写盘
 
-- pinned host memory；
+更进一步的做法是连 D2H 拷贝本身也放到独立 copy stream 上，与 step $k+1$ 的前反向计算重叠。例如 PyTorch 2.9 在 [PyTorch DCP 异步保存方案](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html#fully-asynchronous-staging-with-defaultstager) 中引入的 `DefaultStager`，把生命周期拆成两条清晰边界——**`staging_completion`**（D2H 拷贝完成，GPU 状态可安全改写）与 **`upload_completion`**（存储持久化与 finalize 完成）：
+
+```text
+training stream:  step k | [launch D2H] | step k+1 fwd/bwd | wait(staging_completion) | opt.step()
+D2H copy stream:                        | GPU → pinned host staging ──┘
+storage worker:                                                                       | host → storage → finalize (upload_completion)
+```
+
+在标准训练中，如果 step $k+1$ 的 forward/backward 只读取参数而不原地修改待保存状态，等待 `staging_completion` 可以延迟到下一次 `optimizer.step()` 之前；但如果 forward 自身会原地更新模型 buffer（如某些统计缓冲），或者 RNG/data cursor 也在后台读取，则必须对这些状态更早冻结、独立拷贝或提前同步，不能机械照搬等待位置。
+
+因此评估异步保存时，应测量关键路径上真正暴露的停顿时间，而不是简单把各阶段耗时相加。异步保存同样会消耗系统资源：
+
+- pinned host memory（锁页主机内存，DMA 异步传输必需）；
 - PCIe/NVLink copy bandwidth；
-- CPU cycles 与内存带宽；
-- NIC/parallel filesystem bandwidth；
-- background process/thread 与文件 descriptors。
+- CPU cycles 与主机内存带宽；
+- NIC 与并行文件系统带宽；
+- 后台进程/线程与文件描述符。
 
-如果后台写入还没完成就触发下一个 checkpoint，staging buffers 会堆积，最终把训练拖垮或耗尽 host memory。系统需要限制 outstanding saves、合并或跳过过期请求，并在退出前等待最终提交。
+如果后台写入还没完成就触发下一个 checkpoint，staging buffers 会不断堆积，最终拖垮训练或耗尽 host memory。系统必须限制在途保存数（outstanding saves）、合并或跳过过期请求，并在作业退出前等待最终 `upload_completion`。
 
 ## Snapshot Immutability 是异步正确性的核心
 
@@ -283,22 +312,24 @@ background worker:
 
 ## Checkpoint 频率怎样选择
 
-保存太频繁会浪费训练时间和存储带宽；太稀疏则在故障时重算大量 steps。若一次 checkpoint 的不可隐藏成本为 $C$，作业平均故障间隔为 $M$，经典近似会让合理周期落在：
+保存太频繁会浪费训练时间和存储带宽；太稀疏则在故障时重算大量 steps。设单次 checkpoint 不可隐藏的时间停顿为 $C$、作业级平均无故障时间（MTTF，Mean Time To Failure）为 $M$（**$C$ 与 $M$ 须使用相同时间单位，如分钟或秒，且满足 $C \ll M$**）。按周期 $T$ 保存时，单位时间内的保存开销占比约为 $\frac{C}{T}$，故障随机落入周期内平均损失半个周期 $\frac{T}{2}$、重算损失占比约为 $\frac{T}{2M}$；对总损耗 $\frac{C}{T}+\frac{T}{2M}$ 求极小值，即可得到经典的 Young-Daly 近似周期：
 
 $$
-T_{interval}\approx\sqrt{2CM}
+T_{\mathrm{interval}}\approx\sqrt{2CM}
 $$
 
-这只是起点。大规模 GPU 作业还要考虑：
+代入一个直观算例：若单次保存的前台暴露停顿 $C=2$ 分钟、千卡作业的 MTTF 为 $M=600$ 分钟（10 小时），则 $T_{\mathrm{interval}}\approx\sqrt{2\times 2\times 600}\approx 49$ 分钟（此时保存开销与故障重算期望各约 $4.1\%$，合计约 $8.2\%$）。
+
+这只是决策起点。大规模 GPU 作业还要综合考虑：
 
 - 作业级 MTTF 会随节点数和依赖组件增加而下降；
 - scheduler preemption 是否可提前通知；
 - 数据/模型规模让 checkpoint bytes 随时间是否变化；
-- 异步 I/O 有多少真正被隐藏；
+- 异步 I/O 有多少真正被隐藏（真正代入 $C$ 的应是不可隐藏的暴露成本，而非后台总写盘时长）；
 - 恢复、重新排队和数据校验的固定成本；
 - 是否保留本地高频快照与远端低频 durable 快照两层策略。
 
-实践中应从故障日志计算“每次故障丢失的 committed tokens”，再调整 cadence，而不是固定每 N 小时保存一次。
+实践中应从故障日志计算“每次故障丢失的 committed tokens”，再动态调整 cadence，而不是机械地固定每 N 小时保存一次。
 
 ## Data Loader State 决定是否真正续训
 
@@ -338,7 +369,7 @@ $$
 - 没有 in-flight activation/P2P request；
 - data cursor 已推进到对应 step 边界。
 
-若要从流水中途精确恢复，需要专门的 quiesce、版本化日志与重放协议，保存每个 stage 的 outstanding micro-batches、必要 activation/gradient、Forward 参数版本、通信的逻辑身份和 schedule position。正在执行的 CUDA kernel、NCCL/P2P request handle 及其传输进度，不能作为普通 state dict 直接序列化后在新进程恢复；应先形成可恢复边界，或在恢复时重新创建通信并确定性重放未提交工作。这通常比重做当前 step 更贵也更容易出错。
+若要从流水中途精确恢复，需要专门的静默排空（quiesce）、版本化日志与重放协议，保存每个 stage 的 outstanding micro-batches、必要 activation/gradient、Forward 参数版本、通信的逻辑身份和 schedule position。正在执行的 CUDA kernel、NCCL/P2P request handle 及其传输进度，不能作为普通 state dict 直接序列化后在新进程恢复；必须先形成可恢复边界，或在恢复时重建通信并确定性重放未提交工作。这通常比重做当前 step 更贵也更容易出错。
 
 因此可以允许故障时丢掉当前未提交 step，但不能把“目录已经写了一半”误认为新 checkpoint。
 

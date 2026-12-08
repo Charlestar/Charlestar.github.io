@@ -3,7 +3,7 @@ layout: post
 title: "DeepEP：把 MoE 的 Dispatch 与 Combine 做成专用数据面"
 subtitle: "理解变长通信、两级互联、低延迟路径、FP8 传输与计算重叠"
 date: 2026-07-23 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: moe-communication
@@ -24,7 +24,7 @@ Expert Parallel 把不同 experts 放在不同 GPU 上。Router 选出 Top-$k$ e
 
 DeepEP 的定位，就是把这些需求收进一个面向 Expert Parallel 的 GPU 通信数据面。它不仅提供“发送张量”的能力，还把路由元数据、buffer、通知、低精度 payload、dispatch/combine 配对与异步依赖纳入同一条执行路径。
 
-本文不把某个版本的 API 当作永远不变的标准，而是沿着一轮 MoE forward，解释 DeepEP 为什么存在、各组件解决什么问题，以及接入 serving runtime 时仍有哪些职责不属于通信库。
+由于 DeepEP 的接口与底层后端仍在快速演进，与其死记某个版本的具体函数签名，不如沿着一轮 MoE forward 拆解它的核心设计：它为什么存在、各组件分别解决什么问题，以及接入 serving runtime 时哪些职责仍必须由上层承担。
 
 ## 通用 collective 少知道了一层语义
 
@@ -175,24 +175,24 @@ T_{MoE}
 =T_{route+dispatch+expert+combine}
 $$
 
-DeepEP V2 会根据 MoE 配置分析计算 SM/QP 数，也允许调用方覆盖。官方性能表同时报告 bandwidth 与 SM count，就是提醒读者：两条同样达到 90 GB/s 的路径，若一条占 24 个 SM、另一条占 6 个 SM，它们与计算重叠的价值并不相同。
+DeepEP V2 会根据 MoE 配置分析计算所需的 SM 数与 RDMA 队列对（QP，Queue Pair）数，也允许调用方手动覆盖。官方性能表同时报告 bandwidth 与 SM count，正是为了说明：两条同样跑出 90 GB/s 的路径，一条占 24 个 SM、另一条只占 6 个 SM，它们与计算重叠时的系统价值截然不同。
 
-这些数字只能在相同 GPU、NIC、拓扑、message shape 和版本下比较，不能当成任何集群的固定结论。
+当然，这些实测数字只在相同 GPU、NIC、拓扑、message shape 与代码版本下具备可比性，跨集群部署时仍需实测标定。
 
 ## 高吞吐与低延迟不是两套数学，而是两种形状
 
-DeepEP V1 文档把 normal kernels 和 low-latency kernels 分开描述；V2 在 `ElasticBuffer` 下统一接口，但 Prefill 与 Decode 的优化目标仍然不同。
+DeepEP V1 把 **normal kernels（高吞吐路径）** 与 **low-latency kernels（低延迟路径）** 分开实现；V2 则在 `ElasticBuffer` 下统一了接口入口，但 Prefill 与 Decode 面向的通信形状与优化重点依然迥然不同。
 
-### Prefill / 训练形状
+### Prefill / 训练形状（高吞吐取向）
 
 一轮有较多 tokens：
 
-- payload 大，链路带宽决定性更强；
-- counts 和 launch 固定成本容易摊薄；
+- payload 较大，链路带宽决定性更强；
+- counts 交换和 kernel launch 的固定成本容易摊薄；
 - expert GEMM 更大，存在流水化 overlap 空间；
 - buffer 峰值与路由倾斜更需要关注。
 
-目标更接近：
+在机制上，这类高吞吐路径（如 V1 normal kernels）会先经节点内 NVLink 聚合再经跨节点 RDMA 转发，通过两级混合转发把单次大消息打满网卡带宽，同时控制占用的 SM 数量以留出算力。目标更接近：
 
 $$
 \max \frac{\text{logical payload bytes}}{T_{dispatch/combine}}
@@ -200,16 +200,16 @@ $$
 
 但仍要同时观察真实 NIC bytes、SM 占用和端到端 layer time。
 
-### Decode 形状
+### Decode 形状（低延迟取向）
 
-每条活跃 sequence 每步通常贡献一个 token：
+每条活跃 sequence 每步通常只贡献一个 token：
 
 - 消息小而频繁；
-- notification、CPU sync 和 RTT 占比更高；
-- 每个 expert 的 GEMM 可能只有几个 rows；
-- 任一 rank 的迟到都会反映到 TPOT。
+- 完成通知、CPU 同步与网络往返时延（RTT）占比显著升高；
+- 每个 expert 的 GEMM 可能只有寥寥几行；
+- 任一 rank 迟到都会直接抬高 TPOT。
 
-目标更接近最小化一次 dispatch/combine 的固定延迟，而不是把大 buffer 填满。一个在 8K-token benchmark 达到高带宽的 kernel，不能证明它在 64-token Decode batch 下有更低延迟。
+因此低延迟路径（如 V1 low-latency kernels）走的是另一条路：依托纯 RDMA 与 **IBGDA**（InfiniBand GPUDirect Async，允许 GPU 线程绕过 CPU 代理直接向网卡敲门铃提交发送请求）压缩启动与通知延迟，配合预分配对称缓冲区和固定上界设计省去动态握手往返，并通过 hook 式异步重叠在等待远端数据期间让出计算资源。它的核心目标是把单次小消息 dispatch/combine 的固定延迟压到最低，而不是把大 buffer 填满——一个在 8K-token 基准上跑出高带宽的 kernel，未必在 64-token Decode batch 下延迟更低。
 
 因此接入时至少要用两套基准：实际 Prefill token bucket，以及由线上并发与 continuous batching 形成的 Decode token 数分布。
 
@@ -232,24 +232,24 @@ NIC ── local fabric ── GPU
 1. 原本可在节点内完成的 traffic 绕行或复制到跨节点路径；
 2. 许多 GPU 各自向远端发送小消息，放大 QP、通知和交换机压力。
 
-DeepEP 面向 NVLink 节点内通信与 RDMA 跨节点通信设计，并支持不同规模的 scale-up/scale-out domain。V2 当前实现转向 NCCL Gin backend，同时保留 hybrid/direct 模式；V1 的 NVSHMEM 路径仍有单独 legacy 文档。部署文档必须固定 commit/tag，因为 transport backend 与依赖要求会随版本变化。
+DeepEP 面向 NVLink 节点内高速域（scale-up domain）与 RDMA 跨节点网络域（scale-out domain）分层设计，并支持不同规模的集群拓扑。V2 当前实现转向 **NCCL GIN**（NCCL 的 GPU-Initiated Networking 后端），同时保留 hybrid/direct 模式；V1 基于 **NVSHMEM**（跨 GPU 共享内存通信库，常与 IBGDA 配合）的路径则保留在单独的 legacy 文档中。部署文档必须固定 commit/tag，因为 transport backend 与依赖要求会随版本变化。
 
 ## DeepEP V1 与 V2 的边界不能混写
 
-DeepEP 是快速演进的开源项目。当前仓库说明的 V2 有几项结构变化：
+DeepEP 是快速演进的开源项目。仓库说明的 V2 相比 V1 有几项结构变化：
 
-- 高吞吐与低延迟 API 统一到 `ElasticBuffer`；
-- EP backend 从 V1 的 NVSHMEM 主路径转向更轻量的 NCCL Gin；
-- kernel 采用运行时 JIT 组织；
-- 支持更大的 scale-up/scale-out domain；
-- 通过分析式方法选择 SM 与 QP 数；
-- 在保持吞吐的同时降低部分场景的 SM 使用；
-- buffer 消耗高于 V1；
-- V1 的某些 0-SM 低延迟 RDMA 能力不再属于 V2 当前路径。
+- 高吞吐与低延迟 API 统一收口到 `ElasticBuffer`；
+- EP backend 从 V1 的 NVSHMEM 主路径转向更轻量的 NCCL GIN；
+- kernel 采用运行时即时编译（JIT）组织；
+- 支持更大规模的 scale-up/scale-out domain；
+- 通过分析式方法自动选择 SM 与 QP 数；
+- 在保持吞吐的同时降低部分场景的 SM 占用；
+- buffer 显存消耗高于 V1；
+- V1 中基于 NVSHMEM/IBGDA 的部分 0-SM 低延迟 RDMA 机制不再属于 V2 当前主路径。
 
-因此，网上常见的 `Buffer`、`Buffer.set_num_sms`、NVSHMEM 配置和 low-latency 专用接口，可能描述的是 V1；当前 README 示例使用的是 V2 `ElasticBuffer` 与 `EPHandle`。文章、部署脚本和故障排查记录应明确版本，不能把两代参数拼在同一配置里。
+因此，社区资料里常见的 `Buffer`、`Buffer.set_num_sms`、NVSHMEM 配置和 low-latency 专用接口多半描述的是 V1；而新版本示例使用的是 V2 的 `ElasticBuffer` 与 `EPHandle`。部署脚本和排查文档必须标明具体版本，切忌把两代参数混写在同一份配置里。
 
-版本变化不影响核心抽象：route-aware dispatch、paired combine、预分配通信空间和显式异步依赖仍然成立。
+尽管接口与后端在演进，底层抽象始终一致：路由感知 dispatch、配对 combine、预分配通信空间和显式异步依赖仍然是 MoE 专用数据面的基石。
 
 ## FP8 Dispatch 减少的是 payload，不是全部成本
 
@@ -265,7 +265,7 @@ $$
 V_{FP8}\approx N_aH + V_{scale}
 $$
 
-其中 `scale` 的数量取决于量化粒度。这个 $N_aH$ 不是 DeepEP 必然发送的物理行数：若同一 token 的多个 experts 位于同一 destination rank，route-aware dispatcher 可以复用一份 hidden state；实际主体字节应按不同 destination 上的 token 副本数计算。DeepEP 接口可以让 dispatch 输入由 data 与 scale factors 组成，combine 仍可使用 BF16，从而优先压缩跨网络的 expert 输入。
+其中 `scale` 的数量取决于量化粒度（如按 token 或按 128 维分块）。需要区分的是，公式里的 $N_a$ 按 assignment 展开计数，并不等同于 DeepEP 必然发送的物理 hidden-state 行数：如果同一个 token 选中的多个 experts 恰好落在同一 destination rank，路由感知 dispatcher 只需向该目标 rank 发送一份 hidden state，到达后再展开给本地专家，因此实际主体字节应按去重后的跨 rank 发送行数计算。DeepEP 接口也支持 dispatch 传入量化 data 与 scale factors、combine 保持 BF16，从而优先压缩跨网络的专家输入。
 
 但端到端收益还要扣除：
 
@@ -277,7 +277,7 @@ $$
 
 若 Decode payload 很小，固定量化开销可能抵消节省的字节；若网络是主要瓶颈，收益更明显。需要分别对质量、dispatch 时间、expert GEMM 以及完整 TPOT 做消融。
 
-上面的公式里 `k` 已包含在 $N_a$，不能再次相乘。通信容量建模时最常见的错误之一，就是混用 token 数和 assignment 数，导致 Top-$k$ 被漏算或重复计算。
+另外注意，上面公式中的 $N_a = N_t k$ 已经包含了 Top-$k$ 因子，计算时切勿把 $k$ 重复再乘一次。容量建模时混用 token 数与 assignment 数，是导致 Top-$k$ 漏算或重复计算的常见原因。
 
 ## Router 权重什么时候应用
 
@@ -327,16 +327,22 @@ $$
 - grouped GEMM 工作量；
 - combine 最晚完成时间。
 
-这里必须把 source 输入上界与 destination 接收负载分开。以 DeepEP V2 的固定提交 [`01dc3aa`](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/csrc/elastic/buffer.hpp)为准，`dispatch` 从输入 `x` 读取 `num_tokens`，并检查它不超过 `num_max_tokens_per_rank`。因此这个参数限制的是**单次 dispatch 中每个 source rank 输入的 token 数**，所有 ranks 必须使用同一个上界 $M$：
+在规划 buffer 容量时，务必分清三个容易混淆的计数口径：
+
+**口径一：源端单卡输入 token 上界 $M$。** 以 DeepEP V2 提交 [`01dc3aa`](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/csrc/elastic/buffer.hpp) 为准，`dispatch` 会校验输入张量 `x` 的 `num_tokens` 不超过 `num_max_tokens_per_rank`。它约束的是**单次 dispatch 中每个 source rank 输入的 token 数**，且全组所有 rank 共享同一个上界：
 
 $$
 M=\texttt{num\_max\_tokens\_per\_rank}
 \ge\max_r N^{input}_r
 $$
 
-上面的 $L_r$ 则是 destination rank 的逻辑 assignment 数，$N_a/P_e$ 是平均接收 assignments，均不能代替 $M$。例如 4 个 source ranks 各输入 128 个 token、Top-2 时，$M=128$ 已覆盖源输入，总 assignments 为 1024、平均每个 destination 为 256。若所有 token 都选中同一 destination 上的两个 experts，该 rank 可收到 512 个去重 token，并在本地展开为 1024 个 expert 输入；这些接收计数没有把 source 上界变成 512 或 1024。
+**口径二：目的端去重接收 token 数（`num_recv_tokens`）。** 同一个 token 若选中同一目的卡上的多个专家，网络上只收到一份去重后的隐藏状态。
 
-通信区容量应通过该版本的 buffer-size API，使用 $M$、rank 数、hidden size、Top-k、dtype 和拓扑等参数计算；接收/展开 tensor 还受路由去重、每个 expert 的 alignment 与同步分配模式影响。[同一提交的 `EPHandle`](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/deep_ep/buffers/elastic.py)分别保存 `num_recv_tokens`、`num_expanded_tokens` 和 per-expert counts，正是为了区分这些口径。接收热点依然会增加临时空间和尾延迟，但不能通过混用参数单位来估计。
+**口径三：目的端按专家展开的输入行数（`num_expanded_tokens` / $L_r$）。** 这是本地各专家实际消费的逻辑 assignment 总数（全组均值约为 $N_a / P_e$）。
+
+举个直观例子：4 个 source ranks 各输入 128 个 token、Top-2 路由。此时源端上界 $M = 128$ 即可覆盖输入；全局共产生 $4 \times 128 = 512$ 个 token、$1{,}024$ 个逻辑 assignments，平均每个 destination 收到 256 个 assignments。即使出现最极端倾斜——全部 512 个 token 都同时选中某一张卡上的两个 experts——该 destination 也只是收到 512 个去重 token（`num_recv_tokens=512`）、在本地展开为 1,024 行专家输入（`num_expanded_tokens=1024`），而不会改变 `num_max_tokens_per_rank` 对应的源输入上界 $M=128$。
+
+因此，通信区大小应直接调用对应版本的 buffer-size API，依据 $M$、rank 数、hidden size、Top-$k$、dtype 和拓扑等参数算清；接收与展开侧的临时空间则受路由去重、每个 expert 的内存对齐以及分配模式影响。[同一提交的 `EPHandle`](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/deep_ep/buffers/elastic.py) 正是通过分别记录 `num_recv_tokens`、`num_expanded_tokens` 和 per-expert counts 来清晰隔离这几类口径。接收热点确实会放大临时显存与尾延迟，估算时应按各自口径分别核算，避免混用单位。
 
 工程上可以组合：
 
@@ -405,7 +411,7 @@ Combine contract
 (microbatch_id, layer_id, decode_step, dispatch_epoch)
 ```
 
-在 debug/验证构建中校验 handle 与 combine 调用一致，避免异步执行下的 ABA 问题。
+在 debug 与验证构建中校验 handle 与 combine 调用的四元组是否完全一致，防止异步复用下的 ABA 问题（即旧轮次任务误匹配到已被新一轮复用的同名缓冲区或句柄）。
 
 ## 正确性验证应该覆盖极端路由
 
@@ -422,13 +428,13 @@ DeepEP 官方仓库提供测试，但接入一个具体模型仍需做端到端�
 9. 多节点 rank mapping 改变；
 10. handle 被错误复用时能够检测或测试失败。
 
-验证不变量包括逻辑 assignment 守恒：
+验证的核心不变量之一是逻辑 assignment 守恒（假设每 token 恰有 $k$ 个有效专家且无 dropping）：
 
 $$
 N_{valid,send}=N_{valid,recv}=N_tk
 $$
 
-这里的 $N_{valid,send}$、$N_{valid,recv}$ 均按 expert assignment 展开计数，包含本地执行；假定每 token 恰有 $k$ 个有效 expert。它不是 `num_recv_tokens` 等去重行数，也不包含 alignment padding；存在 `-1` 无效 slot 时应改为实际有效 assignment 总数。还要检查分布式 MoE output 与参考实现的数值误差。对 FP8 路径，应先验证 BF16 完全正确，再单独引入量化误差；不要同时调 permutation 和 dtype，避免错误互相掩盖。
+其中 $N_{valid,send}$、$N_{valid,recv}$ 均按逻辑 expert assignment 展开统计（含本地执行），既不同于去重后的 `num_recv_tokens`，也不含内存对齐补出的 padding 行；若存在 `-1` 无效 slot，则改为核对实际有效 assignment 总数。与此同时，还应将分布式 MoE output 与单卡参考实现做逐层数值对照；验证 FP8 路径时，务必先确认 BF16 完全通过，再单独打开量化并设定合理误差阈值，避免把重排错误和量化误差混为一谈。
 
 ## 性能基准要避免“逻辑带宽”误读
 
@@ -463,12 +469,12 @@ communication SM count
 
 跨节点 EP 会与 TP、KV transfer、checkpoint、存储等 traffic 共享网络。DeepEP 当前文档提出了几项运行建议：
 
-- 用 InfiniBand virtual lanes/service level 隔离 EP 与其他 workload；
-- 根据网络条件配置 adaptive routing；
+- 用 InfiniBand 虚拟通道（Virtual Lane，VL）与服务等级（Service Level，SL）隔离 EP 与其他业务流量；
+- 根据交换网络条件配置自适应路由（adaptive routing，按链路拥塞动态选择转发路径）；
 - 关注 congestion control 与优先级策略；
 - 正确选择 NIC 和 RDMA 参数。
 
-这些设置不能直接照抄。是否启用 adaptive routing、怎样分 VL、拥塞控制如何配置，要结合交换网络、运维策略和其他租户验证。文章中的 kernel 优化无法补偿错误布线、跨 NUMA 绑定或 NIC oversubscription。
+这些设置不能直接照抄。是否启用 adaptive routing、怎样分 VL、拥塞控制如何配置，要结合交换网络、运维策略和其他租户验证。软件层的 kernel 优化无法补偿物理布线错误、跨 NUMA（非统一内存访问节点）绑定或网卡带宽超配（NIC oversubscription）。
 
 一条最小拓扑审计应回答：
 
@@ -548,7 +554,7 @@ DeepEP 不是“更快的 All-to-All”这么简单。它把 MoE 路由的上层
 6. FP8 降低 payload，但不能省略 scale、量化开销和质量验证；
 7. V1/V2 backend、API 与依赖差异明显，部署必须固定版本。
 
-DeepEP 解决的是 token 怎样高效穿过 GPU 网络。它不能决定 experts 应该放在哪里，也不能修复 router 长期把流量压到少数 ranks 的问题。下一步要处理的正是 Expert Parallel Load Balancing：如何从 per-layer routing trace 推导热点、复制和重排 experts，又不改变模型的路由语义。
+DeepEP 解决的是 token 怎样高效穿过 GPU 网络，与上一篇讨论的 EPLB 刚好构成互补：EPLB 负责依据路由热点把逻辑专家复制到合适的物理 GPU，DeepEP 负责把 token 高效送达这些位置并准确回传。当这套机制继续横向扩展到跨多节点、数十乃至上百张 GPU 时，就会进入下一篇要讨论的 Wide EP：如何在超宽专家并行域内统筹并行折叠、分层通信、P/D 差异化布局与整组故障恢复。
 
 ## 参考资料
 

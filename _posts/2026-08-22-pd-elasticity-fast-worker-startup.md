@@ -3,7 +3,7 @@ layout: post
 title: "P/D 弹性：扩容决定发出后，GPU 为什么还不能接请求"
 subtitle: "从 SLO 控制环、权重分发与编译缓存到 Worker Ready Gate，拆解分离式推理的容量生效时间"
 date: 2026-08-22 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-inference
@@ -15,9 +15,9 @@ tags: [分布式推理, 分离式推理, Kubernetes]
 
 Prefill/Decode 分离之后，两个阶段终于可以独立扩容：输入突然变长就增加 Prefill Worker，输出变长或并发升高就增加 Decode Worker。这个控制思路很自然，却隐藏了一个决定线上效果的时间差。
 
-控制器在时刻 $$t$$ 把副本数从 4 改成 6，并不代表时刻 $$t$$ 已经多出两份服务能力。新实例还要获得 GPU、拉取镜像、装载数十到数百 GB 权重、建立并行通信组、编译 Kernel、捕获 CUDA Graph、规划 KV Cache，最后通过正确性与健康检查，才可以进入 Router 的候选集合。
+控制器在时刻 $$t$$ 把副本数从 4 改成 6，并不代表时刻 $$t$$ 已经多出两份服务能力。新实例还要获得 GPU、拉取镜像、装载数十到数百 GB 权重、建立并行通信组、编译 Kernel、捕获 CUDA Graph（将多条 kernel 启动录制为单张执行图以降低 CPU 调度开销）、规划 KV Cache，最后通过正确性与健康检查，才可以进入 Router 的候选集合。
 
-如果整段流程要几分钟，而一次流量峰值只持续几十秒，扩容可能在拥塞结束后才生效。此时 Autoscaler 的指标与公式即使完全正确，也无法挽回已经发生的 TTFT/TPOT 违约。
+如果整段流程要几分钟，而一次流量峰值只持续几十秒，扩容可能在拥塞结束后才生效。此时 Autoscaler 的指标与公式即使完全正确，也无法挽回已经发生的首 token 延迟（TTFT）与单输出 token 延迟（TPOT）违约。
 
 因此 P/D 弹性不是一个简单的副本数控制问题，而是两个互相约束的系统：
 
@@ -38,15 +38,15 @@ provisioned capacity：Pod 已获得 CPU、内存、GPU 和网络
 ready capacity：模型已加载并能满足当前接口与 SLO 的容量
 ```
 
-三者之间存在两个延迟：
+从期望容量到真正可接流量，中间跨过两段延迟，合计构成端到端的容量生效时间 $$T_{\text{ready}}$$：
 
 $$
-T_{capacity}
-=T_{provision}
-+T_{worker\_ready}
+T_{\text{ready}}
+=T_{\text{provision}}
++T_{\text{init}}
 $$
 
-其中 `provision` 包含调度、GPU 分配、镜像与容器启动；`worker_ready` 又包含权重、运行时与验证过程。
+其中 `provision`（基础设施就绪）包含调度、GPU 分配、镜像拉取与容器启动；`init`（推理进程初始化）包含权重装载、并行通信初始化、编译/图捕获与健康验证。
 
 如果只监控 Deployment 副本数，系统可能显示“扩容完成”，Router 却仍只有原来的 Worker。容量模型必须以 Ready Endpoint 或可实际完成请求的服务率为准。
 
@@ -61,8 +61,8 @@ group 1: P2, P3 → D4, D5, D6, D7
 
 这种拓扑有清晰的故障域，KV 传输目标也比较固定。但流量形态不会总按相同比例变化：
 
-- ISL 增长主要提高 Prefill Compute 与 TTFT 压力；
-- OSL 增长会延长 Decode 驻留时间，扩大 KV 占用；
+- 输入序列长度（ISL）增长主要提高 Prefill Compute 与 TTFT 压力；
+- 输出序列长度（OSL）增长会延长 Decode 驻留时间，扩大 KV 占用；
 - Prefix Cache 命中会减少 Prefill 工作，却不减少后续 Decode；
 - 推理模型的长输出可能让 Decode 突然成为瓶颈；
 - 长文档摘要则可能主要压住 Prefill。
@@ -88,20 +88,20 @@ request ───► │ P0  P1  P2  ...             │
 GPU Utilization 不能直接回答用户是否快要遇到 SLO 违约。Prefill 侧和 Decode 侧的用户体验指标不同：
 
 - Prefill Queue、输入长度和 Prefill Service Time 主要影响 TTFT；
-- Decode Active Sequences、KV 水位和每轮迭代时间主要影响 TPOT/ITL。
+- Decode Active Sequences、KV 水位和每轮迭代时间主要影响 TPOT 与 token 间延迟（ITL）。
 
 可以分别构造归一化压力：
 
 $$
-Load_P=
-\frac{\max(TTFT_{pred},TTFT_{actual})}
-{TTFT_{target}}
+\text{Load}_P=
+\frac{\max(\text{TTFT}_{\text{pred}},\text{TTFT}_{\text{actual}})}
+{\text{TTFT}_{\text{target}}}
 $$
 
 $$
-Load_D=
-\frac{\max(TPOT_{pred},TPOT_{actual})}
-{TPOT_{target}}
+\text{Load}_D=
+\frac{\max(\text{TPOT}_{\text{pred}},\text{TPOT}_{\text{actual}})}
+{\text{TPOT}_{\text{target}}}
 $$
 
 这类公式的价值在于把两种量纲变成共同的 SLO 距离：`Load=1` 表示到达目标边界，超过 1 表示服务体验已经或预计将越界。
@@ -140,14 +140,14 @@ D predicted work
 
 ## 5. 控制器真正需要预测多远
 
-若新 Worker 从创建到 Ready 需要 $$T_{ready}$$，控制器至少要预测这个时间范围内的容量：
+若新 Worker 从发起扩容到真正 Ready 需要 $$T_{\text{ready}}$$，控制器至少要预测这段提前量内的容量需求：
 
 $$
-C_{desired}(t)
-=f\bigl(W[t,t+T_{ready}], SLO, headroom\bigr)
+C_{\text{desired}}(t)
+=f\bigl(W[t,t+T_{\text{ready}}], \text{SLO}, \text{headroom}\bigr)
 $$
 
-当 $$T_{ready}=180s$$ 时，只看最近 10 秒 Queue Length 是不够的。扩容决策必须更早发出，或者长期维持足以覆盖这 180 秒的 Warm Capacity。
+当 $$T_{\text{ready}}=180\,\text{s}$$ 时，只看最近 10 秒 Queue Length 是不够的。扩容决策必须更早发出，或者长期维持足以覆盖这 180 秒的 Warm Capacity。
 
 降低 `T_ready` 会直接改善弹性：
 
@@ -178,7 +178,7 @@ T_ready
 + T_verify
 ```
 
-这是一份阶段清单和串行基线，不是所有实现的 wall-clock 恒等式。权重读取、反序列化、H2D 可以按 Chunk 流水，部分运行时初始化也可能并行；实际 `T_ready` 应取启动依赖 DAG 的最长路径，同时考虑共享带宽和资源竞争。把有重叠的阶段时长直接相加，会重复计算已经被覆盖的时间。
+这是一份阶段清单和串行基线，不是所有实现的 wall-clock 恒等式。权重读取、反序列化与主机内存到 GPU 显存的拷贝（H2D，Host-to-Device）可以按 Chunk 流水重叠，部分运行时初始化也可能并行；实际 `T_ready` 应取启动依赖有向无环图（DAG）的最长关键路径，同时考虑共享带宽和资源竞争。把有重叠的阶段时长直接相加，会重复计算已经被覆盖的时间。
 
 不同环境的主项完全不同：
 
@@ -188,7 +188,7 @@ T_ready
 - 权重已在 GPU，编译和 CUDA Graph Capture 又成为主项；
 - 多节点 MoE 还要等待所有 Rank、RDMA 与 Communicator 就绪。
 
-只有给每段建立 Trace，才能决定该做本地模型缓存、P2P 权重传输、AOT 编译还是减少 Graph Shape。笼统记录一个 `pod_start_seconds` 无法定位瓶颈。
+只有给每段建立 Trace，才能决定该做本地模型缓存、P2P 权重传输、提前编译（AOT，Ahead-Of-Time）还是减少 Graph Shape。笼统记录一个 `pod_start_seconds` 无法定位瓶颈。
 
 ## 7. 权重加载首先是一条带宽流水线
 
@@ -200,17 +200,17 @@ object store / remote filesystem
 node local disk or page cache
         ↓
 host memory
-        ↓ PCIe / NVLink-C2C
+        ↓ PCIe / NVLink-C2C（CPU-GPU 高速片间互连）
 GPU HBM
 ```
 
-若模型大小为 $$M$$，路径中可持续带宽最小值为 $$B_{min}$$，忽略其他开销时有下界：
+若模型权重总大小为 $$M$$（例如以 GB 计），链路各段可持续带宽的最小值为 $$B_{\min}$$（GB/s），忽略其他开销时存在传输时间下界：
 
 $$
-T_{weight}\ge\frac{M}{B_{min}}
+T_{\text{weight}}\ge\frac{M}{B_{\min}}
 $$
 
-真实系统还要支付文件元数据、Shard 打开、校验、反序列化、Layout 转换和并发争用。十个 Worker 同时从同一对象存储下载，不会自动得到十倍总带宽，反而可能制造 Thundering Herd。
+真实系统还要支付文件元数据、Shard 打开、校验、反序列化、Layout 转换和并发争用。十个 Worker 同时从同一对象存储下载，不会自动得到十倍总带宽，反而可能制造惊群效应（Thundering Herd）。
 
 因此权重分发要回答两个问题：
 
@@ -236,8 +236,8 @@ L4: 远端对象存储
 调度器不应只问“哪台 GPU 空闲”，还要比较：
 
 $$
-T_{start}(worker,model)
-=T_{queue}+T_{artifact\_to\_GPU}+T_{runtime\_init}
+T_{\text{start}}(\text{worker},\text{model})
+=T_{\text{queue}}+T_{\text{artifact\_to\_GPU}}+T_{\text{runtime\_init}}
 $$
 
 一个稍晚空闲、但模型已在本地 NVMe 的节点，可能比立刻空闲却要跨区域下载的节点更早 Ready。
@@ -252,7 +252,7 @@ serving GPU A ── P2P RDMA ──► new GPU B
        └─ keep serving           └─ assemble model
 ```
 
-它与“共享 PVC 已缓存文件”解决的问题不同：
+它与“共享持久卷声明（PVC）已缓存文件”解决的问题不同：
 
 - 共享文件仍要经历文件系统读取与 H2D；
 - GPU-to-GPU 路径可以避免重复从远端存储取完整模型；
@@ -330,19 +330,19 @@ vLLM 官方调优文档说明，重复启动相同 `(model, config, hardware)` �
 
 | 路径 | 启动成本 | 稳态性能 | 适合场景 |
 | --- | --- | --- | --- |
-| Eager | 最低 | 通常较低 | 调试、极短生命周期 |
-| JIT + Cache | 首次高，后续低 | 较高 | 配置相对稳定的弹性池 |
-| AOT Artifact | 构建阶段高 | 启动稳定 | 硬件与配置可枚举的生产发布 |
+| Eager（即时解释执行） | 最低 | 通常较低 | 调试、极短生命周期 |
+| JIT（即时编译）+ Cache | 首次高，后续低 | 较高 | 配置相对稳定的弹性池 |
+| AOT Artifact（提前编译产物） | 构建阶段高 | 启动稳定 | 硬件与配置可枚举的生产发布 |
 
 vLLM 也允许关闭 CUDA Graph、跳过部分优化来换取更快启动，但这可能降低 Decode 稳态吞吐。Autoscaler 不应只最小化 `T_ready`，而忽略 Worker 进入 Ready 后的服务率。
 
 真正要最小化的是峰值期间的总违约或成本：
 
 $$
-Cost=
-Cost_{startup}
-+Cost_{steady\_state}
-+Penalty_{SLO}
+\text{Cost}=
+\text{Cost}_{\text{startup}}
++\text{Cost}_{\text{steady\_state}}
++\text{Penalty}_{\text{SLO}}
 $$
 
 短暂 Burst 可以启用轻量启动配置，长期扩容则值得支付更多编译成本；但两类 Worker 的能力必须被 Router 和 Capacity Model 区分。
@@ -370,7 +370,7 @@ phase 3: advertise upgraded capacity profile
 
 启动过程中，Runtime 要为权重、KV Pool、Workspace 和 CUDA Graph 分配大量显存。反复分配、清零和 Profile 会产生额外时间。
 
-CUDA Virtual Memory Management 提供保留虚拟地址区间、创建物理分配并进行 Map/Unmap 的能力。基于它可以设计稳定的虚拟布局，让某些生命周期切换只重新映射物理页，而不重新构造全部地址关系。
+CUDA 虚拟内存管理（VMM，Virtual Memory Management）提供保留虚拟地址区间、创建物理分配并进行 Map/Unmap 的能力。基于它可以设计稳定的虚拟布局，让某些生命周期切换只重新映射物理页，而不重新构造全部地址关系。
 
 但 VMM 不是“保存上一次进程显存”的通用快照：
 
@@ -393,13 +393,13 @@ CUDA Virtual Memory Management 提供保留虚拟地址区间、创建物理分�
 - Driver/Kernel Workspace 改变；
 - Graph Shape 或并行规模变化；
 - Multi-LoRA、Encoder 或新 Backend 引入额外显存；
-- MIG/容器限制不同。
+- 硬件切分实例（MIG，Multi-Instance GPU）或容器显存限制不同。
 
 保守值会降低并发，激进值会启动 OOM。系统需要在 Manifest 中绑定硬件和配置指纹，失败时自动回到完整 Profile，而不是无限重启同一个错误 Pod。
 
 ## 17. 并行 Worker 的 Ready 是一个 Barrier
 
-TP、PP 或 EP 实例不是若干独立 Pod 的简单集合。只有全部 Rank 满足同一 Generation 的条件，整个实例才可服务：
+TP、PP 或 EP 实例不是若干独立 Pod 的简单集合，必须跨越同步栅栏（Barrier）——只有全部 Rank 满足同一 Generation 的条件，整个实例才可服务：
 
 ```text
 all ranks scheduled
@@ -485,7 +485,7 @@ link class:
 
 若 `Load_P` 刚超过 1 就扩 P，刚低于 1 就缩 P，启动延迟和观测噪声会让系统不断来回变化。稳定控制器通常需要：
 
-- Scale-up 与 Scale-down 使用不同阈值；
+- Scale-up 与 Scale-down 使用不同阈值（即引入滞回区间 Hysteresis 抑制抖动）；
 - 规定最短 Ready/Idle 时间；
 - 加入 Cooldown 与每轮最大变化量；
 - 统计目标容量与实际 Ready 容量差；

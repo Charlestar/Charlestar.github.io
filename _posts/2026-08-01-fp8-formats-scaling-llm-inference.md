@@ -3,7 +3,7 @@ layout: post
 title: "FP8 推理：E4M3、E5M2、Scale 与 Tensor Core 到底怎样配合"
 subtitle: "分清权重存储、Activation 量化、GEMM、KV Cache 与通信的五条低精度路径"
 date: 2026-08-01 09:00:00 +0800
-last_modified_at: 2026-10-15
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-quantization
@@ -13,9 +13,9 @@ mathjax: true
 tags: [模型量化, GPU优化, LLM推理]
 ---
 
-“这个模型是 FP8”可能表达五种不同事实：checkpoint 权重以 FP8 保存、加载时把 BF16 权重转成 FP8、线性层同时使用 FP8 权重和 activation、KV Cache 以 FP8 存储，或者跨 GPU activation 以 FP8 传输。它们节省的资源、需要的 scale、数值风险和硬件 kernel 完全不同。
+在工程讨论中，“这个模型用了 FP8”其实可能指向五件截然不同的事：权重文件以 FP8 存储、加载时把 BF16 权重在线转成 FP8、线性层矩阵乘（GEMM）同时用 FP8 权重和激活值（activation）、推理阶段的 KV Cache 以 FP8 存放，或者跨卡通信的激活值用 FP8 传输。这五条路径节省的硬件资源、所需的缩放参数（scale）、数值风险和底层算子（kernel）各不相同。
 
-FP8 真正的执行链不是把 dtype 名字从 `bf16` 改成 `float8`，而是：
+真正落地一条 FP8 执行链，远不只是把数据类型标签从 `bf16` 改成 `float8`，而是走完六个连续环节：
 
 ```text
 high-precision tensor
@@ -26,107 +26,118 @@ high-precision tensor
   → preserve or update scale metadata
 ```
 
-若原定的 FP8 GEMM 实际回退为 BF16 GEMM，或者在热路径重复转换，可能只剩容量收益、没有预期计算收益；过粗的 scale 还可能导致质量回退。这与主动让累加、输出或敏感算子保留较高精度不同，后者本来就是混合精度计算的一部分。
+这条链路里任何一环断掉，预期收益都会缩水：若 FP8 矩阵乘悄悄回退成 BF16 计算，或者在热路径上反复来回转换，往往只剩下显存容量收益而没有算力提速；若 scale 粒度过粗，还会带来明显的质量退化。需要注意的是，主动让乘加累加器、最终输出或对数值敏感的算子保持较高精度属于正常的混合精度设计，与意外回退不同。
 
-格式部分采用原始 FP8 论文中的 E4M3、E5M2 定义；其中 E4M3 对应常见类型名 `E4M3FN`。软件 recipe 则以 Transformer Engine **v2.3** 的固定实现为例，后文的默认值与支持条件都限定在这个版本，不代表所有低精度库的统一约定。
+为确保讨论边界清晰，本文的数值格式定义遵循原始 FP8 论文中的 E4M3（常见类型名为 `E4M3FN`）与 E5M2 标准；涉及具体软件实现与默认配置（recipe）时，均以固定版本 **Transformer Engine v2.3** 为例，不同低精度库的细节约定可能有所差异。
 
 ## 8 个 Bit 怎样分配
 
-常见 FP8 有两个编码：E4M3 和 E5M2。名称中的 `E` 是 exponent bits，`M` 是 fraction bits；另有一个 sign bit。正常数有效数的隐含前导 1 不包含在这三位或两位 fraction 中。
+常见的 FP8 分为两种编码：**E4M3** 与 **E5M2**。命名方式一目了然：`E` 表示指数位（exponent bits）数量，`M` 表示小数/尾数位（mantissa / fraction bits）数量，再加上最前面的 1 个符号位（sign bit），刚好凑齐 8 bit。和 IEEE 754 浮点数一样，正规数（normal）有效位中隐含的前导 `1` 不额外占用这 3 位或 2 位尾数空间。
 
 ```text
 E4M3: sign 1 + exponent 4 + mantissa 3 = 8 bits
 E5M2: sign 1 + exponent 5 + mantissa 2 = 8 bits
 ```
 
-两种格式的关键数值如下：
+两者的动态范围与精度取舍如下表所示：
 
-| 格式 | Exponent bias | 最大有限绝对值 | 最小正常数 | 最小正 subnormal | 特殊值 |
+| 格式 | 指数偏置（bias） | 最大有限绝对值 | 最小正规数 | 最小正非正规数（subnormal） | 特殊值 |
 | --- | ---: | ---: | --- | --- | --- |
 | E4M3FN | 7 | 448 | $$2^{-6}$$ | $$2^{-9}$$ | 正负零、NaN，没有 Inf |
 | E5M2 | 15 | 57,344 | $$2^{-14}$$ | $$2^{-16}$$ | 正负零、NaN、正负 Inf |
 
-表中的 subnormal 是非正规数：它们不使用正常数的隐含前导 1，因而能继续表示更接近零的值，但相对精度逐步下降。以 exponent 字段 $$e$$、fraction 整数 $$f$$、fraction 位数 $$m$$ 和 exponent bias $$b$$ 表示，正常有限数可写成 $$(-1)^S2^{e-b}(1+f/2^m)$$；exponent 为零时改用 $$(-1)^S2^{1-b}(f/2^m)$$。因此，E4M3FN 最小正 subnormal 恰为 $$2^{-6}/8=2^{-9}$$。[FP8 原论文 §3、表 1](https://arxiv.org/html/2209.05433v2#S3)
+怎么从位域直接算出表里的数字？记符号位为 $$S\in\{0,1\}$$、指数域整数为 $$e$$、尾数域整数为 $$f$$、尾数位数为 $$m$$、指数偏置为 $$b$$：
 
-格式后缀不能省略。`E4M3FNUZ` 的 bias 为 8，没有负零，与这里的 `E4M3FN` 并非相同的字节解释；E5M2 也有 FNUZ 变体。即使指数位、fraction 位的数量相同，也不能只改 dtype 标签就完成转换。[ONNX float8 定义](https://onnx.ai/onnx/technical/float8.html#e4m3fnuz-and-e5m2fnuz)
+- **正规数（$$e>0$$）**：数值为 $$(-1)^S 2^{e-b}(1+f/2^m)$$；
+- **非正规数（subnormal，$$e=0$$）**：取消隐含前导 1，改用 $$(-1)^S 2^{1-b}(f/2^m)$$，从而在接近 0 的区间继续细分，只是相对精度随数值变小逐步降低。
 
-BF16 有 8-bit exponent、7-bit mantissa；FP16 有 5-bit exponent、10-bit mantissa。FP8 同时减少范围或有效精度，不能在没有 scale 的情况下覆盖任意 Transformer tensor。
+代入这套公式，表中关键边界立刻清晰起来：
 
-E4M3 的 fraction 更多，E5M2 的指数范围更宽，对应不同张量的需求。Transformer Engine v2.3 的 `DelayedScaling` 与 `Float8CurrentScaling` 默认使用 hybrid：forward 的相关 FP8 张量采用 E4M3，backward 采用 E5M2。但不能把这个默认值扩大成所有 recipe：同版本的 `MXFP8BlockScaling` 默认使用 E4M3。[固定版本 recipe 定义](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
+- **E4M3FN** 放弃了无穷大（Inf），仅保留 $$e=15, f=7$$ 表示 NaN，因此 $$e=15, f=6$$ 仍是合法有限数，最大值为 $$2^{15-7}\times(1+6/8)=256\times 1.75=448$$；最小正非正规数为 $$2^{1-7}\times(1/8)=2^{-9}$$。
+- **E5M2** 与标准 IEEE 754 风格更接近，将 $$e=31$$ 整体留给 Inf（$$f=0$$）和 NaN（$$f\ne 0$$），因此最大有限数落在 $$e=30, f=3$$，即 $$2^{30-15}\times(1+3/4)=57{,}344$$；最小正非正规数为 $$2^{1-15}\times(1/4)=2^{-16}$$。[FP8 原论文 §3、表 1](https://arxiv.org/html/2209.05433v2#S3)
 
-纯推理没有 backward，E5M2 并不会因为“更安全”就自动更好；通常要根据 tensor 分布和硬件 recipe 选择。
+实战中还要特别留意类型后缀：`FN` 表示仅有限值加 NaN（无 Inf），而 `E4M3FNUZ` 中的 `UZ` 表示无负零（Unsigned Zero），其指数偏置变为 8，编码解释与 `E4M3FN` 完全不同；E5M2 同样存在 FNUZ 变体。即便 `E` 与 `M` 位数相同，不同后缀的字节含义仍不可混用。[ONNX float8 定义](https://onnx.ai/onnx/technical/float8.html#e4m3fnuz-and-e5m2fnuz)
+
+对比常见的 16-bit 浮点格式：BF16 拥有 8 位指数、7 位尾数；FP16 拥有 5 位指数、10 位尾数。FP8 把总位宽砍半，无论是范围还是有效精度都明显收窄，因此几乎无法脱离外部 scale 直接覆盖任意 Transformer 张量。
+
+在分工上，**E4M3 精度更高，E5M2 范围更宽**。在 Transformer Engine v2.3 中，`DelayedScaling` 与 `Float8CurrentScaling` 默认启用混合模式（hybrid）：前向传播的相关 FP8 张量用 E4M3 保精度，反向梯度用 E5M2 防溢出；而同版本的 `MXFP8BlockScaling` 则默认统一使用 E4M3。[固定版本 recipe 定义](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
+
+对于纯推理场景，不存在动态范围剧烈波动的反向梯度，E5M2 往往因尾数过少而损失过多精度，因此通常优先考察 E4M3，具体仍需结合张量分布与硬件 recipe 选型。
 
 ## FP8 与 INT8 的根本差异
 
-对称 INT8 的整数 levels 等间距：
+为什么有了 INT8 还要引入 FP8？最根本的差别在**数轴的刻度排布**。
+
+对称 INT8 是一把等距刻度尺，无论数值多大，相邻格点间隔都是固定的 $$s$$：
 
 ```text
 ..., -2s, -s, 0, s, 2s, ...
 ```
 
-FP8 有指数，绝对值越大，相邻可表示值的间距也越大。它能在一个编码中覆盖多个数量级，不必给整个范围使用相同绝对间距，但较少的 fraction 位仍会带来明显 rounding error。
+FP8 则更像一把**对数刻度尺**：靠近 0 的区域格点极其致密，绝对值越大，相邻可表示值的间距按指数级拉宽。它能让单个 8-bit 编码跨越多个数量级，避免小值被统一的大步长抹平；代价是仅有 2～3 位尾数，同一数量级内的舍入误差（rounding error）比同范围的 INT8 更粗。
 
-两者都通常需要外部 scale：
+尽管刻度排布不同，两者在工程上通常都需要**外部 scale**：
 
 ```text
 INT8 code + scale
 FP8 code + scale
 ```
 
-“FP8 本身有指数”不等于可以省略 scale。外部 scale 负责把当前 tensor 的有效范围移动到选定的 FP8 区间，内部 exponent 再表达 tensor 内部的数量级差异。关于整数等距格点与舍入，可以对照 [量化数值基础]({% post_url 2026-10-15-quantization-numerical-foundations %})。
+这里有一个常见直觉误区：以为 FP8 自带指数位就不再需要 scale。实际上，外部 scale 负责把当前张量的整体幅值“搬移”到 FP8 的最佳可表示区间内，内部指数位再负责刻画张量内部各个元素之间的数量级差异。关于整数等距格点与舍入规则，可以对照 [量化数值基础]({% post_url 2026-10-15-quantization-numerical-foundations %})。
 
 ## Scale 怎样把 Tensor 塞进 E4M3
 
-设原 tensor 为 $$X$$，目标格式的最大有限绝对值为 $$F_{max}$$，选择 scale $$s>0$$。一种一致写法是：
+设原高精度张量为 $$X$$，目标 FP8 格式的最大有限绝对值为 $$F_{\max}$$，选定正缩放因子 $$s>0$$。将张量映射到 FP8 编码的流程可写为：
 
 $$
-X_{fp8}=\operatorname{cast}_{fp8}
-\left(\operatorname{clip}\left(\frac{X}{s},-F_{max},F_{max}\right)\right)
+X_{\mathrm{fp8}}=\operatorname{cast}_{\mathrm{fp8}}
+\left(\operatorname{clip}\left(\frac{X}{s},-F_{\max},F_{\max}\right)\right)
 $$
 
-反量化近似为：
+反量化重建则直接乘回 $$s$$：
 
 $$
-\hat X=sX_{fp8}
+\hat{X}=sX_{\mathrm{fp8}}
 $$
 
-若使用 E4M3，最大表示值记为 $$F_{max}=448$$，基于当前绝对最大值：
+以 E4M3FN（$$F_{\max}=448$$）为例，若统计当前张量的绝对最大值（absmax）：
 
 $$
-a_{max}=\max\lvert X\rvert
+a_{\max}=\max\lvert X\rvert
 $$
 
-最直接的 scale 为：
+最直接的 scale 取法是让最大值刚好对齐格式上界：
 
 $$
-s=\frac{a_{max}}{F_{max}}
+s=\frac{a_{\max}}{F_{\max}}
 $$
 
-这个式子要求输入有限且 $$a_{max}>0$$，让最大值刚好落在格式边界。全零 tensor/block 应显式返回零 codes 并使用合法正 scale（例如 1），不能令 $$s=0$$ 后再计算 $$X/s$$；NaN/Inf 则需按 recipe 报错或处理。实际 recipe 还可能加入 margin、power-of-two rounding、历史统计、clipping 和 distributed amax reduction。本文的 $$s$$ 是反量化乘子，有些库把其倒数称为 `scale`，接入时必须核对方向。
+这一公式适用于有限输入且 $$a_{\max}>0$$ 的情形。对于全零张量或全零分块，应显式返回全零编码并赋予合法正 scale（例如 $$s=1$$），避免触发除零；若出现 NaN 或 Inf，则按具体 recipe 报错或传播。生产实现通常还会在该公式基础上叠加安全余量（margin）、2 的幂取整、历史统计、截断（clipping）以及分布式 amax 归约。另外请留意方向约定：本文的 $$s$$ 是反量化乘子，部分框架保存的是其倒数 $$1/s$$，接入前务必核对。
 
-本文的算例选择最近偶数舍入，并将有限越界值饱和到 $$\pm F_{max}$$。这是明确的转换策略，不是“E4M3 没有 Inf，所以所有 cast 一定自动饱和”。例如 CUDA Math API 12.8 的 FP8 转换就有显式 saturation 参数，调用方必须选择对应行为。[CUDA 12.8 转换接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__FP8__MISC.html)
+本文算例在转换时约定采用“最近偶数舍入（RNE）”并将有限越界值饱和到 $$\pm F_{\max}$$。需要注意的是，饱和行为属于显式转换策略，由具体指令参数决定——即便 E4M3FN 没有 Inf，底层转换也不会自动一律饱和，例如 CUDA Math API 12.8 的 FP8 转换接口就需要调用方显式指定 saturation 选项。[CUDA 12.8 转换接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__FP8__MISC.html)
 
-scale 太小会让大值溢出/饱和；太大则可能让小值进入 subnormal（非正规数）范围，丢失有效精度，甚至舍入为零。只要数值仍处于正常数范围，就不能仅凭缩放后的数值变小，断言它的相对精度变差。
+选择 scale 的核心权衡落在两个边界上：**scale 偏小**会导致大值饱和失真；**scale 偏大**则会把小值压进非正规数区间，逐步损失有效位甚至直接下溢归零。反过来说，只要缩放前后的数值始终停留在正规数范围内，单凭“缩放后数值变小了”并不会让相对精度变差——这一点正是下面分析缩放粒度的关键。
 
 ## Per-tensor Scaling 的优点与问题
 
-整张 tensor 共用一个 FP32 scale：
+**Per-tensor scaling（逐张量缩放）**让整张张量共用同一个 FP32 scale：
 
 ```text
 X_fp8[n, h] + one scale
 ```
 
-优点是元数据少、GEMM/通信接口简单。问题是一个 outlier 可以决定全局 scale，使较小的值触及格式的下溢边界。这里需要区分 FP8 的浮点网格与 INT8 的等距格点。
+它的优势很直观：元数据极少，矩阵乘和通信接口都很简洁。但风险也同样明显：只要张量里出现一个极大异常值（outlier），就会把全局 scale 顶得很高，迫使其他正常小值跌破下溢边界。
 
-对正常数，E4M3 在同一数量级区间 $$[2^j,2^{j+1})$$ 内的相邻有限格点间距为 $$2^{j-3}$$，这里 $$j$$ 是去掉 bias 后的指数，相对分辨率主要由三位 fraction 决定。用 $$2$$ 的整数次幂缩放，且缩放前后都不触及上溢、下溢边界时，只会移动指数，不会增加有效位数。例如按最近值舍入，$$1.1$$ 直接转 E4M3 得到 $$1.125$$；先乘 $$256$$，把 $$281.6$$ 舍入成 $$288$$，再除以 $$256$$，仍然得到 $$1.125$$。把正常数从“约 1”搬到“约几百”的编码区间，并不会自动获得更多有效精度；非 $$2$$ 的幂缩放可能改变舍入落点，但也没有这种精度保证。
+不过，FP8 的这种“异常值效应”与 INT8 有本质区别，必须把**正常数区间的精度不变性**和**跨区间的下溢归零**分开理解：
 
-真正的下溢反例是主体绝对值约 $$10^{-4}$$、单个 outlier 为 $$400$$。按当前最大值取 $$s=400/448$$，主体缩放后约为 $$1.12\times10^{-4}$$。原始 FP8 论文中 E4M3 的最小正常数为 $$2^{-6}$$，最小正 subnormal 为 $$2^{-9}$$；上述数值甚至小于最近值舍入到零的半步阈值 $$2^{-10}$$，因而会量化成零。若这些小值使用独立 scale，它们就有机会重新落回正常数范围。这才是更细粒度 scale 能改善这组数值表示的原因。[FP8 论文，表 1](https://arxiv.org/html/2209.05433v2#S3)
+- **正规数区间内，2 的幂缩放不增加精度**：对于 E4M3 正规数，在同一倍频区间 $$[2^j,2^{j+1})$$（$$j$$ 为去除偏置后的真实指数）内，相邻格点间距恒为 $$2^{j-3}$$，相对精度完全由 3 位尾数决定。只要缩放前后都没有触碰上溢或下溢边界，乘以 $$2$$ 的整数次幂只会平移指数位，不会多出任何有效精度。例如按最近偶数舍入，$$1.1$$ 直接转 E4M3 得到 $$1.125$$；先乘 $$256$$ 把 $$281.6$$ 舍入成 $$288$$，再除以 $$256$$，结果依然是 $$1.125$$。把正规数从“约 1”搬到“约几百”的编码区，并不会带来额外有效位数（非 2 的幂缩放虽可能改变舍入落点，但同样没有提升有效位数的保证）。
+- **真正致命的是下溢归零**：构造一个明确算例——主体数值约为 $$10^{-4}$$，张量中混入一个 $$400$$ 的 outlier。按最大值取 $$s=400/448\approx 0.893$$ 后，主体被缩放为 $$1.12\times10^{-4}$$。对照 E4M3FN 格式表，其最小正规数是 $$2^{-6}\approx 1.56\times 10^{-2}$$，最小正非正规数是 $$2^{-9}\approx 1.95\times 10^{-3}$$，舍入到零的半步阈值则是 $$2^{-10}\approx 9.77\times 10^{-4}$$。由于 $$1.12\times10^{-4}$$ 远小于该阈值，整个主体会被直接压成 `0`。一旦把这些小值拆出来赋予独立 scale，它们就能重新回到正规数区间内准确表示。这才是细粒度缩放真正发挥威力的机制。[FP8 论文，表 1](https://arxiv.org/html/2209.05433v2#S3)
 
-Per-tensor 适合分布相对稳定、outlier 可控的张量，也常是硬件/库最先支持的方案。这里的 tensor 指一个具体的权重或 activation 张量，并不意味着整个模型的所有层共享一份 scale；不同层的范围差异，应由各自的统计与参数反映。
+Per-tensor 适合分布平稳、异常值可控的张量，也是各类硬件与算子库最先完备支持的方案。需要顺带说明：这里的“per-tensor”指的是单个线性层的某一权重或激活张量，模型内不同层的量级差异仍由各自的独立 scale 分别刻画。
 
 ## Per-channel 与 Block Scaling
 
-更细粒度的 scale 让每组数值只需覆盖局部分布：
+为了打破极值对全局范围的牵制，可以把共享同一把 scale 的范围逐级缩小：
 
 ```text
 per-tensor:  one scale for X
@@ -134,27 +145,29 @@ per-channel: one scale for each row/column
 per-block:   one scale for each fixed-size block
 ```
 
-若 block $$g$$ 的绝对最大值为 $$a_g$$：
+对每个分块（block）$$g$$，按块内绝对最大值 $$a_g$$ 独立定标：
 
 $$
-s_g=\frac{a_g}{F_{max}}
+s_g=\frac{a_g}{F_{\max}}
 $$
 
-较细粒度可以减轻不同组的动态范围互相牵制，尤其是前面的下溢反例；是否降低具体张量的误差，仍要看选择的 scale 与舍入落点。代价包括更多 metadata、scale 加载与广播，以及 block axis、shard 边界和 kernel 布局的配合。
+细粒度缩放能够有效隔离局部异常值（特别是避免上面那种整片下溢归零）；具体到单个张量的最终误差是否降低，仍取决于选定的 scale 和舍入落点。相应地，系统需要承担更多元数据存储、scale 搬运广播，以及块轴向与多卡分片（shard）、底层 kernel 布局之间的严格对齐。
 
-“block scaling”也不是唯一格式。以 Transformer Engine v2.3 的三个 recipe 为例：
+在工程落地时，“block scaling”本身也有多种不同规格。以 Transformer Engine v2.3 内置的三种方案为例：
 
-| Recipe | 共享尺度的范围 | Scale 表示 | 需要区分的性质 |
+| Recipe | 共享尺度的范围 | Scale 表示 | 核心差异 |
 | --- | --- | --- | --- |
-| `Float8CurrentScaling` | 每个 tensor | 高精度 scale | 使用本轮数据计算范围 |
-| `Float8BlockScaling` | 配置的 1×128 或 128×128 block | FP32 容器，默认约束为 2 的幂，可放宽 | 不是 MX 的 32 元素格式 |
-| `MXFP8BlockScaling` | 指定方向上连续 32 个值 | E8M0，表示 2 的幂 | 块方向与归约轴、转置表示有关 |
+| `Float8CurrentScaling` | 整个张量 | 高精度 scale | 使用本轮实时统计计算范围 |
+| `Float8BlockScaling` | 1×128 或 128×128 分块 | FP32 容器，默认约束为 2 的幂（可放宽） | 不同于 MX 的 32 元素微块格式 |
+| `MXFP8BlockScaling` | 沿指定轴连续 32 个元素 | E8M0（8 位纯指数，专表 2 的幂） | 分块方向与归约轴、转置表示强绑定 |
 
-普通 block FP8 与 MXFP8 的 code 位宽都可能是 8，但 scale 的编码、块大小和布局不同，不能直接互换。按行和按列分组时，同一矩阵还会产生不同量化结果；该版本在需要矩阵及其转置时，从高精度输入分别量化两份表示，而不是转置已有低精度数据后再量化一遍。[TE v2.3 recipe 定义](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
+可见，普通 block FP8 与 MXFP8 虽然数据主体同为 8-bit 编码，但 scale 格式、分块尺寸和内存布局完全不同，不能直接互换。此外，按行分组与按列分组会对同一矩阵产生不同的量化结果；因此当计算需要同时用到某矩阵及其转置时，该版本会直接从原始高精度张量分别沿两个方向量化，而不会先把低精度结果转置后再做二次量化（否则第一轮已经下溢丢失的信息永远无法恢复）。[TE v2.3 recipe 定义](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
 
 ## Current Scaling
 
-Current scaling 在使用 tensor 的同一步计算当前 $$a_{max}$$ 和 scale：
+选定空间粒度之后，下一个问题是**时间维度**：scale 是在本轮计算前现算，还是沿用历史统计？这就是 Current Scaling 与 Delayed Scaling 的分野。
+
+Current scaling（即时缩放）在使用张量的当步实时扫描绝对最大值 $$a_{\max}$$ 并计算 scale：
 
 ```text
 X
@@ -164,13 +177,13 @@ X
   → GEMM/communication
 ```
 
-好处是 scale 跟随当前数据，不会仅因沿用了旧范围而错过本轮极值。代价是 amax reduction 位于 cast 之前，必须读取当前 tensor 并得到统计；具体是否与其他算子融合，决定它在关键路径上增加多少开销。
+它的优势是 scale 紧跟当前批次数据，不会因沿用过期范围而截断本轮极值。代价在于 `amax` 归约排在类型转换之前，需要先扫一遍张量拿到统计值；它给关键路径带来多大额外耗时，取决于能否与前序算子（如 LayerNorm 或激活函数）融合成单个 kernel。
 
-分布式场景不必一律全局同步。若多个 ranks 使用统一量化尺度，应在约定的通信组内协调统计；若每个 shard 带着自己的 scale 交给消费者，也可以保持局部尺度。数据由谁重建、scale 如何传递，必须先说清楚。
+在多卡分布式场景下，是否跨卡同步统计也要按需设计：若多个计算进程（rank）需要共享同一把量化尺子，就在约定的通信组内同步归约 `amax`；若每个分片（shard）带着局部 scale 交给下游消费，则可以省去跨卡同步。关键在于把“数据由谁重建、scale 如何传递”写进接口契约。
 
 ## Delayed Scaling
 
-Delayed scaling 使用历史 amax 估计下一步 scale：
+Delayed scaling（延迟缩放）把统计与使用错开一步：本轮直接用历史统计推算出的旧 scale 做转换，同时顺手记录本轮的 `amax`，留给下一步更新。
 
 ```text
 step t:
@@ -181,76 +194,68 @@ step t+1:
   use updated scale
 ```
 
-历史可以取最近值、窗口最大值或其他算法：
+记当前步为 $$t$$、历史窗口长度为 $$h$$，下一步的 scale 由历史聚合函数 $$f$$（例如窗口最大值、最近值或其他平滑规则）决定：
 
 $$
-s_{t+1}=f(a_t,a_{t-1},\ldots,a_{t-h+1})/F_{max}
+s_{t+1}=\frac{f(a_t,a_{t-1},\ldots,a_{t-h+1})}{F_{\max}}
 $$
 
-它让本轮 cast 不必等待本轮 amax 决定 scale，统计与更新仍然要做，并不由算法名称保证异步执行。风险是分布突然变大时，旧 scale 可能饱和；窗口最大值又可能因一个旧 outlier 长期过于保守。
+这样一来，本轮转换不必先等本轮 `amax` 算完才开工，更容易与主计算流水化（当然，统计与更新步骤依然需要执行，实际能否异步隐藏取决于框架调度）。它的风险主要来自**分布突变**：当数据幅度突然跳升时，沿用旧 scale 会触发严重饱和；反过来，一旦某个异常大值落入窗口最大值记录，即使后续数据恢复平稳，过大的历史 scale 也会持续拖累小值分辨率。
 
-具体算一遍：忽略 margin 等附加规则，历史 amax 为 1，因而旧反量化 scale 为 $$1/448$$。下一轮出现 10 时：
+用一组具体数字看分布突变的代价（忽略安全余量等附加规则）：假设历史 `amax` 为 $$1$$，旧反量化 scale 为 $$1/448$$；下一轮输入中突然出现 $$10$$：
 
-| 选择方式 | 本轮使用的 scale | 10 缩放后的值 | 饱和并重建后的值 |
+| 缩放策略 | 本轮使用的 scale | 10 缩放后的值 | 饱和并重建后的值 |
 | --- | --- | ---: | ---: |
-| 沿用历史范围 | $$1/448$$ | 4480，截为 448 | 1 |
-| 使用本轮范围 | $$10/448$$ | 448 | 10 |
+| 沿用历史范围（Delayed） | $$1/448$$ | 4480，饱和为 448 | 1 |
+| 实时计算范围（Current） | $$10/448$$ | 448 | 10 |
 
-这是旧范围失配的构造例子，不说明 delayed scaling 总比 current 差。范围稳定时，历史统计可以很好地工作；真正需要警惕的是分布突变，以及大值离开以后，历史窗口还让小值长期使用过大的反量化 scale。
+这个例子隔离了范围失配带来的截断风险，适用于理解边界行为——当数据分布稳定时，delayed scaling 同样能够给出准确重建；真正需要警惕的是跨步剧烈跳变以及过期异常值在历史窗口中的滞留效应。
 
-TE v2.3 的 `DelayedScaling` 支持历史最大值、最近值或自定义算法；其 `reduce_amax` 默认在选定的 FP8 group 内同步，也允许关闭并保存各 rank 的局部状态。历史窗口、同步组与 checkpoint 中的 scale 状态，都属于 recipe 的一部分。[固定版本 DelayedScaling](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
+在 Transformer Engine v2.3 中，`DelayedScaling` 支持窗口最大值、最近值或自定义聚合策略；其 `reduce_amax` 默认在指定的 FP8 通信组内同步，也允许关闭以保留各 rank 的局部状态。历史窗口长度、同步组以及 checkpoint 中的历史状态，共同构成了可复现的 recipe。[固定版本 DelayedScaling](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/common/recipe/__init__.py)
 
-在线推理输入分布可因租户、模态和 prompt 改变，不能无条件把训练时稳定的 delayed recipe 套到所有 activation。
+需要留意训练与推理的分布差异：在线推理请求的输入分布会随租户、模态和 prompt 风格剧烈切换，训练阶段表现稳定的 delayed recipe 并不能直接照搬到线上激活值。
 
 ## Weight Scale 与 Activation Scale 生命周期不同
 
-模型权重固定。PTQ 后的 weight scale 可以离线计算并随 checkpoint 发布：
+谈完缩放算法，还要分清**权重与激活的生命周期**。
+
+模型权重在推理期间固定不变。训练后量化（PTQ）产生的权重 scale 可以离线算好，直接随 checkpoint 一起保存发布：
 
 ```text
 W_fp8 + scale_W
 ```
 
-Activation 每个请求/批次变化。选择有三类：
+激活值则随每个请求和批次实时变化，获取其 scale 通常有三条路线：
 
-1. 静态 calibration scale：部署前从代表数据估计；
-2. 在线 current scale：每批计算 amax；
-3. delayed/history scale：运行中维护统计。
+1. **静态校准（static calibration scale）**：部署前用代表性样本离线估定，线上零归约开销，但依赖校准集覆盖线上分布；
+2. **在线即时计算（current scale）**：每步按当前张量实时算 `amax`，适应流量变化，但引入归约/转换耗时，并需配合 CUDA Graph 状态管理；
+3. **历史延迟估计（delayed/history scale）**：运行中持续维护历史统计窗口，避开当步同步等待，但对输入分布跳变更敏感。
 
-静态 scale 没有在线 reduction 开销，却依赖 calibration 覆盖；动态 scale 更适应流量，但带来 kernel、同步和 CUDA Graph 状态管理。
-
-所以“checkpoint 已经是 FP8”只证明 weight storage/scale 存在，不能证明 activation 也以 FP8 进入 Tensor Core。
+因此，“checkpoint 权重已经是 FP8”只说明磁盘与显存中的权重完成了低精度存储，激活值究竟保持 BF16 还是同样量化为 FP8 送入 Tensor Core，完全取决于推理运行时的配置与内核。
 
 ## 一次 FP8 GEMM 的完整精度契约
 
-设：
+现在把权重与激活一起送进一次线性层矩阵乘（GEMM）：
 
 $$
 Y=XW
 $$
 
-先限定为每个 operand 使用一个标量 scale；使用 FP8 输入时：
+先看最简单的 per-tensor 标量缩放情形：若 $$X\approx s_x X_8$$、$$W\approx s_w W_8$$，两个标量尺度可直接提到矩阵乘之外：
 
 $$
-X\approx s_xX_8,
-\qquad
-W\approx s_wW_8
+Y\approx s_x s_w (X_8 W_8)
 $$
 
-于是：
+再推广到更常用的行列粒度。沿用本系列矩阵约定：设输入 $$X\in\mathbb{R}^{M\times K}$$（$$M$$ 为本批 token 行数，$$K$$ 为输入与归约维），权重 $$W\in\mathbb{R}^{K\times N}$$（$$N$$ 为输出通道维）。当激活按行使用 $$s_{x,m}$$、权重按输出通道使用 $$s_{w,n}$$ 时，这两个尺度在沿 $$K$$ 维求和过程中保持不变，仍可在点积完成后的尾声阶段（epilogue）统一乘回：
 
 $$
-Y\approx s_xs_w(X_8W_8)
+Y_{mn}\approx s_{x,m} s_{w,n} \sum_{k=1}^{K} (X_8)_{mk} (W_8)_{kn}
 $$
 
-若 $$X$$ 为 $$M\times K$$、$$W$$ 为 $$K\times N$$，per-row activation 与 per-output-channel weight scale 也可在点积外应用：
+但一旦 scale 沿**归约维 $$K$$** 分块变化（例如 block-scaled FP8 或 MXFP8），每一小段部分和拥有不同的缩放系数，就不能把整条点积合并完再乘一个外层 $$s_x s_w$$，而必须由支持分组缩放的专用 kernel 在累加链路中逐块缩放。
 
-$$
-Y_{mn}\approx s_{x,m}s_{w,n}\sum_k(X_8)_{mk}(W_8)_{kn}
-$$
-
-但 scale 若沿 reduction 维 $$K$$ 分块变化，就必须对相应分组的部分和分别缩放，不能从整个点积中提取一个 $$s_xs_w$$；MXFP8/block-scaled GEMM 的 kernel 契约正包含这层含义。
-
-需要明确：
+因此，完整描述一次 FP8 GEMM，需要逐项明确七份精度契约：
 
 ```text
 X format and scale granularity
@@ -262,69 +267,67 @@ output scale / requantization if next op is FP8
 bias/residual/activation fusion precision
 ```
 
-FP8 multiply 通常使用更高精度累加，输出也可为 BF16/FP16/FP32。若下一层仍需 FP8，可能在 epilogue 中重新计算/应用 output scale，避免先完整写 BF16 再另起 cast kernel。
-
-仅说“FP8 accumulate”或“FP8 output”容易误导；要查看具体库和硬件支持。
+在 GPU 上，FP8 乘法一般会累加到更高精度（如 FP32），再输出为 BF16/FP16/FP32；如果下一层紧接着仍需 FP8 输入，高性能 kernel 通常会在 epilogue（累加后的后处理阶段）直接完成重缩放与 FP8 转换，避免先完整写回 BF16 再单独起一次 cast kernel。只说一句“FP8 矩阵乘”往往信息不足，具体累加精度与输出格式必须对照所用硬件与算子库文档核实。
 
 ## 哪些算子适合 FP8
 
-最主要收益来自大矩阵乘：
+并非模型里的每个算子都适合改成 FP8。最主要的性能收益集中在大规模矩阵乘：
 
-- Attention Q/K/V/O projections；
-- MLP gate/up/down；
-- MoE expert grouped GEMM；
-- multimodal encoder linear layers。
+- Attention 的 Q/K/V/O 线性投影；
+- MLP 的 gate/up/down 投影；
+- 混合专家模型（MoE）的专家分组矩阵乘（grouped GEMM）；
+- 多模态编码器中的大规模线性层。
 
-以下算子常保留较高精度，或只在经过验证的 fused kernel 内使用低精度：
+与之相对，对数值精度敏感、或受限于访存与小尺寸形状的算子，通常保留较高精度（或仅在专门验证过的融合 kernel 内部使用低精度）：
 
-- normalization statistics；
-- softmax/reduction；
-- residual accumulation；
-- logits 与部分 sampling；
-- 小 shape、不满足对齐的 linear；
-- 对 outlier 极敏感的模块。
+- 归一化层（LayerNorm / RMSNorm）的均值与方差统计；
+- Softmax 与跨维归约；
+- 残差连接累加；
+- 输出层词表分数（logits）与部分采样计算；
+- 形状过小或不满足对齐约束的线性层；
+- 对异常值极度敏感的特定模块。
 
-Transformer Engine 的 `fp8_autocast` 控制相关 TE 模块的低精度行为，而不是把 context 内任意 PyTorch 运算都自动转换为 FP8。生产 PTQ 同样需要 per-module policy。[TE v2.3 FP8 primer](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/docs/examples/fp8_primer.ipynb)
+在代码层面，Transformer Engine 的 `fp8_autocast` 上下文只控制受支持的 TE 模块，不会把上下文内任意原生 PyTorch 算子自动转成 FP8。生产环境的 PTQ 同样需要按模块制定保留策略。[TE v2.3 FP8 primer](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/docs/examples/fp8_primer.ipynb)
 
 ## Weight-only FP8 与 W8A8 FP8
 
+回到开头的五种路径，同样标着“FP8”的推理部署，在线性层计算上常见三种不同组合：
+
 ### Weight-only FP8
 
-权重以 FP8 存储，activation 仍 BF16。Kernel 可能读取 FP8 后转换，或者使用混合输入能力。主要收益是 weight memory/bandwidth，计算路径取决于硬件。
+仅权重以 FP8 存储，激活值保持 BF16。底层 kernel 要么读取 FP8 后现场转回 BF16 计算，要么使用混合输入指令。主要收益是降低权重显存占用和访存带宽，是否获得计算加速取决于目标硬件。
 
-### FP8 W8A8
+### FP8 W8A8（Static）
 
-权重和 activation 都以 FP8 进入 GEMM，更可能使用完整 FP8 Tensor Core 吞吐，并同时降低两侧 operand traffic。代价是 activation scale/calibration 与更高数值风险。
+权重和激活值均以 FP8 进入矩阵乘，能够更充分地发挥 FP8 Tensor Core 算力峰值，并同时压低两侧操作数的数据搬运。代价是必须为激活维护静态校准 scale，面对分布漂移时数值风险更高。
 
 ### Dynamic FP8
 
-权重静态 FP8，activation 每批在线量化。它在适应数据与 amax/cast 开销之间权衡。
+权重静态量化为 FP8，激活值在每个请求/批次在线动态计算 scale 并转换。它在适应线上流量与承担在线 `amax`/cast 耗时之间取得折中。
 
-同一个模型仓库的 “FP8” 标签可能对应其中任一种。Benchmark 前要从 runtime 日志/kernel trace 确认真实路径。
+同一个模型仓库的“FP8”标签可能对应上述任一配置。做性能基准前，务必从运行时日志或 profiler 的 kernel trace 确认实际命中的计算路径。
 
 ## FP8 KV Cache 是另一套误差传播
 
-KV Cache 保存每层历史 keys/values，被未来每个 Decode step 反复读取。FP8 可以把 BF16 KV 的数值 payload 近似减半，真实缓存容量和读取流量还要加上 scale、对齐及具体实现的成本；它与 FP8 linear weights 不同：
+KV Cache 存放每一层历史 token 的 Key 和 Value，在后续每个 Decode（自回归生成）步都会被反复读取。把 BF16 的 KV Cache 换成 FP8，核心数值载荷（payload）近似减半（实际总占用与读取流量还需计入 scale 元数据、分页对齐与具体布局开销），但它的误差行为与线性层权重截然不同：
 
-- KV 是请求动态产生的；
-- scale 可以在线生成，也可以由离线 calibration 固定；必须与 KV 量化、存储和读取时的粒度/版本一致；
-- 同一 block 被多次使用；
-- 长上下文误差可能持续影响 Attention；
-- block/paged layout 决定 scale metadata 放置。
+- KV 张量随请求动态生成，无法像权重那样离线统一打包；
+- scale 既可以在线计算，也可以由离线校准固定，但写入、存储与注意力读取端必须严格对齐同一粒度与版本；
+- 同一个 KV 分页块会在漫长的生成过程中被重复读取成百上千次；
+- 局部量化偏差会在长上下文注意力权重中持续累积放大；
+- 分页/分块（paged/block）缓存布局直接决定 scale 元数据的存放方式。
 
-一个 runtime 支持 FP8 GEMM 不代表支持 FP8 KV kernel，反之亦然。应独立验证 attention quality、KV bytes/token、dequant cost 与长上下文任务。
-
-博客已有 NVFP4 KV Cache 专文；普通 E4M3 KV、MXFP8/NVFP4 也不是可直接互换的格式。
+推理引擎支持 FP8 GEMM 与支持 FP8 KV Cache 注意力 kernel 是两项独立能力。启用前应单独验证注意力精度、每 token 真实 KV 字节数、在线反量化开销以及长上下文任务表现。另外，普通 E4M3 KV、MXFP8 与 NVFP4 属于不同编码体系，不可混用（博客另有 NVFP4 KV Cache 专文展开讨论）。
 
 ## FP8 通信也独立于计算
 
-MoE dispatch、TP/CP collective 或 activation transfer 可以将 BF16 payload 转为 FP8，网络 bytes 近似减半：
+在多卡推理中，MoE 路由分发（dispatch）、张量并行（TP）或上下文并行（CP）的集合通信（collective）同样可以把原本的 BF16 激活压缩为 FP8 传输，网络流量近似减半：
 
 $$
-V_{fp8}\approx\frac{1}{2}V_{bf16}+V_{scale}
+V_{\mathrm{fp8}}\approx\frac{1}{2}V_{\mathrm{bf16}}+V_{\mathrm{scale}}
 $$
 
-但路径增加：
+但通信前后相应增加了一段编解码链路：
 
 ```text
 amax/scale
@@ -333,71 +336,61 @@ amax/scale
   → scale-aware consumer/dequant
 ```
 
-如果网络带宽主导，减少 payload 有机会改善时间；小消息 Decode 中，quantization kernel 和 scale synchronization 则可能抵消节省。一套系统也可以为 dispatch 与 combine 选择不同精度，例如前者低位传输、后者保留 BF16；两条方向的误差传播和带宽目标不必相同，仍需对应实现与实测支持。
+当大消息传输受限于跨卡网络带宽时，减半载荷有机会明显缩短通信时间；但在小消息密集的 Decode 阶段，前置量化 kernel 与 scale 同步的固定延迟可能抵消传输节省。工程系统也常把方向拆开处理——例如 MoE dispatch 走低精度压缩传输，而精度要求更高的 combine 聚合阶段保留 BF16，具体收益与误差需按方向独立实测。
 
 ## Prefill 与 Decode 的收益不同
 
-### Prefill
+LLM 推理包含两个计算特征迥异的阶段，FP8 对它们的加速逻辑完全不同：
 
-大 GEMM 更容易发挥 FP8 Tensor Core 峰值吞吐。若矩阵维度满足对齐、kernel 成熟，compute reduction 可能显著；Attention 和非 GEMM 部分仍限制端到端收益。
+### Prefill（首字预填充）
 
-### Decode
+输入序列较长，矩阵乘的行数 $$M$$ 很大，整体偏**计算受限（compute-bound）**。只要矩阵维度满足硬件对齐、算子实现成熟，FP8 Tensor Core 翻倍的理论算力能带来可观收益；端到端提速上限仍受注意力计算和其他非矩阵乘算子制约。
 
-小 batch 时线性层更偏 weight-bandwidth-bound，FP8 权重减少读取量；但 GEMM shape 太小时可能无法达到 Tensor Core 峰值。动态 activation amax/cast 的固定开销也更突出。
+### Decode（逐字生成）
 
-Roofline 仍适用：
+小 batch 生成时，每步只处理少量 token，线性层主要受限于**权重显存带宽（memory-bandwidth-bound）**。FP8 权重读取量比 BF16 少约一半，具备带宽优势；但若矩阵尺寸过小，既难以跑满 Tensor Core，也会让在线动态 `amax`/cast 的固定开销在单步耗时中显得更突出。
+
+可以用屋顶线模型（Roofline）把计算、访存与额外转换开销放到同一张账本里：
 
 $$
 T\approx\max
-\left(\frac{FLOPs}{P_{effective}},
-\frac{Bytes}{BW_{effective}}
+\left(\frac{\mathrm{FLOPs}}{P_{\mathrm{effective}}},
+\frac{\mathrm{Bytes}}{\mathrm{BW}_{\mathrm{effective}}}
 \right)
-+T_{scale/cast}
++T_{\mathrm{scale/cast}}
 $$
 
-需要分别测 TTFT 与 TPOT，不能用一组大 matrix microbenchmark 代表在线 Decode。
+其中 $$\mathrm{FLOPs}$$ 和 $$\mathrm{Bytes}$$ 分别是计算量与访存字节数，$$P_{\mathrm{effective}}$$ 与 $$\mathrm{BW}_{\mathrm{effective}}$$ 是硬件的有效算力与有效带宽，$$T_{\mathrm{scale/cast}}$$ 则是统计与类型转换带来的额外耗时。因此，性能评估必须分别测量 **TTFT**（首字延迟，Time To First Token）与 **TPOT**（单 token 生成延迟，Time Per Output Token），用离线大矩阵微基准去推断在线 Decode 表现往往失真。
 
 ## Hardware Support 决定是不是“真 FP8”
 
-硬件支持不是一个能概括全部 recipe 的布尔值。以 TE v2.3 的支持检查为例：普通 FP8 路径允许满足条件的 Ada 及更高计算能力设备；Ada 分支还要求 CUDA 至少 12.1、cuBLASLt 至少 12.1.3。MXFP8 检查要求 compute capability 至少 10.0；该版本的 generic block-scaled GEMM 检查则针对 Hopper、CUDA 至少 12.9。这些是固定软件路径的条件，不是格式本身只能在哪种机器上被解码的数学限制。[TE v2.3 支持检查](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/pytorch/fp8.py)
+“这块 GPU 支持 FP8”并不是一句能覆盖所有 recipe 的简单结论。以 Transformer Engine v2.3 的支持判定逻辑为例：
 
-同版本默认 recipe 也按设备分支选择：compute capability 至少 10.0 时选择 MXFP8，否则选择 delayed scaling。可见“这个库默认 hybrid”或“设备支持 FP8，所以所有 FP8 recipe 都可用”都会丢掉必要条件。
+- **常规 FP8 路径**：支持满足条件的 Ada（计算能力 8.9）及更新架构，其中 Ada 分支要求 CUDA $$\ge 12.1$$、cuBLASLt $$\ge 12.1.3$$；
+- **通用分块缩放 GEMM**：在该版本中针对 Hopper 架构检查，要求 CUDA $$\ge 12.9$$；
+- **MXFP8 路径**：检查条件为计算能力 $$\ge 10.0$$。
 
-更老的设备或不匹配的算子路径，即使框架能保存 FP8 tensor，也可能：
+需要明确，这些是该固定软件版本的算子分发门槛，而非数学编码本身的解码限制。[TE v2.3 支持检查](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/transformer_engine/pytorch/fp8.py) 同版本的默认 recipe 也会随设备分支切换：计算能力 $$\ge 10.0$$ 默认启用 MXFP8，否则回退为 delayed scaling。因此讨论某套方案“默认用什么”或“能否运行”时，务必附上软件版本与硬件计算能力条件。
 
-- 软件模拟；
-- 先转换 BF16/FP16 再算；
-- 缺少目标 shape kernel；
-- 只获得容量收益；
-- 运行得比 BF16 更慢。
+在不具备原生指令的老架构或未适配的算子路径上，框架即便能读入 FP8 张量，也可能通过软件模拟、先解包转回 BF16/FP16 再计算，或者因缺少对应形状 kernel 而回退，结果只省了存储容量，运行速度反而比 BF16 更慢。确认是否跑在真 FP8 路径上，应查看 profiler 中的 kernel 名称与指令吞吐，而不是仅看 checkpoint 的 dtype 标签。
 
-要从 profiler/kernel 名称、instruction throughput 与硬件文档确认，不要从 checkpoint dtype 推断。
-
-Shape alignment 也重要。TE v2.3 primer 对相关 FP8 Linear 的两个矩阵维度提出可被 16 整除的要求；其他库、kernel 和硬件限制可能不同。Padding 能满足 alignment，却增加无效计算，不能把这个数字当作所有 FP8 指令的统一要求。[固定版本 primer](https://github.com/NVIDIA/TransformerEngine/blob/5de3e1481cc1f5d6f7da6ac8938870b791b796db/docs/examples/fp8_primer.ipynb)
+矩阵维度对齐同样影响路径命中。Transformer Engine v2.3 的 primer 文档要求其 FP8 Linear 的相关维度可被 16 整除（不同库与硬件的对齐要求各不相同）。强行补零填充（padding）虽然能满足对齐，但会引入无效计算开销。
 
 ## PTQ、QAT 与原生 FP8 Training
 
-### PTQ
+从模型产出的来源看，FP8 模型主要有三条生成路线：
 
-从 BF16/FP16 checkpoint 收集 calibration statistics，生成 FP8 weights/scales。成本低，质量取决于模型与 granularity。
+- **PTQ（训练后量化）**：基于已有 BF16/FP16 checkpoint，用校准样本收集统计量并导出 FP8 权重与 scale。实施成本最低，最终质量取决于模型特性和缩放粒度。
+- **QAT（量化感知训练）**：在训练或微调阶段插入 FP8 伪量化节点，让权重提前适应低精度扰动。算力成本更高，但往往能挽回敏感模型的精度损失。
+- **原生 FP8 Training**：从预训练起就按低精度 recipe 管理前向/反向格式、`amax` 历史与 scale 更新。即便启用 FP8 训练，优化器状态、高精度主权重（master weights）和非矩阵乘算子通常仍保留高精度。此外，原始 FP8 格式论文第 4 节的训练实验采用的是**模拟 FP8**（先舍入到 FP8 格点，再以 FP16/BF16 完成算术运算），用来验证数值可行性，不能直接当作特定 FP8 硬件指令的吞吐基准。[原论文 §4](https://arxiv.org/html/2209.05433v2#S4)
 
-### QAT
-
-训练/微调时模拟 FP8 quantization，让模型适应误差。成本高，但可能改善敏感模型。
-
-### FP8 Training
-
-从训练过程就使用低精度 recipe 管理 forward/backward formats、amax 和 scales。优化器状态、master weights、非 GEMM 输出并不因此全部变成 FP8。原始 FP8 格式论文的训练实验还采用了模拟 FP8：转换到低位可表示值后，算术在 FP16/BF16 等较高精度中完成，不能把这些结果解读为特定 FP8 硬件指令的跑分。[原论文 §4](https://arxiv.org/html/2209.05433v2#S4)
-
-最终 checkpoint 的 master weights、保存格式与推理 artifact 仍需明确，不是训练使用 FP8 就自动产出任意 runtime 可加载的 FP8 inference checkpoint。
-
-三者必须记录来源。相同 E4M3 codes，在不同 scale/granularity 下代表完全不同数值。
+同时，训练过程使用 FP8 并不等于导出产物能无缝喂给任意推理引擎——最终导出的主权重精度、scale 粒度与格式约定必须与推理端对齐。相同的一串 E4M3 字节，只要 scale 粒度或含义不同，解码出来的真实数值就完全两样。
 
 ## 枚举字节来核对格式与缩放
 
-8-bit 格式只有 256 种 bit pattern，可以直接枚举，而不需要下载模型。下面的标准库程序实现 E4M3FN、E5M2 解码，以及有限输入的最近偶数舍入和饱和。它将正负零分别保留，非有限输入的编码则主动拒绝；这是本程序的合同，不是所有 GPU cast 的统一行为。
+8-bit 编码总共只有 256 种位模式，完全可以用几十行纯 Python 枚举验算，无需下载大模型。下面的标准库参考实现了 `E4M3FN` 与 `E5M2` 的位域解码，以及面向有限输入的最近偶数舍入与饱和编码（保留正负零符号，对 NaN/Inf 编码主动抛错——这是本教学参考的显式契约，具体 GPU 指令行为仍以硬件文档为准）。
 
-代码逐个枚举非负有限格点，用距离选择最近值，距离相同时按最低 fraction bit 的奇偶选择。它不是高效 kernel，也不模拟任意设备的中间累加；其作用是核验前面的格式表、正常数缩放、下溢与历史范围失配。
+代码通过遍历所有非负有限格点来寻找最近值，距离相等时按最低尾数位奇偶性（偶数优先）决胜。它重在透明准确地核验前文的格式表、正规数 2 的幂缩放不变性、异常值下溢以及历史范围失配（不追求运行性能，也不模拟硬件累加器）。
 
 <!-- example: fp8-format-and-scaling-reference -->
 ```python
@@ -484,25 +477,25 @@ print({"E4M3FN_max": decode_fp8(0x7E),
        "small_value_with_outlier": with_outlier[0]})
 ```
 
-这段代码还揭示了“8-bit”不足以描述数据：同一个 `0x38`，按 E4M3FN 解码为 1，按 E5M2 解码却为 0.5；负零与 FNUZ 的处理更不能混用。真正的 artifact 必须保存明确 variant，以及 scale 的 dtype、axis、block 大小和布局。
+这段代码直观揭示了为什么单写“8-bit”远远不够：同一个字节 `0x38`，按 `E4M3FN` 解码是 `1.0`，按 `E5M2` 解码却变成了 `0.5`，更别提负零和 `FNUZ` 变体的差异。一份可交付的模型产物（artifact）必须完整记录编码变体，以及 scale 的数据类型、作用轴、分块尺寸与内存布局。
 
 ## 用三类信号定位 FP8 问题
 
-第一类是范围信号：逐层观察 amax、saturation、subnormal/zero rate 和 scale 分布。输出不准时，若大值大量饱和，先检查范围失配与历史更新；若主体大量变零，检查下溢和粒度；若始终在正常范围内却存在舍入误差，不能指望简单乘一个 2 的幂就增加 fraction 位数。NaN/Inf 还要沿着 cast、reduction、residual 追踪，因为不同 variant 的特殊值合同不同。
+线上部署 FP8 出现精度退化或速度不达预期时，可以顺着三类信号逐层排查：
 
-第二类是布局与生命周期：使用相同 codes 和 scales 做独立重建，再核对真实 kernel 的输入、block axis、scale 广播和 epilogue。保存与恢复 delayed history 时，要确认各 rank 的状态和同步组。仅模拟 cast 正确，并不能证明低精度矩阵与 scale 在设备上对齐。
+1. **数值范围信号**：逐层统计 `amax`、饱和率、非正规数与归零比例以及 scale 分布。若大值频繁饱和，优先排查范围失配或 delayed 历史更新滞后；若主体大面积归零，重点排查异常值引起的下溢与缩放粒度；若数值始终在正规数区间却精度偏低，问题来自 3 位尾数本身的舍入误差，靠单纯乘除 2 的幂无法改善。遇到 NaN/Inf 时，则沿 cast、归约与残差路径结合对应变体的特殊值规则追踪。
+2. **布局与状态对齐信号**：拿同一套编码和 scale 做独立浮点重建，再与真实 GPU kernel 的输出比对，确认分块轴向、scale 广播和 epilogue 完全一致；使用 delayed scaling 时还需核对各 rank 的历史状态与同步组。模拟 cast 正确只验证了数值语义，设备上张量与 scale 的实际对齐仍需单独核验。
+3. **端到端执行成本信号**：除了单个 GEMM 耗时，还应把 `amax`、cast、偏置/残差融合、输出重转换、跨卡通信以及潜在 fallback 全部计入总耗时。Prefill 与 Decode 分开统计，关注 TTFT、TPOT 以及满足质量和服务等级目标（SLO）的有效吞吐（goodput）；若启动时从 BF16 在线转换权重，冷启动耗时和转换期显存峰值也应一并算账。
 
-第三类是完整执行成本：单 GEMM 的时间之外，还要纳入 amax、cast、bias/residual、输出转换、通信和 fallback。Prefill 与 Decode 分别测量，线上看 TTFT、TPOT 和满足质量/SLO 的 goodput。若 worker 加载 BF16 后在线转换，冷启动时间与转换峰值显存也属于成本。
-
-这些信号最后仍要回到模型任务：层重建误差、logits 差异和 perplexity 可以定位变化，代码、数学、多语言、长上下文等任务则衡量是否满足具体用途。减少一个局部误差指标，不会自动保证所有生成质量改善。
+最终判断仍要回到真实业务任务：层重建误差、logits 差异与困惑度（perplexity）适合定位问题层，代码、数学、多语言和长上下文评测则检验最终生成质量是否达标。
 
 ## 小结
 
-FP8 同时包含两层数轴：每个值内部的 exponent/fraction，以及 tensor 或 block 外部的 scale。前者决定有效位数和格式范围，后者决定当前数据怎样落到这些格点上。更换编码、缩放粒度或更新策略，改变的是不同部分的误差与成本，不能只看 dtype 名称。
+理解 FP8 的核心，在于看清它同时运转着**两层数轴**：单个字节内部的指数与尾数位决定了相对精度与格式范围，张量或分块外部的 scale 则决定了真实数据怎样落到这些格点上。切换编码格式、缩放粒度或历史更新策略，改变的是不同环节的误差与系统开销。
 
-E4M3FN 与 E5M2、普通 block FP8 与 MXFP8、current 与 delayed，都需要明确到各自的数值合同。只有再对齐乘法输入、累加、输出和实际 kernel，存储上的低位宽才有机会转化成运行时收益。
+从 `E4M3FN` 与 `E5M2`，到普通 block FP8 与 `MXFP8`，再到 current 与 delayed scaling，每项选择都需要落实到清晰的数值契约；只有进一步对齐乘法输入、累加精度、输出格式与真实硬件 kernel，存储层面的位宽压缩才能真正兑现为运行时加速。
 
-FP8 使用浮点编码处理低精度表示；[SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 则处理整数 W8A8 的另一种困难：通过等价缩放，把难量化的 activation 分布迁移到更容易细粒度处理的 weights。两者的编码与执行契约不同，可以对照阅读。
+FP8 通过浮点指数位来缓解跨数量级表示难题；下一篇 [SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 则面向等距格点的 INT8 W8A8 路线，展示如何通过等价通道缩放把难以量化的激活异常值迁移给更容易处理的权重。两条路线编码结构与执行契约各异，非常适合对照阅读。
 
 ## 参考资料
 

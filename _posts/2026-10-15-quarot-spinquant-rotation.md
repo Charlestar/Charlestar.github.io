@@ -3,7 +3,7 @@ layout: post
 title: "QuaRot 与 SpinQuant：为什么换一个坐标系能改善低比特量化"
 subtitle: "从 Hadamard 算例到归一化与 Attention 的等价条件，再到受正交约束的旋转学习"
 date: 2026-10-15
-last_modified_at: 2026-10-15
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-quantization
@@ -13,50 +13,54 @@ mathjax: true
 tags: [模型量化, GPU优化, LLM推理]
 ---
 
-一个异常大的坐标，可能迫使同组所有数值使用很粗的量化步长。[LLM.int8()]({% post_url 2026-10-15-llm-int8-outlier-decomposition %}) 把相关通道拆到高精度分支，[SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 和 [AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 则通过对角缩放重新分配量化难度。另一条路线是：不只放大或缩小某个坐标，而是把多个坐标混合起来，换一套基来表示相同的计算。
+在低比特量化里，只要同组中冒出一个异常巨大的坐标，就会把整组的量化步长撑得很粗，顺带把其他小数值全压扁成零。前几篇我们见过两条应对思路：[LLM.int8()]({% post_url 2026-10-15-llm-int8-outlier-decomposition %}) 把异常通道拆到高精度分支单独算，[SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 和 [AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 则通过对角缩放把难度在激活与权重之间腾挪。
 
-QuaRot 利用正交变换让权重、激活与 KV Cache 更适合低比特表示，并把能够抵消的变换融合到权重中。SpinQuant 在此类旋转参数化上继续追问：随机选择的坐标系不一定最好，能不能直接学习一套对量化网络更合适的坐标系？
+现在看第三条更具几何美感的路线：**换一个坐标系。** 与其只放大或缩小单个坐标，不如用一个正交变换把所有坐标重新线性混合——只要把原本集中在一个尖峰坐标上的巨大能量，均匀摊平到全部维度上，低比特均匀网格就能从容容纳它们。
 
-理解这两种方法，需要同时把握两件事：**未量化的计算为什么可以保持不变，以及量化后为什么反而会变。** 仅证明一个矩阵乘法等价，还不足以宣称整个 Transformer 改写正确；归一化、残差、非线性与位置编码都会限制旋转应该放在哪里。
+**QuaRot（Quantization with Rotations）** 利用随机 Hadamard 等正交变换同时平滑权重、激活和 KV Cache，并把绝大多数变换离线融合进权重里；**SpinQuant** 则进一步追问：随机挑的坐标系未必最优，能不能用梯度下降直接学出一套最贴合量化网格的正交坐标系？
 
-## 1. 正交变换保留能量 但不保留最大坐标
+读懂这两种方法，核心要同时抓住两件事：**未量化时，为什么整座网络换了坐标系还能保持数学等价；启用量化后，为什么同一套等价计算会产生截然不同的误差。** 光证明单个矩阵乘等价远远不够，归一化层、残差连接、非线性激活与旋转位置编码（RoPE）共同划定了旋转能够自由穿行的边界。
 
-沿用行向量约定：输入 $$X\in\mathbb R^{M\times K}$$，权重 $$W\in\mathbb R^{K\times N}$$。若 $$R\in\mathbb R^{K\times K}$$ 满足 $$R^TR=RR^T=I$$，令：
+## 1. 正交变换保留能量，但不保留最大坐标
+
+继续沿用行向量线性层约定：设输入激活为 $$X\in\mathbb R^{M\times K}$$（$$M$$ 个 token，$$K$$ 个输入通道），权重为 $$W\in\mathbb R^{K\times N}$$（$$N$$ 个输出通道）。任取一个 $$K\times K$$ 的正交矩阵 $$R$$（满足 $$R^TR=RR^T=I$$），同时对输入右乘 $$R$$、对权重左乘 $$R^T$$：
 
 $$
 X'=XR,\qquad W'=R^TW,
 $$
 
-就有：
+两者相乘时，中间的 $$RR^T$$ 恰好消成单位阵，输出丝毫不变：
 
 $$
 X'W'=(XR)(R^TW)=XW.
 $$
 
-如果输出也换到另一个正交坐标系 $$S$$，对应权重则是 $$W'=R^TWS$$。这里讨论的是数学布局；PyTorch Linear 通常存储 $$N\times K$$，源码左右乘的方向必须按转置关系理解。
+如果希望输出 $$Y=XW$$ 也顺势切换到另一套 $$N\times N$$ 的正交坐标系 $$S$$，只需把权重改写成 $$W'=R^TWS$$ 即可得到 $$X'W'=XWS=YS$$。（注意这里是行向量数学布局；PyTorch 的 `nn.Linear.weight` 按 $$N\times K$$ 转置存储，读源码时左右乘的顺序需要相应转置。）
 
-正交变换保持向量的二范数和点积：
+从几何直觉上看，正交变换就是高维空间里的刚体旋转或镜像反射——它严格保持每个向量的长度（二范数）和向量间的点积夹角：
 
 $$
 \lVert xR\rVert_2=\lVert x\rVert_2.
 $$
 
-但它不保持最大绝对坐标 $$\lVert x\rVert_\infty$$。例如归一化 Hadamard 矩阵：
+**但它绝不保持向量的最大绝对坐标 $$\lVert x\rVert_\infty$$！** 举个最直观的二维例子，取归一化的 2 阶 Hadamard 矩阵：
 
 $$
 H_2=\frac1{\sqrt2}
 \begin{bmatrix}1&1\\1&-1\end{bmatrix}
 $$
 
-会把 $$[10,0]$$ 变成 $$[10/\sqrt2,10/\sqrt2]$$。能量没有减少，只是不再集中在一个坐标上。对于按 absmax 决定步长的量化器，这可能让原本被大坐标挤压的小数值获得更合适的格点。
+把极端尖峰向量 $$[10,0]$$ 乘上 $$H_2$$，就变成了均匀平稳的 $$[10/\sqrt2,10/\sqrt2]\approx[7.07,7.07]$$。向量的总能量（平方和均为 100）一分未少，但最大坐标从 10 降到了约 7.07。高维空间下这种摊平效应更加剧烈：对 $$d$$ 维单点尖峰 $$[10,0,\ldots,0]$$ 施加归一化 Hadamard 变换，峰值会直接压低到 $$10/\sqrt d$$。对于按绝对最大值（absmax）定步长的量化器来说，这能让原本被异常值挤死的小数值重新分到精细格点。
 
-这里的归一化不能省：尺寸为 $$d$$ 的未归一化 Hadamard 矩阵 $$B$$ 满足 $$B^TB=dI$$，只有 $$H=B/\sqrt d$$ 才满足正交条件。归一化矩阵元素是 $$\pm1/\sqrt d$$，不是 $$\pm1$$，也不是 $$\pm\sqrt d$$。本文沿用领域中“旋转”的称呼泛指这种正交变换，它可以包含反射，并不额外要求行列式为 1。[QuaRot v2，§3.1](https://arxiv.org/html/2404.00456v2#S3.SS1)
+这里要特别留意归一化因子：$$d$$ 阶未归一化 Hadamard 矩阵 $$B$$ 的元素为 $$\pm 1$$，满足 $$B^TB=dI$$，会放大向量长度；只有除以 $$\sqrt d$$ 得到的 $$H=B/\sqrt d$$（元素为 $$\pm1/\sqrt d$$）才是真正的正交矩阵。另外，量化文献习惯统称这类正交矩阵为“旋转（rotation）”，实际上它允许包含行列式为 $$-1$$ 的反射变换，不强制限定为纯旋转（$$\det R=+1$$）。[QuaRot v2，§3.1](https://arxiv.org/html/2404.00456v2#S3.SS1)
 
-同样，旋转也可能把能量集中起来：$$[1,1]H_2=[\sqrt2,0]$$，最大坐标反而变大。因此“旋转抑制异常值”描述的是所选变换对目标分布的效果，不能理解为任意正交矩阵对任意输入都降低 absmax。
+反过来也要保持清醒：正交变换既能把尖峰摊平，也能把平坦向量聚成尖峰——例如 $$[1,1]H_2=[\sqrt2,0]$$，最大坐标反而从 1 涨到了 $$\sqrt2$$。因此“旋转消除异常值”是对真实大模型稀疏尖峰分布成立的统计效果，而非对任意向量必然降低最大值的无条件定理。
 
-## 2. 同一个旋转可以让量化更好 也可以更差
+## 2. 同一个旋转可以让量化更好，也可以更差
 
-考虑一个二维点积，激活和权重都使用各自的 absmax 步长：
+不仅最大坐标可能变大，就算输入和权重的最大坐标**同时变小**，量化后的点积误差依然可能变大。下面用两个手算二维点积例子把这件事看透。
+
+我们先约定一个独立的对称 4-bit 伪量化（Q/DQ）教学模型：对向量 $$v$$ 取对称子码域 $$[-7,7]$$（共 15 个格点，全零向量约定步长为 1、编码全 0），采用最近偶数舍入（RNE）：
 
 $$
 \Delta_v=\frac{\max_i\lvert v_i\rvert}{7},\qquad
@@ -64,29 +68,29 @@ $$
 \operatorname{RNE}(v_i/\Delta_v),-7,7\right).
 $$
 
-这是独立教学合同：最近值舍入采用 ties-to-even，$$[-7,7]$$ 是能由 4-bit 容纳的 15 值子码域，不是全部 16 个码值，也不是官方 packed checkpoint 的格式。$$\mathcal Q$$ 表示浮点 Q/DQ 重建，不代表已经压缩存储；全零组另设正步长为 1、codes 全为 0。
+这里 $$\mathcal Q$$ 直接输出浮点重建值，聚焦于观察坐标系对量化舍入的影响（与实际压缩打包的 16 码值存储格式相互独立）。
 
-先取 $$x=[10,0.2]$$、$$w=[1,1]^T$$。真实点积是 $$10.2$$，不旋转时，激活量化成 $$[10,0]$$，权重不变，结果为 $$10$$。
+**情形一（旋转显著改善）**：取带异常值的激活 $$x=[10,0.2]$$ 与权重 $$w=[1,1]^T$$，真实点积是 $$10.2$$。不旋转直接量化时，$$x$$ 的大坐标 10 把步长拉到 $$10/7\approx 1.43$$，小坐标 0.2 直接归零变成 $$[10,0]$$，点积结果掉到 $$10$$（误差 0.2）。
 
-同时旋转激活与权重后：
+现在同时对激活和权重施加 $$H_2$$ 旋转：
 
 $$
 xH_2=\left[\frac{10.2}{\sqrt2},\frac{9.8}{\sqrt2}\right],\qquad
 H_2^Tw=\begin{bmatrix}\sqrt2\\0\end{bmatrix}.
 $$
 
-激活的两个坐标量化后都成为第一个坐标的大小，但第二个权重恰好为零，最终点积恢复为 $$10.2$$。这展示了有利的格点安排。
+旋转后激活两维幅值非常接近，都被舍入成 $$10.2/\sqrt2$$；而旋转后的权重第二维恰好为 0，与旋转后激活一乘，点积竟精确还原为 $$10.2$$！
 
-现在只把权重换成 $$[0.1,1]^T$$，真实点积变成 $$1.2$$。未旋转的量化结果约为 $$1.428571$$，旋转后却变成约 $$0.801429$$：
+**情形二（旋转反而变差）**：只把权重换成 $$w=[0.1,1]^T$$，真实点积变为 $$1.2$$。此时未旋转量化得到约 $$1.428571$$（误差约 0.229），但同样用 $$H_2$$ 旋转后，结果却跌到约 $$0.801429$$（误差扩大到约 0.399）：
 
 | 权重 $$w$$ | 真实点积 | 不旋转的 Q/DQ 点积 | 同时旋转后的 Q/DQ 点积 |
-| --- | --- | --- | --- |
+| --- | ---: | ---: | ---: |
 | $$[1,1]^T$$ | $$10.2$$ | $$10$$ | $$10.2$$ |
 | $$[0.1,1]^T$$ | $$1.2$$ | $$1.428571\ldots$$ | $$0.801429\ldots$$ |
 
-第二个例子里，激活和权重的最大绝对坐标都减小了，最终点积误差仍然变大。量化误差还受格点位置、激活与权重的共同变化，以及误差项的叠加影响，不能只看某一个 absmax 指标。
+耐人寻味的是，在情形二中，旋转后激活峰值从 10 降到约 7.21、权重峰值从 1 降到约 0.78，两者的最大坐标**都变小了**，可点积误差不降反升。原因在于旋转后 $$H_2^Tw\approx[0.78,-0.64]^T$$ 一正一负，点积变成两个大数正负相抵，单维舍入误差在相减时被相对放大。这说明最终量化精度取决于数据与新坐标网格的整体契合度，单看 absmax 下降不足以保证点积更准。
 
-下面直接执行这两个算例，并同时检查正交、范数与点积恒等式。它使用 Python 标准库浮点数，限于下方有限小向量，拒绝不可表示的步长和非有限中间结果，不提供全动态范围高精度保证；也不复现官方校准、低比特 packing 或模型质量。
+下面这段纯标准库脚本直接复现上述两个正反算例，并同步验证正交性、保范数与保点积恒等式（聚焦于有限小向量数值原理，遇到不可表示步长或非有限中间结果时抛出异常）。
 
 <!-- example: rotation-helpful-and-harmful-quantization -->
 ```python
@@ -148,101 +152,107 @@ assert isclose(dot(raw_x, raw_w), 2 * dot(x, [1.0, 1.0]), abs_tol=1e-12)
 assert qdq([0.0, 0.0]) == [0.0, 0.0]
 ```
 
-未量化时的等价关系是确定的代数事实；量化后则是在不同坐标系里使用不同的网格。这正是 QuaRot 能发挥作用、SpinQuant 还能继续优化的空间。
+小结一下刚才的核心认知：未量化时，换坐标系是严格的代数等价；一旦接上量化器，不同坐标系就把同一组向量投进了截然不同的离散网格。这正是 QuaRot 用旋转重塑网格、SpinQuant 进一步学习最优坐标系的理论舞台。
 
 ## 3. 全网络等价需要保持同一套残差坐标
 
-如果每个 Linear 都独立换一套基，却不处理它们之间的算子，模型很快就会失去等价关系。以 pre-norm 残差块为例，想把残差状态一直保存为 $$h'=hR$$，需要让整个子层满足：
+单个线性层里乘一次 $$R$$、再乘一次 $$R^T$$ 很容易抵消，但在真实 Transformer 中，层与层之间横亘着**残差连接（residual stream）**和**归一化层（RMSNorm / LayerNorm）**。如果每一层各自随意换一套基，上下游的残差根本加不到一起。
+
+QuaRot 的全网改写思路非常优雅：**让贯穿整座模型的残差主干全程活在旋转后的同一套坐标系 $$R$$ 里。** 具体来说，对任意一个 pre-norm 残差块（设隐藏维度为 $$d$$），如果输入残差状态已经表示为 $$h'=hR$$，我们只需要让子层函数满足等变关系：
 
 $$
 F'(hR)=F(h)R.
 $$
 
-这样残差相加才保持语义：
+那么残差相加自然就闭合在旋转坐标系内：
 
 $$
 hR+F'(hR)=(h+F(h))R.
 $$
 
-把子层输出旋回原坐标再与 $$hR$$ 相加，就不是同一件事。
+只要每层如此接力，就不需要在残差流上做任何在线旋转与反旋转。
 
-RMSNorm 提供了实现这个目标的重要条件。先去掉逐坐标可学习增益，保留原 epsilon：
+这一招在现代 LLM 普遍使用的 **RMSNorm** 上能顺畅落地，秘诀在于把 RMSNorm 拆成“纯归一化”和“逐通道缩放增益 $$\gamma$$”两步。先看去掉可学习增益后的纯 RMS 算子（保留原始稳定项 $$\epsilon$$）：
 
 $$
 \operatorname{RMS}_{\epsilon}(h)
 =\frac{h}{\sqrt{\lVert h\rVert_2^2/d+\epsilon}}.
 $$
 
-由于分母由范数决定：
+因为分母只依赖向量的二范数，而正交变换严格保持 $$\lVert hR\rVert_2=\lVert h\rVert_2$$，所以纯 RMS 算子天然与旋转交换（即旋转等变）：
 
 $$
 \operatorname{RMS}_{\epsilon}(hR)
 =\operatorname{RMS}_{\epsilon}(h)R.
 $$
 
-同一个 $$\epsilon$$ 不破坏等变关系，但随意修改 $$\epsilon$$ 会改变原函数。RMSNorm 原本还带有 $$\Gamma=\operatorname{diag}(\gamma)$$，一般有 $$R\Gamma\ne\Gamma R$$，所以不能直接把带 gamma 的整个算子当作旋转等变。
+只要保持原始 $$\epsilon$$ 不变，这一等变性精确成立。但原始 RMSNorm 还带着逐通道对角缩放矩阵 $$\Gamma=\operatorname{diag}(\gamma)$$——因为一般旋转矩阵与对角缩放不交换（$$R\Gamma\ne\Gamma R$$），带 $$\gamma$$ 的完整 RMSNorm 并不旋转等变。
 
-正确的思路是先把 gamma 融入所有下游输入投影。原来的计算是：
+化解方法十分干净：**先把 $$\Gamma$$ 提前离线吸进所有紧接其后的下游输入投影权重中。** 原始子层入口计算的是：
 
 $$
 u=\operatorname{RMS}_{\epsilon}(h)\Gamma W_{\mathrm{in}}+b_{\mathrm{in}}.
 $$
 
-在旋转后的残差基中，改用不带 gamma 的 RMS，再令：
+在旋转残差基下，把 norm 换成不带 $$\gamma$$ 的纯 $$\operatorname{RMS}_\epsilon$$，同时把所有消费这份 norm 输出的下游权重统一改写为：
 
 $$
 W'_{\mathrm{in}}=R^T\Gamma W_{\mathrm{in}},
 $$
 
-就能恢复相同的 $$u$$。Attention 的 Q/K/V 如果共用这个 norm，就都要变换；MLP 的 up/gate 如果共用输入，也不能遗漏其中一个。输出投影则改为 $$W'_{\mathrm{out}}=W_{\mathrm{out}}R$$，输出 bias 同样进入新坐标系：$$b'_{\mathrm{out}}=b_{\mathrm{out}}R$$。[QuaRot v2，§3.4 与 Stage 1a](https://arxiv.org/html/2404.00456v2#S3.SS4)
+代入验证立得 $$\operatorname{RMS}_\epsilon(hR)W'_{\mathrm{in}}+b_{\mathrm{in}}=\operatorname{RMS}_\epsilon(h)RR^T\Gamma W_{\mathrm{in}}+b_{\mathrm{in}}=u$$，一模一样！在实际 Transformer 中，Attention 里的 $$W_Q,W_K,W_V$$ 共用同一个前序 RMSNorm，MLP 里的 `gate_proj` 与 `up_proj` 也共用同一个前序 RMSNorm，所有这些下游消费者都必须同步融合 $$\Gamma$$ 并左乘 $$R^T$$，缺一不可。到了子层末尾，把输出投影权重改写为 $$W'_{\mathrm{out}}=W_{\mathrm{out}}R$$、输出偏置改写为 $$b'_{\mathrm{out}}=b_{\mathrm{out}}R$$，子层输出就重新回到旋转残差基 $$R$$ 中，与主干残差无缝相加。[QuaRot v2，§3.4 与 Stage 1a](https://arxiv.org/html/2404.00456v2#S3.SS4)
 
-网络两端也需要闭合这套约定：embedding 输出进入旋转后的残差基，最终 norm 的 affine 参数按其消费者融合，LM head 再把旋转坐标映射回原 logits。注入残差的其他向量、共享参数和 bias 都必须遵循同一语义，而不是只修改中间某个权重。
+首尾两端也必须闭合：最开头的词嵌入矩阵（Embedding）输出先右乘 $$R$$ 送入旋转残差流；最末尾的最终 RMSNorm 先将自身增益融进 LM Head，LM Head 再左乘 $$R^T$$ 把隐状态还原回原始词表 logits。任何直接注入残差流的附加向量、共享参数或偏置，都必须遵守这套坐标约定。
 
-这个论证不能原样推广到任意 LayerNorm。LayerNorm 还要沿坐标减去均值，任意正交变换并不保持“全 1 方向”，去均值与旋转一般不交换。对不同 norm 和架构，需要各自证明变换条件；也不能从理想恒等式推出某份预处理脚本的每个操作都严格等价。原 affine、epsilon、全部消费者与残差基是否正确保留，是实际实现必须满足的条件。[固定版 QuaRot 融合与旋转代码](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/rotation_utils.py)、[norm 实现](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/model_utils.py)
+需要注意的是，这套简洁的等变性质不能原样套用到标准 **LayerNorm** 上。LayerNorm 多了一步“减去各通道均值”，几何上等价于向“全 1 向量”的正交补空间投影；而一般正交矩阵并不保持全 1 方向，去均值与旋转通常不交换（对 OPT 这类 LayerNorm 架构，需先单独把去均值操作吸收进前驱线性层权重再做旋转）。实际校验预处理脚本时，必须逐项核对原始缩放参数、$$\epsilon$$、全部消费者分支与首尾残差基是否完整闭合。[固定版 QuaRot 融合与旋转代码](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/rotation_utils.py)、[norm 实现](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/model_utils.py)
 
 ## 4. 不能随意跨过非线性和 RoPE
 
-全局残差旋转让子层入口的坐标更适合量化，但 MLP 内部还会产生新的异常值。对于门控 MLP：
+全局残差旋转已经离线照顾好了残差流与子层入口，但网络内部还有几处“屏障”会让旋转无法直接穿透——**逐元素非线性激活**与 **RoPE 位置编码**。
+
+先看门控 MLP（如 SwiGLU）：
 
 $$
 Z=\operatorname{SiLU}(U_{\mathrm{gate}})\odot U_{\mathrm{up}},\qquad
 Y=ZW_{\mathrm{down}},
 $$
 
-可以在已经形成的 $$Z$$ 后面插入正交变换：
+其中 $$\odot$$ 表示逐元素相乘。即使入口激活已经被旋转平滑，经过非线性激活和门控相乘后，中间状态 $$Z$$ 里仍可能冒出新的异常尖峰。我们在 $$Z$$ 与 `down_proj` 之间插入一对正交变换 $$H$$ 和 $$H^T$$：
 
 $$
 Y=(ZH)(H^TW_{\mathrm{down}}).
 $$
 
-输入端的 $$ZH$$ 是在线变换，逆变换可融合进 down-projection。不能把 $$H$$ 随意移到 SiLU、GELU 或门控乘积前面；这些逐元素操作一般不与混合坐标的矩阵乘法交换。QuaRot 因此既有离线融合，也有不能完全消去的在线 Hadamard。[QuaRot v2，Stage 1b](https://arxiv.org/html/2404.00456v2#S4)
+右侧的 $$H^T$$ 可以离线融合进 $$W_{\mathrm{down}}$$，但左侧的 $$ZH$$ 必须作为**在线 Hadamard 变换**保留在推理路径上——因为矩阵乘法混合了不同通道，而 SiLU、GELU 与逐元素乘法 $$\odot$$ 是按单坐标独立作用的，二者不交换，无法把 $$H$$ 继续往前推穿过非线性层去和 `gate_proj`、`up_proj` 融合。[QuaRot v2，Stage 1b](https://arxiv.org/html/2404.00456v2#S4)
 
-Attention 中则有两类配对。首先，在同一个 head 内对 Q/K 同时施加同一个正交变换：
+再看 Attention 内部，这里存在两处不同的配对。
+
+**Value 与输出投影 $$W_O$$ 之间**：在每个注意力头内对 Value 施加 $$V'=VH$$，同时把输出投影对应位置改写为 $$W'_O=H^TW_O$$，由于注意力加权 $$P$$ 作用在 token 维、$$H$$ 作用在通道维，两者互不干扰，满足 $$PV'W'_O=PVW_O$$，因此这一对变换也能完全离线融合（多头拼接时需按分块对角或 Kronecker 结构正确对齐 `reshape` 与通道索引）。
+
+**Query 与 Key 的点积之间**：在同一注意力头内，对 $$Q$$ 和 $$K$$ 右乘同一个头内正交矩阵 $$H$$ 可保持注意力打分不变：
 
 $$
 (QH)(KH)^T=QK^T.
 $$
 
-只旋转一边不成立；也不能把不同 head 的独立注意力随意混合成一次相同的变换。另一个配对发生在 Value 与输出投影之间：若 $$V'=VH$$、$$W'_o=H^TW_o$$，则 $$PV'W'_o=PVW_o$$。多头情形还要按相应分块组织输出投影，QuaRot 进一步利用了 Kronecker 结构，不能只凭一个 head 的等式省略实现中的 reshape 与索引。
-
-Q/K 还有 RoPE 的位置问题。令 $$Q_{\mathrm{pos}}$$、$$K_{\mathrm{pos}}$$ 表示位置变换后的张量，安全的配对是：
+注意这必须是对单个头内的 $$Q,K$$ 成对施加（只旋一边会破坏点积，跨头混合则会把各自独立的 softmax 打分搅乱）。更棘手的是 **RoPE（旋转位置编码）** 的顺序问题：如果记经过 RoPE 位置变换后的张量为 $$Q_{\mathrm{pos}},K_{\mathrm{pos}}$$，把 Hadamard 放在 RoPE **之后**是完全安全的：
 
 $$
 (Q_{\mathrm{pos}}H)(K_{\mathrm{pos}}H)^T
 =Q_{\mathrm{pos}}K_{\mathrm{pos}}^T.
 $$
 
-如果先旋转再分别做不同位置的 RoPE，一般无法这样抵消。二维就能构造反例：取 $$q=[1,0]$$、$$k=[0,1]$$，Query 的位置变换为单位阵，Key 的为：
+但如果企图把 $$H$$ 挪到 RoPE **之前**（以便离线融进 $$W_Q,W_K$$），等价性就会被打破。直觉很简单：RoPE 是按不同位置对通道两两配对做不同角度的二维旋转，而混合通道的正交变换（例如含反射的 Hadamard 或跨对混合旋转）一般不与这些二维位置旋转矩阵交换。二维空间就能直接给出反例：取 $$q=[1,0]$$、$$k=[0,1]$$，令 Query 的位置旋转为单位阵，Key 的位置旋转为 $$90^\circ$$ 旋转矩阵：
 
 $$
 P=\begin{bmatrix}0&1\\-1&0\end{bmatrix}.
 $$
 
-原点积 $$q(kP)^T=-1$$，在位置变换后同时乘 $$H_2$$ 仍为 $$-1$$；但先乘 $$H_2$$ 再对 Key 乘 $$P$$，点积会变为 $$+1$$。乘上正常的 $$1/\sqrt{D_{\mathrm{head}}}$$ 也不会消除这个差异。
+原始点积为 $$q(kP)^T=-1$$；在位置变换**之后**同时右乘 $$H_2$$，点积依然是 $$-1$$；但如果先右乘 $$H_2$$ 再对 Key 施加位置旋转 $$P$$，点积竟然直接翻号变成 $$+1$$！（即便乘上标准的 $$1/\sqrt{D_{\mathrm{head}}}$$ 缩放因子，符号依然相反。）
 
-固定版 `QKRotationWrapper` 包装位置函数的输出，对 Q、K 分别执行带 $$1/\sqrt{D_{\mathrm{head}}}$$ 归一化的 Hadamard；Attention 原有的 score 缩放和 mask 仍需保留。两个同为 $$1/\sqrt{D_{\mathrm{head}}}$$ 的因子作用不同：前者使 Hadamard 正交，后者缩放 Attention logits。这也是不能把 Q/K 旋转直接、无条件吸收到 RoPE 之前投影权重中的原因。[QuaRot v2，Stage 1d](https://arxiv.org/html/2404.00456v2#S4)、[固定版 wrapper](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/rotation_utils.py)
+因此，固定版 QuaRot 代码用 `QKRotationWrapper` 包在 RoPE 输出之后，在线对 $$Q,K$$ 各自执行归一化 Hadamard 变换（带正交归一化系数 $$1/\sqrt{D_{\mathrm{head}}}$$），同时保留 Attention 原有的 logits 缩放系数 $$1/\sqrt{D_{\mathrm{head}}}$$ 和因果掩码（mask）。留意这两个长相一样的 $$1/\sqrt{D_{\mathrm{head}}}$$ 司职不同：前者保证 Hadamard 正交，后者控制点积方差，不能互相抵消或遗漏。[QuaRot v2，Stage 1d](https://arxiv.org/html/2404.00456v2#S4)、[固定版 wrapper](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/rotation_utils.py)
 
-下面用一个小型、未量化的网络检查坐标约定：embedding 后有两个 RMSNorm 门控残差块，最后接 norm 与 LM head。它不是完整 Transformer，但覆盖了多块之间的残差基、两个 norm 消费分支、gamma、不同 epsilon 与输出 bias；随后单独检查非线性和 RoPE 的反例。所有比较都采用浮点容差，不声称逐位相等。
+下面这段未量化的极简网络验证代码将上述所有图改写规则串在一起：从 Embedding 出发，经过两个含不同 $$\gamma$$、不同 $$\epsilon$$、双分支（gate/up）和输出偏置的 RMSNorm 门控残差块，最后经由终层 RMSNorm 和 LM Head 输出 logits，同时单独检验 LayerNorm、SiLU 与 RoPE 错序反例（在浮点容差内校验数学等价）。
 
 <!-- example: rotation-norm-residual-graph-and-rope -->
 ```python
@@ -396,38 +406,38 @@ print("RoPE score, original / post / pre:", original_score, post_score, pre_scor
 
 ## 5. QuaRot 的旋转与量化是两个阶段
 
-QuaRot 不是用“旋转”替换量化器。它先改写适合改写的网络表示，再在这个表示上量化。理解实际执行时，可以把操作分成三类：
+弄清图改写后，整个 QuaRot 的流程就水落石出了：**旋转负责重塑数值分布，量化器再在旋转后的坐标系上完成压缩**，二者分属两个串联阶段。按推理时是否产生在线计算，所有操作可以归为三类：
 
-| 操作 | 目的 | 是否需要在推理中显式执行 |
+| 操作 | 作用 | 推理时是否需要显式执行 |
 | --- | --- | --- |
-| 残差基旋转与相邻权重配对 | 改善残差激活和权重的坐标分布 | 能融合的部分离线写入权重 |
-| MLP 内部、位置编码后的 Q/K Hadamard | 处理不能随意穿过非线性或 RoPE 的位置 | 相应位置保留在线变换 |
-| 权重与激活、KV 的量化 | 映射到有限码域与目标执行格式 | 权重离线量化，动态数据按路径在线处理 |
+| 残差基旋转、Value/$$W_O$$ 配对 | 摊平残差激活与相邻权重的异常尖峰 | 离线直接融合进权重，无额外在线矩阵乘 |
+| MLP 内部、RoPE 之后的 Q/K Hadamard | 消除被非线性与 RoPE 挡住的内部异常值 | 需在对应位置保留轻量的在线变换 |
+| 权重、激活与 KV 的低比特量化 | 映射到低位离散网格与硬件执行格式 | 权重离线量化打包，激活与 KV 在线动态量化 |
 
-归一化 Walsh-Hadamard 的蝶形结构在 $$d=2^n$$ 时可以用 $$O(d\log d)$$ 次操作计算，而不是显式构造稠密矩阵后做 $$O(d^2)$$ 乘法。模型维度不全是 2 的幂，论文还使用已知 Hadamard 大小与 Kronecker 分解；这不等于任意尺寸都能不经适配地套同一个快速 kernel。固定版 Q/K wrapper 对 head dimension 也有自己的尺寸限制。[QuaRot v2，§3.1](https://arxiv.org/html/2404.00456v2#S3.SS1)、[固定版在线变换配置](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/main.py)
+之所以在线位置特意选用归一化 Walsh-Hadamard 变换，是因为它在维度 $$d=2^n$$ 时可以借助类似 FFT 的蝶形结构在 $$O(d\log d)$$ 次加减法内算完，远远快于 $$O(d^2)$$ 的稠密矩阵乘法。遇到隐藏维不是 2 的幂（例如 11008 或 14336）的模型时，论文借助已知尺寸的小 Hadamard 矩阵做 Kronecker 分解来逼近快速计算，但这也意味着特定核函数通常只支持预设维度清单（固定版 Q/K wrapper 对头维度同样存在尺寸约束）。[QuaRot v2，§3.1](https://arxiv.org/html/2404.00456v2#S3.SS1)、[固定版在线变换配置](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/main.py)
 
-论文默认使用 [GPTQ]({% post_url 2026-10-15-gptq-second-order-reconstruction %}) 量化旋转后的权重，也研究了 RTN。旋转解决数值表示的问题，GPTQ 继续处理给定表示下的权重重建误差，二者不是互斥选项。
+在第二阶段的权重量化上，QuaRot 默认继续搭配 [GPTQ]({% post_url 2026-10-15-gptq-second-order-reconstruction %})（同时也评测了直接 RTN）：旋转先改善坐标系的数值分布，GPTQ 再进一步最小化该坐标系下的层输出重建误差，两者相辅相成。
 
-还要区分不同算子的“4-bit”。QuaRot 的 Linear 路径可以让 INT4 激活与 INT4 权重做矩阵乘，得到 INT32 结果后结合尺度恢复浮点；但论文 Stage 2c 中，Attention 读取低比特 KV 后反量化到 FP16 再计算点积，Query 保持 FP16。不能把“权重、激活、KV 都可用低比特表示”扩写成“整个网络所有矩阵乘都以原生 INT4 指令执行”。[QuaRot v2，Stage 2a–2c](https://arxiv.org/html/2404.00456v2#S4)
+同时，读论文时也要看清不同算子里“4-bit”的执行方式：Linear 层可以走原生 INT4 激活 × INT4 权重矩阵乘（累加到 INT32 后乘缩放系数还原浮点）；而在论文 Stage 2c 的 Attention 路径中，KV Cache 虽然以低比特存储以节省显存带宽，读取后仍会反量化回 FP16，与保持 FP16 的 Query 做点积。因此“W4A4 + 4-bit KV”并不代表全网所有算子都跑在原生 INT4 Tensor Core 指令上。[QuaRot v2，Stage 2a–2c](https://arxiv.org/html/2404.00456v2#S4)
 
 ## 6. SpinQuant 学习的是哪些坐标系
 
-前面的反例说明：正交性只保证未量化时的计算关系，并不直接评价量化后的质量。即使都使用随机 Hadamard，不同随机符号也会改变数据与网格的相对位置。SpinQuant 的实验发现随机旋转会带来明显质量差异，于是把旋转本身作为需要优化的对象。[SpinQuant v4，§2.2](https://arxiv.org/html/2405.16406v4#S2.SS2)
+回头看第 2 节的二维反例就会产生一个自然的念头：既然正交性只保证了未量化时的等价性，而不同正交坐标系下的量化误差差别很大——哪怕都用随机 Hadamard，换一组随机符号就会让精度起伏明显——那我们为什么不干脆**把正交矩阵当成可学习参数，直接针对量化后的损失函数去优化它？**
 
-它把可旋转的位置组织为四类，不能把这四类都描述成独立学习的稠密矩阵：
+这就是 **SpinQuant** 的核心动机。[SpinQuant v4，§2.2](https://arxiv.org/html/2405.16406v4#S2.SS2) 但它并没有把所有位置的旋转全都放开学成昂贵的稠密矩阵，而是精确区分了“能离线融合”与“必须在线执行”的四类位置：
 
 | 名称 | 作用位置与共享方式 | 在 SpinQuant 中是否学习 |
 | --- | --- | --- |
-| $$R_1$$ | 全模型共用的残差坐标系，矩阵两维均为模型隐藏维度 | 学习，可融合到相邻权重 |
-| $$R_2^{(\ell)}$$ | 每层一套 head-dimension 方阵，在该层各头间共享，连接 Value 与输出投影 | 各层分别学习，可融合 |
-| $$R_3$$ | 位置编码后 Q/K 的在线 Hadamard | 固定，不学习为任意稠密矩阵 |
-| $$R_4$$ | MLP 内部到 down-projection 前的在线 Hadamard | 固定，不学习为任意稠密矩阵 |
+| $$R_1$$ | 全模型共用的全局残差坐标系（$$d\times d$$ 方阵） | **学习**（离线融合进所有相邻权重） |
+| $$R_2^{(\ell)}$$ | 第 $$\ell$$ 层 Attention 专属的头内坐标系（$$D_{\mathrm{head}}\times D_{\mathrm{head}}$$，在该层所有头间共享，配对 Value 与 $$W_O$$） | **各层分别学习**（离线融合） |
+| $$R_3$$ | RoPE 之后作用于 Q/K 的在线 Hadamard | **固定**（不学习稠密矩阵） |
+| $$R_4$$ | MLP 中间层进入 `down_proj` 前的在线 Hadamard | **固定**（不学习稠密矩阵） |
 
-尤其是 $$R_2$$：不是每个 head 各自保存一套互不相关的可学习矩阵，而是**每层一套、层内共享**。固定版 `optimize_rotation.py` 先冻结基础模型参数，再创建全局 `model.R1` 和每层 Attention 的 `R2`，交给优化器的也是这些旋转参数。[SpinQuant v4，§3.1–3.2](https://arxiv.org/html/2405.16406v4#S3.SS1)、[固定版 optimize_rotation.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/optimize_rotation.py)
+请特别留意 $$R_2^{(\ell)}$$ 的共享粒度：它是**每层一套、层内所有头共享**，而不是每个注意力头各自独立学一套。在固定版 `optimize_rotation.py` 中，脚本会先冻结全部基础模型权重，再注册全局 `model.R1` 和每层 Attention 的 `R2` 交给优化器更新。[SpinQuant v4，§3.1–3.2](https://arxiv.org/html/2405.16406v4#S3.SS1)、[固定版 optimize_rotation.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/optimize_rotation.py)
 
-保持 $$R_3$$、$$R_4$$ 为结构化 Hadamard 有执行上的原因：它们留在在线路径上，若随意学成大稠密矩阵，可能把快速变换变成昂贵矩阵乘。$$R_1$$、$$R_2$$ 能融合到权重，因此有更大的坐标系选择空间。
+把 $$R_3,R_4$$ 维持为固定 Hadamard 的考量非常务实：它们留在推理在线路径上，必须依靠快速 $$O(d\log d)$$ 蝶形算法控制延迟，一旦换成任意学出来的稠密矩阵，在线开销就会飙升；而 $$R_1,R_2^{(\ell)}$$ 最终都会离线融进权重，推理阶段零额外矩阵乘，因此可以放心地在大得多的正交矩阵空间里搜索最优坐标系。
 
-优化目标可以概括为，在基础权重固定的条件下，寻找满足正交约束的旋转，使带量化的网络在校准数据上的任务损失较小：
+整个旋转学习可以写成带正交约束的校准集优化问题：
 
 $$
 \min_{R_1^TR_1=I,\;(R_2^{(\ell)})^TR_2^{(\ell)}=I}
@@ -435,23 +445,31 @@ $$
 \{R_2^{(\ell)}\};\mathcal D_{\mathrm{cal}}\right).
 $$
 
-它没有把基础模型的全部参数重新训练一遍，但仍需要前向、反向与校准数据，不能把这个学习阶段说成零成本。冻结基础权重只是不更新它；旋转后的权重和激活仍依赖 $$R$$，损失梯度需要沿这些运算回传给旋转参数。量化中的 round 也不能当作普通平滑层精确求导：固定版 `STEQuantize` 与 `AsymSTEQuantize` 在反向时直接传回输入梯度，对 scale/zero 返回 None。这是 STE 代理反向，不是量化阶梯的精确导数。[固定版 quant_utils.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/utils/quant_utils.py)
+其中 $$W_{\mathrm{fixed}}$$ 是冻结的原模型权重，$$\mathcal D_{\mathrm{cal}}$$ 是小规模校准集，$$\mathcal L_{\mathcal Q}$$ 是插入伪量化算子后的任务损失。尽管基础权重保持冻结，这个学习过程依然要跑完整网络的前向、反向和梯度更新，因此比 QuaRot 的纯随机旋转多出一笔校准优化时间。反向传播时，量化器里的离散舍入操作导数处处为零，源码中的 `STEQuantize` 与 `AsymSTEQuantize` 借助直通估计器（STE）直接把输出梯度透传给输入，并对 scale/zero 返回 `None`——这是一种工程代理梯度，而非阶梯函数的精确微商。[固定版 quant_utils.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/utils/quant_utils.py)
 
-学习时哪些位置启用量化，还要与最终使用的量化器配合。论文 §4.3.2 的 GPTQ 配置先不量化权重，用激活量化相关的损失优化旋转，再由 GPTQ 处理权重量化；KV 位宽随对应实验设置区分。因此不能笼统写成“所有旋转学习都同时对 W/A/KV 执行目标位宽量化”。[SpinQuant v4，§4.3.2](https://arxiv.org/html/2405.16406v4#S4.SS3.SSS2)
+实际配置中，旋转学习阶段开启哪些量化器，也要与最终选用的权重量化方案配套。例如论文 §4.3.2 的 SpinQuant + GPTQ 流程中，优化旋转时先不启用权重量化，只针对激活（及对应实验设定的 KV）量化损失来训练旋转矩阵，待旋转确定并融合后，再由 GPTQ 接手完成权重量化。落地方案需将旋转学习时的量化开关与后端实际部署配置保持一致。[SpinQuant v4，§4.3.2](https://arxiv.org/html/2405.16406v4#S4.SS3.SSS2)
 
 ## 7. Cayley 变换为什么能约束正交性
 
-如果像普通参数一样直接执行 $$R\leftarrow R-\eta G$$，即使旧 $$R$$ 正交，新矩阵也一般不满足 $$R^TR=I$$。这会破坏用转置抵消的基础。
+最后一个关键数学工具：怎么用梯度下降去更新一个正交矩阵 $$R$$？
 
-Cayley 变换提供了一种构造方法。取反对称矩阵 $$A^T=-A$$，定义：
+所有满足 $$R^TR=I$$ 的正交矩阵在高维空间里构成一个弯曲的曲面（正交群流形）。如果像普通神经网络参数那样直接走一步欧氏梯度下降 $$R\leftarrow R-\eta G$$，新矩阵会沿着切线直接偏离曲面，不再满足 $$R^TR=I$$，整个网络的等价抵消基础也就垮了。
+
+**Cayley 变换**给出了一个非常漂亮的流形保正交更新法：任取一个反对称矩阵 $$A$$（满足 $$A^T=-A$$，直觉上它正好张成正交矩阵曲面在单位阵处的切空间），构造变换矩阵：
 
 $$
 C(t)=(I-tA)^{-1}(I+tA),\qquad R_{\mathrm{new}}=C(t)R.
 $$
 
-实数有限维下，反对称性使这个变换满足 $$C(t)^TC(t)=I$$，所以旧 $$R$$ 正交时，新 $$R$$ 也正交。这里只说明保正交的原理；$$A$$ 如何从梯度与动量构造、步长与符号怎样定义，才决定它是不是所需的下降更新，不能把任意自选 $$A$$ 的例子当成 SpinQuant 优化器的一步。
+为什么 $$C(t)$$ 必然正交？因为反对称性带来 $$(I+tA)^T=I-tA$$，且 $$(I-tA)$$ 与 $$(I+tA)$$ 都是 $$A$$ 的多项式、彼此可交换，于是：
 
-例如 $$A=\begin{bmatrix}0&-1\\1&0\end{bmatrix}$$，取 $$t=0.1$$：
+$$
+C(t)^TC(t)=(I-tA)(I+tA)^{-1}(I-tA)^{-1}(I+tA)=I.
+$$
+
+既然 $$C(t)$$ 严格正交，只要旧的 $$R$$ 正交，乘出来的 $$R_{\mathrm{new}}$$ 就必然还稳稳留在正交曲面上！这里我们先剥离梯度与动量如何构造 $$A$$ 的细节，聚焦于保正交的核心代数结构。
+
+以二维旋转生成元 $$A=\begin{bmatrix}0&-1\\1&0\end{bmatrix}$$、步长 $$t=0.1$$ 为例，可直接写出闭式解：
 
 $$
 C(t)=\frac1{1+t^2}
@@ -462,7 +480,7 @@ C(t)=\frac1{1+t^2}
 \end{bmatrix}.
 $$
 
-下面检查这个二维闭式解，以及普通加性扰动为什么不保持正交。代码没有从模型损失计算梯度，也不是官方优化过程的复现。
+下面的纯标准库代码验证这个二维 Cayley 矩阵在连续复合 100 次后依然高度正交，并对比普通加性更新 $$I+tA$$ 立刻产生的 $$O(t^2)$$ 正交偏离（这里演示的是保正交原理，不模拟完整模型的梯度计算）。
 
 <!-- example: rotation-cayley-orthogonality-principle -->
 ```python
@@ -509,17 +527,18 @@ print("Gram error, Cayley / additive:", gram_error(cayley), gram_error(additive)
 print("Gram error after 100 compositions:", gram_error(composed))
 ```
 
-数学中的精确正交性与实际浮点优化还要分开。固定版 SpinQuant 优化器用负梯度和动量构造方向，`Cayley_loop` 只执行 5 次固定点迭代，并包含行归一化的 epsilon、步长限制与随机触发的 QR 修正。它不是每次显式精确求逆，也不能保证浮点下的 Gram 矩阵永远恰好为单位阵。检查 $$\lVert R^TR-I\rVert$$ 与关闭量化后的输出差，才能看到近似更新和融合在实际数值上的影响。[SpinQuant v4，§3.2](https://arxiv.org/html/2405.16406v4#S3.SS2)、[固定版 optimizer.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/train_utils/optimizer.py)
+落到大规模矩阵的实际优化时，精确求逆 $$(I-tA)^{-1}$$ 的计算开销太大。因此固定版 SpinQuant 优化器（Cayley SGDG）结合负梯度与动量构造更新方向后，在 `Cayley_loop` 中只做 5 次轻量固定点迭代来近似求逆，并辅以行归一化、步长截断和随机触发的 QR 修正来控制漂移。这意味着工程实现中矩阵的正交性在浮点下存在细微近似——导出前直接检查正交残差 $$\lVert R^TR-I\rVert$$ 以及关闭量化时的全网输出偏差，才能真正确认融合后的网络没有引入系统性偏移。[SpinQuant v4，§3.2](https://arxiv.org/html/2405.16406v4#S3.SS2)、[固定版 optimizer.py](https://github.com/facebookresearch/SpinQuant/blob/8f47aa3f00e8662caf1a484153920a07e5281c3a/train_utils/optimizer.py)
 
 ## 8. 换坐标系与高效执行需要分别成立
 
-旋转方法有两层不同的正确性。第一层是不启用量化时，权重融合、norm、残差和在线位置是否满足相应的等价条件；第二层是启用量化后，新的网格是否在目标模型和数据上保留了足够的质量。第一层正确不保证第二层一定改善，第二层某个任务变好也不能掩盖第一层的实现错误。
+验收一套旋转量化方案，需要把“数学等价”“量化精度”和“硬件速度”三条判断链拆开来看：
+- **浮点等价性**：先关闭所有量化开关，确认权重融合、RMSNorm、残差流和在线 Hadamard 变换完全闭合，模型输出与原浮点模型在数值容差内一致；
+- **量化质量**：再打开量化器，检验新坐标系下的离散网格是否在目标模型和下游任务上真正保住了精度（浮点等价不自动推出量化更优，反过来，个别指标偶然变好也不能掩盖图改写 bug）；
+- **实际执行性能**：离线融合进权重的 $$R_1,R_2$$ 零在线矩阵乘开销，但残留在网络内部的在线 Hadamard（$$R_3,R_4$$）、类型转换和动态量化依然消耗算力与带宽，能否跑出净加速取决于核函数融合度与张量布局。阅读论文性能数据时也需留意测试口径：例如 QuaRot §5.2 的 GPU 延迟剖析基于 RTX 3090 上单个 Transformer block 的微基准（microbenchmark），实际端到端吞吐需在目标硬件和完整模型上重新实测。[QuaRot v2，§5.2](https://arxiv.org/html/2404.00456v2#S5.SS2)
 
-性能则是另一条判断链。融合进权重的旋转不会额外生成一大块在线矩阵乘，但在线 Hadamard、类型转换和量化仍然需要计算；它们能否与 Linear 或 Attention 有效衔接，要看真实 kernel 与张量布局。QuaRot 论文 §5.2 的主要 GPU 延迟分析采用 RTX 3090 上单个 Transformer block 的 microbenchmark，不能把这些数字当成本机完整模型的端到端结果。[QuaRot v2，§5.2](https://arxiv.org/html/2404.00456v2#S5.SS2)
+把它和上一篇的 [KIVI]({% post_url 2026-10-15-kivi-kv-cache-axes %}) 放在一起对照也很有启发：KIVI 不改动数据坐标系，而是顺着现有异常值方向挑选更合适的分组轴与流式缓存策略；QuaRot 与 SpinQuant 则直接旋转数据坐标系，让异常值在进入量化器之前就被摊平。若打算把两者结合使用，必须重新观察旋转后的 KV 分布并适配分组布局与核函数路径，而不能想当然地把两者的收益简单相乘。
 
-与 [KIVI]({% post_url 2026-10-15-kivi-kv-cache-axes %}) 对照也很清楚：KIVI 重点改变 K/V 的分组轴与流式缓存策略；旋转方法改变进入量化器的数据坐标。若进一步组合它们，还要重新确认旋转后分布、分组参数与缓存读取路径，不能把两篇各自的优点直接相乘。
-
-QuaRot 说明了一套坐标变换如何从局部恒等式延伸到网络参数化，SpinQuant 则把“选什么坐标系”变成受约束的优化问题。两者都不是让量化误差消失，而是在不任意改写基础网络语义的前提下，寻找更适合有限格点的表示。真正有效的表示，既要在数学上配对正确，也要在量化质量和执行成本上值得采用。
+回顾全文，QuaRot 演示了如何把一个局部的 $$RR^T=I$$ 恒等式严谨推演成覆盖整座 Transformer 的坐标变换，SpinQuant 则通过流形上的 Cayley 优化把“选坐标系”变成数据驱动的学习问题。旋转无法让量化误差凭空消失，但只要配对严格、离线与在线分工得当，就能在不改动原模型数学语义的前提下，为低比特量化争取到宽敞得多的表示空间。
 
 ## 参考资料
 

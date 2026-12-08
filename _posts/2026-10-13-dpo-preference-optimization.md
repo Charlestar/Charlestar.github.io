@@ -3,7 +3,7 @@ layout: post
 title: "DPO：成对偏好怎样直接改变语言模型的概率"
 subtitle: "从 KL 正则与奖励差推导 pair loss，再追踪序列 log probability、Reference 与数据边界"
 date: 2026-10-13
-last_modified_at: 2026-10-13
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -17,11 +17,11 @@ tags: [分布式训练, 机器学习, 工程实践]
 
 监督微调可以只保留较好的回答，让模型学习生成它；成对偏好还提供了额外信息：面对相同问题，哪些回答应当比另一些回答更受支持。DPO（Direct Preference Optimization）用一个直接依赖生成概率的损失学习这种关系，训练时可以使用固定的离线偏好数据。
 
-[2023 年首次公开的 DPO 论文](https://arxiv.org/abs/2305.18290)从带 KL 正则的奖励优化出发，推导出这一目标。我们先在有限回答集合中推导关系，再看一条回答的概率怎样从 token logits 算出来。本文限定原始 sigmoid DPO、固定 Reference、不加 label smoothing 或其他混合损失；数值代码都是标准库算例，没有运行真实模型偏好训练。
+[2023 年首次公开的 DPO 论文](https://arxiv.org/abs/2305.18290) 从带 KL 正则的奖励优化出发，直接推导出这一纯监督形式的损失目标。下文聚焦原始的 sigmoid DPO（固定 Reference、不叠加 label smoothing 或其他混合损失），先在有限回答集合中推导闭式关系，再追踪一条回答的概率如何从 token logits 计算出来，并配合标准库算例在 CPU 上直观检验核心数值性质。
 
 ## 一条偏好记录表达了什么
 
-设问题为 $$x$$，被选中的回答为 $$y_w$$，另一个回答为 $$y_l$$。下标 w、l 只是 winner、loser 的约定，也常对应数据字段 `chosen` 和 `rejected`：
+设问题为 $$x$$，被选中的回答为 $$y_w$$，另一个回答为 $$y_l$$。下标 $$w$$、$$l$$ 只是 winner、loser 的约定，也常对应数据字段 `chosen` 和 `rejected`：
 
 ```json
 {
@@ -52,7 +52,7 @@ $$
 
 这里 KL 的方向是 policy 相对于 Reference，即 $$D_{\mathrm{KL}}(\pi\Vert\pi_{\mathrm{ref}})$$。正则项并不证明答案正确，它约束的是概率分布的偏离。这是 [DPO 原文 §3–4](https://arxiv.org/html/2305.18290v3#S3)采用的起点。
 
-现在固定一个 prompt，用有限的完整回答集合 $$\mathcal Y$$ 作为这一节抽象模型的整个支持集。令 $$p(y)=\pi(y\mid x)$$、$$q(y)=\pi_{\mathrm{ref}}(y\mid x)$$，两者在这个集合上都归一化，即 $$\sum_{y\in\mathcal Y}p(y)=\sum_{y\in\mathcal Y}q(y)=1$$；假设每个 $$q(y)>0$$，奖励固定且有限。这不是从真实模型中随意挑几个候选、直接把其未经归一化的概率当作完整分布。目标写成：
+现在固定一个 prompt，用有限的完整回答集合 $$\mathcal Y$$ 作为这一节抽象模型的整个支持集。令 $$p(y)=\pi(y\mid x)$$、$$q(y)=\pi_{\mathrm{ref}}(y\mid x)$$，两者在该集合上均构成归一化分布，即 $$\sum_{y\in\mathcal Y}p(y)=\sum_{y\in\mathcal Y}q(y)=1$$，同时假定每个 $$q(y)>0$$、奖励固定且有限（注意这里必须覆盖完整概率空间，而不能只截取几个未归一化候选）。目标可写成：
 
 $$
 J(p)=\sum_y p(y)r(y)-\beta\sum_y p(y)\log\frac{p(y)}{q(y)}
@@ -109,6 +109,8 @@ $$
 -\left[\log\pi_{\mathrm{ref}}(y_w\mid x)-\log\pi_{\mathrm{ref}}(y_l\mid x)\right]
 $$
 
+把括号按回答重新配对，它也等价于 $$\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}-\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}$$——直观上就是“chosen 相对 Reference 的对数概率增益”减去“rejected 相对 Reference 的对数概率增益”。
+
 再令 $$m=\beta\Delta_\theta$$。一条标记为 $$y_w\succ y_l$$ 的样本，其负对数似然为：
 
 $$
@@ -138,7 +140,7 @@ $$
 -\log\sigma(\log3)=-\log(3/4)=\log(4/3)\approx0.287682
 $$
 
-pair loss 明显降低，chosen 的绝对概率却从 0.4 降到了 0.3。这是目标函数允许的一种分布变化，不是声称一次独立三分类 SGD 更新必然走这条轨迹。
+pair loss 明显降低，chosen 的绝对概率却从 0.4 降到了 0.3。这个反例说明：DPO 目标函数只要求相对几率比相对 Reference 扩大，允许 chosen 与 rejected 的绝对概率同时下降（只要 rejected 降得更快）。
 
 因此，DPO 鼓励的是相对 Reference 的偏好 margin。实际模型共享参数，许多样本同时施加梯度，不能保证每个 chosen 的绝对概率都逐步上升；更不能从训练 pair loss 下降，直接推断任意新问题的生成答案都会更正确。
 
@@ -162,7 +164,7 @@ $$
 
 若 chosen 的相对变化已经远高于 rejected，$$m$$ 大而为正，前面的权重很小；若隐式奖励仍把 rejected 排在 chosen 前面，权重更大。每条 pair 的力度由当前 margin 决定，并非永远对 chosen/rejected 施加相同幅度的更新。
 
-下面用稳定的 sigmoid 和 softplus 复算。输入是我们指定的完整回答 log probabilities，函数返回损失、对 delta 的导数与 margin，不计算神经网络梯度。
+下面用数值稳定的 sigmoid 与 softplus 复算上述概率与导数算例（函数直接接收给定的完整回答 log probabilities，返回 `(loss, derivative, margin)`）：
 
 <!-- dpo-example: loss-and-gradient -->
 ```python
@@ -203,13 +205,13 @@ assert math.isclose(old[0], math.log(2))
 assert new[0] < old[0]
 ```
 
-稳定写法避免了直接计算 `exp(-margin)` 时常见的溢出；若输入虽有限，但 log-ratio 相减或乘 beta 已超出浮点范围，这个标量示例会明确报错，而不是把非有限值当作有效结果。
+稳定写法避免了直接计算 `exp(-margin)` 时常见的溢出；若输入虽有限，但 log-ratio 相减或乘以 $$\beta$$ 已超出浮点范围，这个标量示例会明确报错，而不是把非有限值当作有效结果。
 
 正则推导中的 $$\beta$$ 与 pair loss 里的 $$\beta$$ 有关联，但实际训练效果不能简化成“越大，每一步就越保守”。在固定奖励的精确最优分布里，增大 $$\beta$$ 会让重加权更温和；在 DPO 的单样本梯度里，权重却是 $$\beta\sigma(-\beta\Delta)$$。
 
-例如固定 $$\Delta=0$$，$$\beta=0.1$$ 与 1 的权重分别为 0.05 和 0.5；固定 $$\Delta=5$$，对应权重又变成约 0.037754 和 0.006693。它随 beta 的变化不是对所有 margin 都同一个方向。数据、学习率、参数化与训练步数还会共同影响最终 KL。
+例如固定 $$\Delta=0$$，$$\beta=0.1$$ 与 1 的权重分别为 0.05 和 0.5；固定 $$\Delta=5$$，对应权重又变成约 0.037754 和 0.006693。它随 $$\beta$$ 的变化不是对所有 margin 都同方向单调。数据、学习率、参数化与训练步数还会共同影响最终 KL。
 
-特别地，固定有限 log-ratios 时，$$\beta=0$$ 使损失恒为 $$\log2$$，参数梯度为 0。它不会退化成 SFT；Reference-free 的其他设置，也不是把这个系数设成零就得到的同一个算法。
+特别地，固定有限 log-ratios 时，$$\beta=0$$ 使损失恒为 $$\log2$$，参数梯度为 0。它不会退化成 SFT；Reference-free 的其他变体，也并非把这里的 $$\beta$$ 设为零就能得到。
 
 ## 一份回答的 log probability 来自哪些 token
 
@@ -277,15 +279,15 @@ prompt + rejected ┬─ policy    → log πθ(yl|x)   保留梯度
 四个 log probabilities → 相对 margin → pair loss → 更新 policy
 ```
 
-实现可以将 chosen 和 rejected 拼成一个 2B 的 batch 一起 forward，而不是启动两次独立调用；Reference 也能对同样的序列批处理。固定 Reference 的计算不保留训练梯度，但仍需要读取权重、执行前向并计算相应分数。
+对于包含 $$B$$ 条偏好对的批次，实现常将 chosen 和 rejected 拼成一个 $$2B$$ 的 batch 一起 forward，而不是启动两次独立调用；Reference 也能对同样的序列批处理。固定 Reference 的计算不保留训练梯度，但仍需要读取权重、执行前向并计算相应分数。
 
 这条固定数据训练路径省掉了每个优化步骤都要执行的在线 rollout，也省掉独立 reward model 的拟合环节。它并没有让偏好采集和生成评估免费：两份候选要从某处获得，训练后的真实行为还要通过生成检查。
 
 完整 RLHF/GRPO 的模型与数据流可对照 [后训练系统文章]({% post_url 2026-08-18-rlhf-grpo-system-dataflow %})。DPO 的工程区别是把当前这一步变成了已知序列上的概率计算和反向传播，而不是把所有后训练任务都变成同一种算法。
 
-冻结的 Reference 还可以预计算 log probabilities，减少后续重复前向。[TRL v0.23.1 文档](https://huggingface.co/docs/trl/v0.23.1/en/dpo_trainer)提供了相关配置；这是该固定版本的能力说明，不是最新接口承诺。
+冻结的 Reference 还可以预计算 log probabilities，减少后续重复前向（例如 [TRL v0.23.1 文档](https://huggingface.co/docs/trl/v0.23.1/en/dpo_trainer) 提供了相应的预计算配置，具体选项名以部署版本为准）。
 
-这些缓存必须绑定 Reference 权重、Tokenizer 与模板、实际 token IDs、attention/position 条件、completion mask、截断和数据版本。Reference 评分还应关闭随机 dropout 等训练态行为，避免同一样本的基准随调用改变。文字记录看起来没变，但 EOS 或截断规则变了，旧分数就不再描述当前训练样本。采用 Adapter 共享模型存储时，也必须确认 Reference 路径实际使用的是选定的基准权重。
+这些缓存必须绑定 Reference 权重、Tokenizer 与模板、实际 token IDs、attention/position 条件、completion mask、截断和数据版本。Reference 评分还应关闭随机 dropout 等训练态行为，避免同一样本的基准随调用改变。文字记录看起来没变，但 EOS 或截断规则变了，旧分数就不再描述当前训练样本。采用 LoRA 等 Adapter 共享同一份基座权重存储时（关闭 Adapter 即为 Reference，启用 Adapter 即为 Policy），也必须确认 Reference 路径实际调用的是干净的基准权重。
 
 ## 原始 prompt 相同，还不够保证比较条件相同
 
@@ -297,7 +299,7 @@ prompt + rejected ┬─ policy    → log πθ(yl|x)   保留梯度
 
 第二种错误是截断改变了标签的对象。假设 chosen 与 rejected 唯一不同之处在最后一段，而上限裁掉了那一段，两份有效回答已经相同。这时，在同一确定性条件与评分规则下，$$\Delta=0$$、损失为 $$\log2$$，pair 的参数梯度相互抵消。原文字段仍不同，训练却没有留下任何排序信息。
 
-反过来，若为保留回答末尾而从整段左侧裁剪，长回答与短回答可能留下不同长度的 prompt。两份回答看到了不同问题上下文，“同一个 x”的前提也随之改变。检查应落到最终 token 条件和有效 completion，而不能只对原 JSON 的 prompt 做字符串比较。
+反过来，若为保留回答末尾而从整段左侧裁剪，长回答与短回答可能留下不同长度的 prompt。两份回答看到了不同问题上下文，“同一个 $$x$$”的前提也随之改变。检查应落到最终 token 条件和有效 completion，而不能只对原 JSON 的 prompt 做字符串比较。
 
 第三种错误是 mask 与 shift 不一致。首个 completion token 的概率来自最后一个 prompt 位置的 logits；shift 少一位，就可能把 prompt token 算进回答，或者漏掉首个回答 token。Padding 与 EOS 相同、跨样本 packing、不同有效长度，会进一步使这种错位更难从张量 shape 看出来。
 
@@ -317,7 +319,7 @@ $$
 
 其 margin 是两份隐式奖励之差；相应 reward accuracy 统计 chosen 的隐式奖励是否高于 rejected，见 [TRL v0.23.1 的日志定义](https://huggingface.co/docs/trl/v0.23.1/en/dpo_trainer#logged-metrics)。这检查的是模型是否学会数据中的排序，不是“生成内容事实正确率”。即使这个指标变好，也需要看 held-out pair 和真实生成任务。
 
-实际评估可以同时检查任务正确性、偏好胜率、生成长度分布、重复与异常输出，以及基础能力是否退化。修改 beta 或训练轮数时，比较相同评估条件下的结果；只比较训练 loss，容易把更强地拟合标签误当成更好的模型。
+实际评估可以同时检查任务正确性、偏好胜率、生成长度分布、重复与异常输出，以及基础能力是否退化。修改 $$\beta$$ 或训练轮数时，比较相同评估条件下的结果；只比较训练 loss，容易把更强地拟合标签误当成更好的模型。
 
 离线偏好还限制了模型获得的直接反馈：未覆盖的任务、数据中没有出现的行为，不会因为这个损失形式漂亮，就自动得到可靠指导。模型可以通过共享表示泛化，但这种泛化需要验证。
 

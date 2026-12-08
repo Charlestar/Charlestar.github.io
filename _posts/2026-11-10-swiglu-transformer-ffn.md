@@ -3,7 +3,7 @@ layout: post
 title: "SwiGLU：三次投影的门控结构与反向传播"
 subtitle: "从逐 token 的通道变换推导 SwiGLU 前后向，区分参数预算、逐元素融合与 Tensor Parallel 配对"
 date: 2026-11-10
-last_modified_at: 2026-11-10
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: gpu-runtime-precision
@@ -13,15 +13,15 @@ mathjax: true
 tags: [GPU优化, 机器学习]
 ---
 
-Transformer 的 attention 在不同位置之间交换信息，FFN 则对每个位置的通道表示做变换。各位置共享同一组 FFN 权重，但这次计算本身不把不同 token 混合起来；它收到的输入，已经可以包含前面 attention 汇总的上下文。
+在 Transformer 架构里，Attention 负责在不同 token 位置之间交换上下文信息，而 **FFN**（Feed-Forward Network，前馈神经网络）则专注对每个 token 自身的特征通道做非线性变换。所有位置共享同一组 FFN 权重，计算本身不会混合不同 token（当然，送入 FFN 的向量已经汇聚了前面 Attention 带来的上下文）。
 
-SwiGLU 改变了 FFN 的内部结构：不再只把一次上投影送入激活函数，而是生成两路中间表示，让其中一路经过 SiLU 后调制另一路，再投影回模型宽度。额外的一路投影带来乘法交互，也改变了参数量、反向依赖与 kernel 的中间存储。
+现代大语言模型普遍用 **SwiGLU** 取代了传统的两层 FFN。它最核心的变化在于引入了“双路门控乘法”：不再只做一次上投影后过激活函数，而是把输入同时投影出两路中间表示——其中一路经过 **SiLU** 激活后作为门控去逐元素调制另一路，最后再投影回模型隐藏宽度。多出来的这第三份权重不仅引入了更强的乘法交互，也一并改写了参数预算、反向传播的显存依赖、算子融合边界，以及多卡并行时的切分规则。
 
-理解这些关系，才能判断一个 `fused_swiglu` 究竟融合了什么，为什么常见中间宽度接近模型宽度的 $$8/3$$，以及 gate/up 两路在并行切分时为何必须保持配对。
+把这条数据流从公式推到底层，就能彻底看懂三个高频工程问题：一个叫 `fused_swiglu` 的算子究竟融合了哪几步？为什么 LLaMA 等模型的 FFN 中间宽度总是接近模型宽度的 $$8/3$$？以及做张量并行时，gate 和 up 两路权重为什么必须按通道严格成对切分？
 
 ## 从两层 FFN 到两路投影相乘
 
-把输入 token 展成矩阵 $$X\in\mathbb R^{N\times d}$$，其中 $$N$$ 是本次计算的 token 行数，$$d$$ 是模型宽度。先考虑没有 bias 的普通 FFN：
+把当前批次参与计算的 token 展平成二维矩阵 $$X\in\mathbb R^{N\times d}$$，其中 $$N$$ 是 token 总行数，$$d$$ 是模型隐藏宽度（hidden size）。先看传统的无 bias 两层 FFN：
 
 $$
 Y=\phi(XW_1)W_2,
@@ -30,7 +30,9 @@ W_1\in\mathbb R^{d\times h_0},\quad
 W_2\in\mathbb R^{h_0\times d}
 $$
 
-第一层把通道扩展到 $$h_0$$，中间施加非线性，第二层映射回 $$d$$。SwiGLU 则使用三份权重：
+第一层把通道数从 $$d$$ 扩展到 $$h_0$$，经过逐元素激活 $$\phi$$（如 ReLU 或 GELU），再由第二层压回 $$d$$。
+
+SwiGLU 则使用三份权重矩阵——**gate 投影** $$W_g$$、**up 投影** $$W_u$$ 和 **down 投影** $$W_d$$：
 
 $$
 A=XW_g,\qquad B=XW_u,
@@ -45,9 +47,17 @@ Y=UW_d,
 \qquad W_d\in\mathbb R^{h\times d}
 $$
 
-这里 $$\odot$$ 是逐元素乘法。$$A,B,S,U$$ 都是 $$N\times h$$；同一行、同一中间通道的两个值相乘，再由 down projection 汇总回输出通道。Gate、up、down 描述的是三份投影的角色，并不规定每个通道必须学习某种人工命名的语义。
+整个前向通路与张量形状一目了然：
 
-该结构来自 [GLU Variants §2](https://arxiv.org/html/2002.05202v1#S2)。本文使用其中 Swish 参数为 1 的形式，也就是 SiLU：
+```text
+                ┌── W_g (d×h) ──► A (N×h) ──► SiLU ──► S (N×h) ──┐
+X (N×d) ────────┤                                                ├──► ⊙ ──► U (N×h) ──► W_d (h×d) ──► Y (N×d)
+                └── W_u (d×h) ───────────────────────► B (N×h) ──┘
+```
+
+式中 $$\odot$$ 表示逐元素乘法（Hadamard 积），$$A, B, S, U$$ 形状均为 $$N\times h$$：同一 token、同一中间通道的 $$S_{ij}$$ 与 $$B_{ij}$$ 两两相乘，再由 $$W_d$$ 线性汇总回输出宽度 $$d$$。这里的 gate、up、down 只是对三路矩阵角色的命名，并不假设单个通道对应特定的人类可解释语义。
+
+这一结构源自 [GLU Variants §2](https://arxiv.org/html/2002.05202v1#S2)。本文沿用最常见的 $$\beta=1$$ 形式，即 **SiLU**（Sigmoid Linear Unit，也称 Swish-1）：
 
 $$
 \sigma(a)=\frac1{1+e^{-a}},
@@ -55,13 +65,11 @@ $$
 s(a)=\operatorname{SiLU}(a)=a\sigma(a)
 $$
 
-PyTorch `Linear.weight` 的存储形状与上面的数学记号互为转置：gate/up 权重存为 $$[h,d]$$，down 存为 $$[d,h]$$。阅读 [Transformers v4.46.3 的 LlamaMLP](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/models/llama/modeling_llama.py)时，要把 `linear(x)` 对应到 $$XW$$，不能拿存储形状直接代入另一套矩阵方向。
+读代码时注意一个常见维度习惯：PyTorch 的 `nn.Linear(in_features, out_features)` 计算的是 $$x W_{\mathrm{stored}}^T$$，因此实际存储形状与本文右乘记号 $$XW$$ 互为转置——gate/up 权重存成 $$[h, d]$$，down 权重存成 $$[d, h]$$。阅读 [Transformers v4.46.3 的 `LlamaMLP`](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/models/llama/modeling_llama.py) 时，把 `linear(x)` 对应回 $$XW$$ 即可避免方向错位。
 
 ## 门控不是概率，也不是把 GELU 换成 SiLU
 
-Sigmoid 输出在 0 与 1 之间，但真正乘到 $$B$$ 上的是 $$s(A)=A\sigma(A)$$。当 $$A<0$$ 时它可以为负；当 $$A$$ 足够大时，它可以大于 1。因此这个 gate 不是概率、不是二值开关，也没有 softmax 归一化。
-
-例如：
+听到“门控（gate）”这个词，初学者容易把它想成取值在 $$[0, 1]$$ 之间的开关概率。其实不然：Sigmoid 确实落在 $$(0, 1)$$，但真正乘到 $$B$$ 上的是 $$s(A)=A\sigma(A)$$——当 $$A<0$$ 时它可以取负值（改变 $$B$$ 的符号），当 $$A$$ 较大时它可以远大于 1（放大 $$B$$ 的幅值）。看三个具体数值：
 
 $$
 s(1)\approx0.731059,\qquad
@@ -69,21 +77,21 @@ s(-1)\approx-0.268941,\qquad
 s(2)\approx1.761594
 $$
 
-它可以改变另一路表示的大小和符号。这里的门控也不同于 MoE router 选择哪些 experts：一个 dense SwiGLU FFN 仍然计算这些中间通道，不会因为名字带 gate 就自动变成稀疏执行。
+因此 SwiGLU 的门控既不是概率或二值开关，也不带 softmax 归一化；它与混合专家架构里挑选少数专家的 **MoE router** 更是两回事——稠密 SwiGLU FFN 依然会完整计算全部 $$h$$ 个中间通道，并不会因为名字带 gate 就自动变成稀疏计算。
 
-更重要的是，SwiGLU 有两条独立的线性路径。只把 $$\phi(XW_1)W_2$$ 中的 GELU 改成 SiLU，仍然没有 $$XW_u$$ 这一路，不是同一个架构。因为非线性和逐元素乘积位于投影之间，也不能把三份权重预先相乘成一个固定的 $$d\times d$$ 矩阵；即便去掉 sigmoid，两路线性结果的乘积一般也已经不是关于 $$X$$ 的线性函数。
+另一个高频误解是把 SwiGLU 简称为“把 FFN 里的 GELU 换成 SiLU”。只换激活函数得到的 $$\operatorname{SiLU}(XW_1)W_2$$ 依然只有两份矩阵，少了独立的 $$XW_u$$ 分支，表达能力完全不同。另外，由于门控乘法和 SiLU 夹在投影之间，三份权重绝不能在推理前预先合并成一张 $$d\times d$$ 矩阵——即便把 sigmoid 去掉，$$(XW_g)\odot(XW_u)$$ 已经是关于 $$X$$ 的二次项，不再是线性变换。
 
 ## 中间宽度为什么常接近模型宽度的三分之八
 
-为什么常见 SwiGLU 中间宽度接近 $$8d/3$$，而不是普通 FFN 的 $$4d$$？先固定无 bias 的主要参数预算。
+传统 Transformer 的 FFN 习惯把中间宽度设为 $$h_0=4d$$，为什么换成 SwiGLU 后，主流模型常常把 $$h$$ 缩到约 $$8d/3$$？答案很简单：**为了在“两矩阵”和“三矩阵”之间拉平参数量与主导计算量预算**。
 
-普通 FFN 若取 $$h_0=4d$$，参数数目为：
+忽略 bias，传统 FFN 共有两份权重，参数总量为：
 
 $$
-P_{FFN}=2dh_0=8d^2
+P_{\mathrm{FFN}}=2dh_0=8d^2
 $$
 
-SwiGLU 有三份投影，参数数目为 $$P_{SwiGLU}=3dh$$。令两者相等：
+SwiGLU 共有三份权重，参数总量为 $$P_{\mathrm{SwiGLU}}=3dh$$。令二者相等：
 
 $$
 3dh=2dh_0
@@ -91,22 +99,24 @@ $$
 h=\frac23h_0=\frac83d
 $$
 
-这是比较两矩阵与三矩阵结构时得到的预算关系，不是 SwiGLU 公式要求的固定宽度。[原论文](https://arxiv.org/html/2002.05202v1#S2)据此缩小中间层，[LLaMA §2.2](https://arxiv.org/html/2302.13971v1#S2.SS2)也采用了这类宽度选择。其他模型可以按自己的容量和训练配方选择不同 $$h$$。
+这只是等参数对比导出的常见经验尺度（[原论文 §2](https://arxiv.org/html/2002.05202v1#S2) 与 [LLaMA §2.2](https://arxiv.org/html/2302.13971v1#S2.SS2) 均沿此思路缩减了中间宽度），而非 SwiGLU 结构本身的硬性要求；具体模型完全可以根据容量和算力目标自由选取 $$h$$。
 
-以 $$d=4096$$ 为例，理想匹配值为 10922.6667。假设为了布局把它向上对齐到 256 的倍数，得到 $$h=11008$$。这是一个明确的对齐示例，也与固定版本 [LlamaConfig 的默认宽度](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/models/llama/configuration_llama.py)一致，并不表示该配置类会替任意模型自动计算这个公式。
+落地到硬件时，还会把理论值向上对齐到 Tensor Core 友好的倍数（常见 128 或 256）。以 $$d=4096$$ 为例，$$\frac{8}{3}\times 4096 \approx 10922.6667$$，向上对齐到 256 的倍数即得 $$h=11008$$（这恰好也是 [LlamaConfig 的默认中间宽度](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/models/llama/configuration_llama.py)，不过它是人工配置好的超参，并非配置类自动套公式算出）：
 
 | 无 bias 结构 | 中间宽度 | 参数元素数 | BF16 权重 |
 | --- | ---: | ---: | ---: |
-| 普通 FFN | 16384 | 134217728 | 256 MiB |
-| SwiGLU | 11008 | 135266304 | 258 MiB |
+| 普通 FFN（$$h_0=4d$$） | 16,384 | 134,217,728 | 256 MiB |
+| SwiGLU（向上对齐 256） | 11,008 | 135,266,304 | 258 MiB |
 
-对齐后多出 0.78125% 参数，所以“匹配预算”也要区分理想实数宽度与实际整数 shape。
+对齐后参数比传统 FFN 略多出 **0.78125%**，因此核算预算时要区分理想实数比与对齐后的实际整数形状。
 
-若一次乘加按 2 FLOP 计，普通 FFN 前向的主导 GEMM 工作为 $$4Ndh_0$$，SwiGLU 为 $$6Ndh$$。代入 $$h=2h_0/3$$，两者主项相同；但 sigmoid、逐元素乘、读写、启动与 shape 效率仍然不同。相同主导 FLOP 不等于相同实际延时，判断方法见 [Roofline]({% post_url 2026-09-09-roofline-gpu-performance-model %})。
+从计算量看，按一次乘加 2 FLOP 计，普通 FFN 前向主导矩阵乘为 $$4Ndh_0$$，SwiGLU 为 $$6Ndh$$。代入 $$h=\frac{2}{3}h_0$$，二者的主导 GEMM 运算量恰好持平。但相同的主导 FLOP 不自动等于相同的实测延迟——多出的一路 sigmoid、逐元素乘法、中间张量读写、kernel 启动次数与不同矩阵长宽比效率，都会左右最终耗时（分析框架见 [Roofline 模型]({% post_url 2026-09-09-roofline-gpu-performance-model %})）。
 
 ## 沿乘积法则推导完整反向
 
-给定输出的上游梯度 $$G=\partial\mathcal L/\partial Y\in\mathbb R^{N\times d}$$，先经过 down projection：
+理解 SwiGLU 训练时到底要存哪些中间激活，最稳妥的方法是把反向传播逐项推一遍。设从下游传回的梯度为 $$G=\partial\mathcal L/\partial Y\in\mathbb R^{N\times d}$$。
+
+第一步穿过 down projection（$$Y=UW_d$$）：
 
 $$
 D=\frac{\partial\mathcal L}{\partial U}=GW_d^T,
@@ -114,13 +124,13 @@ D=\frac{\partial\mathcal L}{\partial U}=GW_d^T,
 \frac{\partial\mathcal L}{\partial W_d}=U^TG
 $$
 
-再看门控乘法。SiLU 的导数为：
+第二步穿过门控乘法（$$U=s(A)\odot B$$）。先对 $$s(a)=a\sigma(a)$$ 求导（利用 $$\sigma'(a)=\sigma(a)(1-\sigma(a))$$）：
 
 $$
 s'(a)=\sigma(a)+a\sigma(a)(1-\sigma(a))
 $$
 
-于是两路得到不同梯度：
+再按乘积法则拆给两条分支：
 
 $$
 \nabla_A\mathcal L=D\odot B\odot s'(A),
@@ -128,9 +138,9 @@ $$
 \nabla_B\mathcal L=D\odot s(A)
 $$
 
-Gate 路径的梯度需要另一条路径的 $$B$$；up 路径的梯度需要 gate 的激活值。两路并不是算完乘积后就可以任意丢弃或交换的独立分支。
+这两条式子非常关键：**gate 分支的梯度依赖 up 分支的值 $$B$$，而 up 分支的梯度依赖 gate 分支的激活 $$s(A)$$**。两条通路在反向阶段深度交叉耦合，绝不是算完前向乘积就能随手扔掉或互换的独立支路。
 
-最后经过两次上投影：
+第三步穿过两条上投影（$$A=XW_g$$ 与 $$B=XW_u$$），汇总回输入梯度与两份权重梯度：
 
 $$
 \nabla_{W_g}\mathcal L=X^T\nabla_A\mathcal L,
@@ -144,15 +154,15 @@ $$
 +(\nabla_B\mathcal L)W_u^T
 $$
 
-这里计算的是 FFN 分支。如果完整模块输出为 $$X+\operatorname{FFN}(X)$$，输入梯度还要加残差路径的 $$G$$；若 FFN 前有 norm，还要继续经过 norm 的导数。不能把分支公式直接当作整个 Transformer block 的反向。
+（注意这里算的是裸 FFN 分支：如果完整模块带残差连接 $$X+\operatorname{FFN}(X)$$，总输入梯度还需额外加上跳连的 $$G$$；若前方还有 RMSNorm，则继续穿过归一化层反传。）
 
-一个特别有用的零点例子是 $$A=0,B=3,D=1$$。此时 $$U=0$$，但 $$s'(0)=1/2$$，所以 $$\nabla_A\mathcal L=1.5$$、$$\nabla_B\mathcal L=0$$。输出为零并不意味着两条输入路径都没有梯度。
+看一个能打破直觉的**零点例子**：令 $$A=0, B=3, D=1$$。虽然此时 $$s(0)=0$$ 导致门控输出 $$U=0$$，但因为 $$s'(0)=\sigma(0)=1/2$$，代入上式会发现 $$\nabla_A\mathcal L=1\times 3\times 0.5=1.5$$，而 $$\nabla_B\mathcal L=0$$。**输出为零并不意味着输入梯度全为零**——如果反向只存了 $$U$$ 而没存（或不重算）$$A, B$$，根本无法从 $$U=0$$ 反推出 gate 的梯度到底是 1.5 还是别的值！
 
-若三份权重和输入都需要梯度，反向共有六次主要矩阵乘，工作量约为 $$12Ndh$$，前后向合计 $$18Ndh$$，省略逐元素操作。冻结部分权重会减少所需权重梯度的 GEMM，但若仍需输入梯度，对应路径不能整个跳过。
+再顺手盘一下反向计算量：三份权重与输入都要梯度时，反向包含 6 次主要 GEMM，约 $$12Ndh$$ FLOP；前后向合计 $$18Ndh$$（省略逐元素操作）。冻结部分权重可以省掉对应的权重梯度 GEMM，但只要上游还需要输入梯度 $$\nabla_X\mathcal L$$，相应的反向传播路径仍须保留。
 
 ## 把公式放进一个小矩阵例子
 
-取一行输入和三份二维权重：
+用一个手算友好的二维小矩阵把前向与反向数值钉实：
 
 $$
 X=\begin{bmatrix}1&-1\end{bmatrix},\quad
@@ -160,20 +170,20 @@ W_g=W_d=\begin{bmatrix}1&0\\0&1\end{bmatrix},\quad
 W_u=\begin{bmatrix}2&1\\1&-1\end{bmatrix}
 $$
 
-由此 $$A=(1,-1)$$、$$B=(1,2)$$，输出为：
+容易算出 $$A=(1,-1)$$、$$B=(1,2)$$，进而得到前向输出：
 
 $$
 Y\approx(0.731058579,-0.537882843)
 $$
 
-若标量目标取 $$\mathcal L=Y_0+2Y_1$$，则 $$G=(1,2)$$，代入反向公式得到：
+若标量损失取 $$\mathcal L=Y_0+2Y_1$$，上游梯度 $$G=(1,2)$$，代入反向公式可得输入梯度：
 
 $$
 \nabla_X\mathcal L
 \approx(1.851904826,1.558259374)
 $$
 
-下面的标准库 reference 同时给出前向与全部一阶梯度，矩阵形状沿用前面的行向量约定。它针对非空、有限、数值适中的教学输入，不处理低精度饱和；backward 要使用同一次 forward 的输入、权重与保存状态。
+下面用纯 Python 标准库实现完整的前向与全部一阶梯度（沿用本文行向量记号，面向有限、数值适中的教学输入，不模拟低精度饱和；调用 `swiglu_backward` 需传入同一次前向的输入、权重与保存状态）：
 
 <!-- example: swiglu-reference -->
 ```python
@@ -258,64 +268,85 @@ assert math.isclose(silu_prime(0.0) * 3.0, 1.5)
 print(y, dx, dwg, dwu, dwd)
 ```
 
-检查手推梯度时，可以令 $$\mathcal L=\sum_{ij}G_{ij}Y_{ij}$$，逐个扰动 $$X,W_g,W_u,W_d$$ 的元素，比较中心差分与上述反向。非方形输入更能暴露错误转置；只用单位矩阵或正方形 shape，某些方向错误可能恰好被掩盖。
+校验手推反向时，可以令标量损失 $$\mathcal L=\sum_{ij}G_{ij}Y_{ij}$$，逐个元素对 $$X, W_g, W_u, W_d$$ 做中心有限差分对拍。记得多测非方形矩阵——只测单位矩阵或方阵时，写错的转置方向往往会被对称形状凑巧掩盖。
 
-仓库中的 `node scripts/reviews/swiglu-examples.mjs` 会提取并运行这两段代码，用独立标量循环及全元素有限差分核对，还检查合并投影、通道分片、共同置换和错配反例。它验证有限的标准库 CPU 算例，不测量 GPU 性能，也不代表实际低精度内核或多进程通信已通过验证。
+在仓库根目录运行 `node scripts/reviews/swiglu-examples.mjs`，会自动提取并运行以上两段代码，利用独立标量循环与全元素中心差分核对前向、反向梯度，同时检验合并投影、通道分片、通道一致置换和错配反例（该脚本检验纯 CPU 标准库算例，不涉及 GPU 性能或低精度内核实测）。
 
 ## Fused SwiGLU 究竟融合了哪一段
 
-至少要区分三个不同边界。
+工程库里名字都叫 `fused_swiglu`，实际融合的边界却可能有三种不同层级，使用前务必看清源码究竟合并了哪几步：
 
-第一种只融合 $$S=\operatorname{SiLU}(A)$$ 与 $$U=S\odot B$$。Kernel 读取 $$A,B$$ 后直接写 $$U$$，不必单独把 $$S$$ 写成一个全尺寸中间张量。[Liger v0.5.2 的 SwiGLU 算子](https://github.com/linkedin/Liger-Kernel/blob/v0.5.2/src/liger_kernel/ops/swiglu.py)属于这条路线；其前向以 FP32 处理 sigmoid 相关计算，再按输出 buffer 的 dtype 写回。
+**层级一：逐元素门控融合（只融 `SiLU(A) * B`）。** 单个 kernel 读入 $$A, B$$，在寄存器里以高精度算完 `SiLU(A)` 直接乘上 $$B$$ 写出 $$U$$，省掉把中间激活 $$S$$ 写回再读出的整轮 HBM 流量。[Liger Kernel v0.5.2 的 SwiGLU 算子](https://github.com/linkedin/Liger-Kernel/blob/v0.5.2/src/liger_kernel/ops/swiglu.py)就属于这一类（前向在 FP32 中计算 sigmoid 相关项，再按输出 dtype 写回）。注意这类融合会改变低精度舍入位置——“把 $$S$$ 舍回 BF16 再乘 $$B$$”与“高精度乘完再舍回 BF16”在末位上可能差 1 ULP，属正常舍入位置差异而非公式错误。
 
-这种融合保留实数公式，但不承诺与低精度分步执行逐位相同：先把 $$S$$ 舍入写回，再乘 $$B$$，与保留较高精度乘完再写回，舍入位置不同。应在目标 dtype 下检查误差，而不是把浮点差异一概视为公式错误。
-
-第二种把 gate/up 两份权重按输出通道拼接：
+**层级二：合并 gate/up 权重矩阵（宽 GEMM）。** 把两份上投影权重沿输出通道维拼成一张 $$d\times 2h$$ 矩阵，用一次更宽的 GEMM 同步算出 $$A$$ 和 $$B$$，再按约定切开：
 
 $$
 [A\ B]=X[W_g\ W_u]
 $$
 
-一次较宽的 GEMM 生成两路结果，再按约定切开。矩阵乘调用数可以改变，但两份权重和对应乘加并没有消失。固定版本的 [Liger MLP 包装](https://github.com/linkedin/Liger-Kernel/blob/v0.5.2/src/liger_kernel/transformers/swiglu.py)同时展示了三份 Linear 与合并 gate/up 的不同组织方式。
+这减少了矩阵乘发射次数并提升输入 $$X$$ 的片上复用，但总权重大小和乘加量并未减少。[Liger v0.5.2 的 MLP 封装](https://github.com/linkedin/Liger-Kernel/blob/v0.5.2/src/liger_kernel/transformers/swiglu.py)里同时提供了独立三份 Linear 与合并 gate/up 两种组织方式。
 
-第三种才是进一步把投影、门控乃至 down projection 作为更大的执行区域处理。能融合到哪里，取决于 tile、寄存器、shared memory 和后续消费者。仅凭一个函数名带 `fused`，不能断言整个 FFN 已经变成一次 kernel。
+**层级三：跨投影的大区域融合。** 进一步把上投影、门控甚至 down projection 揉进更少的 kernel 中（或融入矩阵乘 epilogue）。能融多深取决于片上寄存器/shared memory 容量、tile 大小和下游消费关系——光看函数名带 `fused`，并不能默认整个 FFN 已经变成单 kernel。
 
-接口也必须匹配。上述 Liger `LigerSwiGLUMLP` 固定使用 `bias=False`，而该版本 HF LlamaMLP 可由 `config.mlp_bias` 控制 bias。带 bias 模型不能不检查权重和计算合同就直接套用这个替换。Contiguous 转换、支持的中间宽度和 dtype 同样会影响具体路径，而不是数学公式自动保证的能力。
+替换模型模块时还要核对接口契约。例如 Liger v0.5.2 的 `LigerSwiGLUMLP` 写死了 `bias=False`，而同版本 Hugging Face `LlamaMLP` 可通过 `config.mlp_bias` 启用 bias；带 bias 的模型不能直接无缝替换。此外，输入是否需要 **contiguous copy**（把非连续张量重新拷贝成连续内存的开销）、支持哪些 dtype 和中间宽度，都会直接影响实际走到的后端路径。
 
 ## 省去一个激活结果，不等于省去所有反向状态
 
-完整反向已经列出了依赖：计算 gate/up 权重梯度需要 $$X$$，门控梯度需要 $$A,B$$，down 权重梯度需要 $$U$$。一种直接保存方案因此是保留 $$X,A,B,U$$，反向从 $$A$$ 重算 sigmoid 与 SiLU，而不另外长期保存 $$S$$。
+回头对照前文的反向公式，看看训练时到底哪些大张量躲不开：
 
-取 $$N=8192,h=11008$$，BF16 下每份 $$N\times h$$ 张量为 172 MiB，$$A+B+U$$ 三份合计 516 MiB；$$d=4096$$ 时 $$X$$ 另有 64 MiB。避免单独保存 $$S$$ 对应一份 172 MiB 的张量规模，但实际峰值是否下降同样多，还取决于生命周期、buffer 复用、其他保存状态和 workspace。
+- 算 $$\nabla_{W_g}, \nabla_{W_u}$$ 需要保存输入 $$X$$；
+- 算 $$\nabla_A, \nabla_B$$ 需要 $$A$$ 和 $$B$$；
+- 算 $$\nabla_{W_d}$$ 需要门控输出 $$U$$。
 
-Liger 该版本的 backward 从 $$A$$ 重建 sigmoid/SiLU，并把保存的 $$A,B$$ 存储覆写为两路梯度。这依赖原值已经没有其他必须保留的消费者，属于该自定义 backward 的生命周期安排；不能把类似原地覆写直接搬进任意 autograd 图，也不能由此推断支持任意重复或高阶 backward。
+最常见的折中策略是**保存 $$X, A, B, U$$，但省掉 $$S$$**——反向时直接从 $$A$$ 重新计算 sigmoid 与 SiLU 即可。
 
-如果进一步连 $$A,B$$ 都不保存，就需要从 $$X,W_g,W_u$$ 重新生成它们。重算 sigmoid 是 $$Nh$$ 级逐元素工作，重做两次上投影则增加约 $$4Ndh$$ 的 GEMM 主项，代价完全不同。是否值得重算，应结合[激活 Checkpointing]({% post_url 2026-09-09-activation-checkpointing-rematerialization %})的区域与生命周期分析，而不是只数少保存了几张 tensor。
+按 $$N=8192, d=4096, h=11008$$ 的 BF16 训练批次算一笔账：每张 $$N\times h$$ 张量占 **172 MiB**，$$A+B+U$$ 三张合计 **516 MiB**，加上 $$X$$（$$N\times d$$）占 **64 MiB**。不单独存 $$S$$ 可以省下 172 MiB 规模的中间激活，不过端到端峰值显存究竟下降多少，仍取决于缓冲区复用、其他保留状态与 workspace。
+
+为了进一步压低峰值，Liger v0.5.2 的自定义 `backward` 会在用 $$A$$ 重建 sigmoid/SiLU 并算完两路梯度后，**直接原地把保存的 $$A, B$$ 显存覆写为 $$\nabla_A, \nabla_B$$**。这一技巧以“$$A, B$$ 再无其他消费者”为前提，仅适用于常规一阶单次 backward，不能随意搬进多分支 autograd 图，也不支持重复 backward 或高阶求导。
+
+那能不能更激进一点，连 $$A, B$$ 都不保存？可以，但代价天差地别：反向重算 `sigmoid(A)` 只是 $$O(Nh)$$ 的廉价逐元素计算，而重算 $$A=XW_g, B=XW_u$$ 则要重做两次大矩阵乘，凭空增加约 $$4Ndh$$ 的主导 GEMM 计算量。要不要省这 344 MiB 激活，应该放进整层的[激活 Checkpointing]({% post_url 2026-09-09-activation-checkpointing-rematerialization %})方案里统筹权衡重计算比例，而不是只盯着少存了几张张量。
 
 ## Tensor Parallel 必须让两路门控共享通道身份
 
-沿中间宽度 $$h$$ 分片时，第 $$r$$ 个 rank 应同时拥有 $$W_{g,r}$$ 与 $$W_{u,r}$$ 的同一组列，以及 $$W_{d,r}$$ 的对应行。这样：
+把 SwiGLU 放到多卡 **Tensor Parallel**（张量并行，按通道切分权重矩阵到多张 GPU）下运行时，最核心的约束只有一条：**同一编号的中间通道，它的 gate、up、down 参数必须落在同一张卡上**。
+
+沿中间宽度 $$h$$ 切分给多个 rank 时，第 $$r$$ 张卡同时持有 $$W_g$$ 与 $$W_u$$ 的同一批列切片 $$W_{g,r}, W_{u,r}$$，以及 $$W_d$$ 对应的同一批行切片 $$W_{d,r}$$。于是每张卡在本地独立完成自己的门控乘法并算出完整输出形状的部分和，最后跨卡求和归约（All-Reduce）：
 
 $$
 Y=\sum_r
 \left[s(XW_{g,r})\odot(XW_{u,r})\right]W_{d,r}
 $$
 
-每个 rank 在本地完成属于自己的门控乘积，再生成完整输出 shape 的部分和。最终结果要相加或按下游布局归约，不能把这些 partial outputs 当成普通张量直接拼接。输入梯度也需要合并相应的部分贡献，详细布局见 [Tensor Parallel]({% post_url 2026-08-08-megatron-tensor-parallel-transformer %})。
+反向输入梯度同样在各卡算出部分和再跨卡汇总（完整分布式通信分析见 [Megatron Tensor Parallel]({% post_url 2026-08-08-megatron-tensor-parallel-transformer %})）。
 
-Gate 与 up 的形状相同，反而容易掩盖错配。把某一路的通道单独重排，乘法仍然合法，却变成 $$s(A_j)B_{\pi(j)}$$，已经不是原网络。若同时一致重排 gate/up 的列与 down 的行，则只是内部通道重新编号，可以保持函数不变。
+之所以容易在这里踩坑，是因为 gate 和 up 形状完全一样，错配之后程序照常跑通不报错！如果只打乱其中一路的通道顺序，乘法依然合法，算出的却是 $$s(A_j)B_{\pi(j)}$$，直接变成另一个错误网络（反之，若把 gate 列、up 列和 down 行按同一排列同步重排，则只是内部隐通道重编号，函数完全不变）。
 
-合并 gate/up 后尤其需要注意物理排列。如果 packed 输出按“全部 gate，随后全部 up”排列，直接把整个 $$2h$$ 维连续等分，某个 rank 可能拿到只有 gate 的片段，而不是自己的 gate/up 配对。分片规划必须理解投影角色；shape 能整除并不足以证明语义正确。若扩展到带 bias 的实现，down bias 也应按合同只加一次，不能在每个部分和上重复添加后再归约。
+合并了 `[W_g, W_u]` 权重之后，这个陷阱更加隐蔽。假设单卡权重按 `[全部 gate 列 | 全部 up 列]` 拼接成宽度 $$2h$$，做 2 卡切分时如果机械地把 $$2h$$ 从正中间一刀切两半，就会立刻酿成大错：
+
+```text
+权重拼接布局：[ g_0, g_1, ..., g_{h-1}  |  u_0, u_1, ..., u_{h-1} ]
+
+✗ 错误切法（对 2h 直接对半切）：
+  Rank 0 拿到：[ g_0 .. g_{h-1} ]   ← 全是 gate，没有配对的 up！
+  Rank 1 拿到：[ u_0 .. u_{h-1} ]   ← 全是 up，没有配对的 gate！
+
+✓ 正确切法（分别切两段，再各卡配对）：
+  Rank 0 拿到：[ g_0 .. g_{h/2-1}   | u_0 .. u_{h/2-1}   ] + W_d 前半行
+  Rank 1 拿到：[ g_{h/2} .. g_{h-1} | u_{h/2} .. u_{h-1} ] + W_d 后半行
+```
+
+可见，并行切分器必须显式理解拼接权重内部的投影角色——shape 能被卡数整除，绝不代表语义切对了。顺带一提，若模型启用了 down bias，bias 只能在 All-Reduce 之后加一次（或只放在一个 rank 上），绝不能在每张卡的部分和上重复加一遍再求和。
 
 ## 架构变化与等价执行优化要分开验证
 
-把已有两矩阵 FFN 改成 SwiGLU，需要新增一条投影并改变中间表示，不是只换 kernel 就能保留模型函数。原始 GLU Variants 的 T5 受控比较支持其特定训练设置中的质量结果，但不能推出任意 checkpoint 替换后都会更好。
+讨论 SwiGLU 收益时，务必把两类性质完全不同的改动拆开评估：
 
-相比之下，已经使用 SwiGLU 的模型，改用等价的 gate/up 拼接、逐元素融合或通道分片，可以先在固定权重与输入下核对输出和全部梯度。测试应覆盖负输入、零点、非方形 shape、尾部通道，以及两路通道有意错配的反例；再进入目标 dtype、内核后端和实际并行环境。
+- **架构替换（两矩阵 FFN → SwiGLU）**：这改变了网络结构与函数族，并非无损加速技巧。原始 GLU Variants 在 T5 上的受控实验说明了该架构在从头训练配方下的质量优势，但并不能直接推论任意已有 checkpoint 换结构都能无条件变好。
+- **等价执行优化（同为 SwiGLU 的工程提速）**：合并 gate/up 投影、逐元素融合 `SiLU * up`、以及张量并行通道切分，都在实数意义下严格保持同一个函数。验证这类改动时，应固定权重与输入，先用负值、零点、非方形矩阵、非对齐尾部通道以及“故意打乱一路通道”的反例核对输出和全部四份梯度，再进入目标低精度 dtype、底层内核后端与多卡环境联调。
 
-性能验证则需要把三次投影与门控区域一起放回时间线。少一次中间写回可能有利，但更宽 GEMM、contiguous copy、重算和梯度累加都会影响实际成本。记录真实宽度、token 行数、精度、保存策略和执行边界，比仅报告“用了 fused SwiGLU”更有解释力。
+做性能评测时，别只盯着孤立的逐元素 `SiLU * up` kernel 耗时，应把三次投影与门控放回同一条端到端时间线里一起量：少写一次中间激活固然有益，但更宽 GEMM 的形状效率、潜在的 contiguous copy、反向重算以及梯度累加方式，都会影响真实收益。完整记录模型宽度、token 行数、精度、激活保存策略与计时边界，比笼统报告一句“开启了 fused SwiGLU”更有说服力。
 
-SwiGLU 的核心是一种具体的乘法结构：两路投影在相同中间通道相遇，SiLU 调制其中一路，再由 down projection 汇总。宽度预算、反向保存与并行布局，都从这条结构推导出来；沿着它逐项计算，才能知道哪些变化保留了模型，哪些变化已经重新定义了模型。
+SwiGLU 的一切特性都长在同一条骨架上：两路投影在相同中间通道汇合，一路经 SiLU 调制另一路，再由 down projection 压回模型宽度。$$8/3$$ 的宽度预算、反向必须留存或重算的耦合激活、以及张量并行里雷打不动的成对切分，全都由这条骨架自然推出。沿着它把前向与反向逐项算明白，哪些改动严守模型等价、哪些改动已经重写了计算语义，自然一目了然。
 
 ## 参考资料
 

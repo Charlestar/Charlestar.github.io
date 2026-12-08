@@ -3,7 +3,7 @@ layout: post
 title: "LangGraph + MCP：构建可恢复的 Agent 工作流"
 subtitle: "状态机负责执行语义，协议负责外部能力边界"
 date: 2026-05-14
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: model-serving-agents
@@ -14,12 +14,12 @@ tags: [工程实践]
 
 让模型调用一次搜索工具并不难：把工具描述交给模型，解析 tool call，执行函数，再把结果放回上下文即可。真正困难的是第二天仍能恢复这项任务、工具超时后不会重复写数据、并行分支能正确合并，以及高风险动作会停下来等待审批。
 
-LangGraph 与 Model Context Protocol（MCP）分别处理这套系统的两个维度：
+LangGraph 与 Model Context Protocol（MCP，面向模型应用与外部工具/数据源的标准交互协议）分别处理这套系统的两个维度：
 
 - LangGraph 描述任务如何在节点间流转、哪些状态需要持久化、失败后从哪里恢复；
 - MCP 规定客户端怎样发现并调用外部 server 暴露的 tools、resources 和 prompts，以及双方如何协商能力。
 
-一个负责 **执行语义**，一个负责 **能力边界**。MCP 不会自动把工具调用变成可恢复工作流，LangGraph 也不会自动为外部系统提供标准协议或安全授权。
+一个负责 **执行语义**，一个负责 **能力边界**。MCP 负责统一外部能力的发现与调用契约，并不替应用编排可恢复工作流；LangGraph 负责状态流转与持久化恢复，也需要配合外部协议和独立授权层来约束真实副作用。
 
 本文用“研究助手”作为贯穿案例：用户给出问题，系统制定计划，通过多个 MCP server 收集资料，检查证据，必要时再次搜索，最后生成报告；如果要发送报告，则必须先由人确认。
 
@@ -33,7 +33,7 @@ LangGraph 与 Model Context Protocol（MCP）分别处理这套系统的两个�
 
 **State** 是工作流运行到当前时刻的业务事实，例如问题、计划、证据引用、草稿和审批结果。
 
-这四者不是互斥选项。一个确定性的 workflow 节点内部可以调用 LLM 做 agentic decision；工具来自 MCP server；所有结果再以结构化增量写回 state。
+这四者不是互斥选项。一个确定性的 workflow 节点内部可以调用 LLM 做动态决策（agentic decision）；工具来自 MCP server；所有结果再以结构化增量写回 state。
 
 ## 为什么一个 `while` 循环不够
 
@@ -52,7 +52,7 @@ while not done:
 它适合演示，却没有回答生产问题：
 
 - 进程在工具返回后、写入消息前崩溃怎么办？
-- 两个搜索分支同时完成时，谁覆盖 `evidence`？
+- 如果把检索改成并发分支，两个分支同时完成并写回 `evidence` 时，谁覆盖谁？
 - 用户一天后批准发送，如何找到当时的草稿？
 - 恢复执行时，已经发送过的邮件会不会再发一次？
 - 恶意网页诱导模型调用删除工具时，权限在哪里被阻止？
@@ -94,7 +94,7 @@ search_web   search_papers  read_internal_docs
                                                       └─ approved → send_report → END
 ```
 
-这张图中，LLM 可以参与 `make_plan`、`review_evidence` 和 `write_report`；搜索与读取则通过 MCP。每轮检索统一增加 `attempts`，证据不足且尚未达到上限时，`refine` 更新查询并回到检索分支。次数耗尽后，`mark_insufficient` 把缺失证据写入状态，`write_report` 生成明确说明这些限制的草稿。只有审批通过才执行独立的 `send_report` 节点；该节点使用下文的业务幂等机制。最大检索轮数、发送审批和错误分类由 workflow 强制执行，不交给模型自行承诺。
+这张图中，LLM 可以参与 `make_plan`、`review_evidence` 和 `write_report`；搜索与读取则通过 MCP 完成。每轮检索在进入或汇总阶段由单一节点统一递增 `attempts`（而不是让三个并行检索分支各自加一，避免并发写冲突）。证据不足且尚未达到上限时，`refine` 更新查询并回到检索分支；次数耗尽后，`mark_insufficient` 把缺失证据写入状态，`write_report` 据此生成明确说明信息缺口的草稿。只有审批通过才执行独立的 `send_report` 节点，并配合下文的业务幂等机制防止重复发送。最大检索轮数、发送审批和错误分类均由 workflow 强制执行，不交给模型自行承诺。
 
 ## State 只保存可恢复的事实
 
@@ -155,9 +155,9 @@ State 中适合保存：
 
 ## 并行分支必须定义合并语义
 
-三个检索节点都向 `evidence` 写结果。LangGraph 的默认单值 channel 在一个 super-step 内收到多个节点对同一字段的更新时，会抛出 `INVALID_CONCURRENT_GRAPH_UPDATE`，不会按完成顺序静默覆盖；不同 step 中的单次普通更新才会替换此前的字段值。并行汇总需要显式声明 reducer，官方[并发更新错误说明](https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE)也以 fan-out 写同一 key 为例解释了这一要求。
+三个检索节点都会向 `evidence` 写入结果。LangGraph 默认的字段通道（单值 channel）设计为每个 **super-step**（并行分支同步汇合的一步）只接受一次更新：不同 step 依次写入时会用新值替换旧值，但在同一个 super-step 内收到多个并行节点的更新则会直接抛出 `INVALID_CONCURRENT_GRAPH_UPDATE`，而不会按完成先后静默覆盖。官方[并发更新错误说明](https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE)也以 fan-out 节点同写一个 key 为例解释了这一约束。
 
-因此，上面的 `ResearchState` 使用 `Annotated[list[Evidence], merge_evidence]`，并作为 `StateGraph` 的状态 schema。每个分支只返回自己的增量证据，合并后的顺序由稳定 ID 决定，与哪个节点先完成无关。
+因此，上面的 `ResearchState` 为 `evidence` 显式声明了 `Annotated[list[Evidence], merge_evidence]`，并作为 `StateGraph` 的状态 schema。每个分支只返回自己的增量证据，合并结果按稳定的 `source_id` 排序，与哪个分支先完成无关。
 
 ```text
 web evidence ─────┐
@@ -165,12 +165,12 @@ paper evidence ───┼─► merge by stable source_id ─► state.evidenc
 internal docs ────┘
 ```
 
-合并逻辑要满足两个条件：
+合并逻辑（reducer）需要满足两个条件：
 
-1. 执行顺序不同，得到的语义结果仍一致；
-2. 某节点因恢复而重复提交相同结果，不产生无限副本。
+1. **顺序无关（可交换）**：并行分支以任意顺序完成，合并后的语义结果一致；
+2. **重放安全（幂等）**：某节点因故障恢复而重复提交相同结果时，不产生无限副本。
 
-可以按 `(source_uri, content_hash)` 去重，并单独保留 retrieval metadata。若两个分支写同一个标量字段，例如 `review_status`，就不应默默合并；应让一个后续 review 节点统一决定。
+在更细粒度的生产实现里，也可以用 `(source_uri, content_hash)` 构造去重键，并将 `retrieved_at` 等采集元数据单独存放，避免同一文档在不同时刻重复抓取时因时间戳不同而触发快照冲突。同样要注意，如果三个并行检索节点都需要直接向 `errors` 上报失败记录，也应为 `errors` 声明幂等 reducer（例如按 `(node, attempt, error_code)` 去重），否则同样会触发并发写冲突；而像 `review_status` 这类标量决策字段，则不应由并行分支分别写入，应交由下游单一的 `review_evidence` 节点统一决定。
 
 ## LangGraph 的 checkpoint 保存什么
 
@@ -212,9 +212,7 @@ client                              server
 
 客户端必须以协商后的 protocol version 和 capabilities 为准。server 没声明 `resources`，就不能猜测它支持 `resources/read`；server 声明工具列表会变化，客户端才按对应通知刷新。
 
-图的最后一行是关闭底层 transport，不是名为 `shutdown` 的 JSON-RPC 方法；这里引用的 2025-06-18 规范没有定义专用 shutdown 消息。
-
-协议与 SDK 仍在快速演进，本文的会话图明确以 2025-06-18 规范为例，不将某个 SDK 分支的变化视为全部 MCP 实现的既定能力。应用代码应把 MCP 细节封装在 adapter 中，并固定依赖版本，避免 graph 节点散落具体 transport API。
+以 MCP 2025-06-18 生命周期规范为例，会话结束是通过关闭底层 transport 完成的，规范并未定义专门的 `shutdown` JSON-RPC 方法。由于协议与各语言 SDK 仍在快速演进，不同版本在传输层和扩展能力上可能存在差异，应用代码应把 MCP 细节封装在统一 adapter 中并锁定依赖版本，避免在业务 graph 节点里散落具体 transport API。
 
 ## Tools、Resources 和 Prompts 不应混用
 
@@ -259,7 +257,7 @@ adapter 内部负责：
 - 根据 server 声明的 JSON Schema 校验参数；
 - 设置超时、取消和响应大小限制；
 - 将 MCP/transport 错误映射为内部错误类型；
-- 过滤只给宿主应用、不应进入模型上下文的 `_meta`；
+- 过滤协议中只供宿主应用或链路透传、不应进入模型上下文的 `_meta` 字段；
 - 记录 trace ID、server、tool、版本与耗时；
 - 从安全存储取得凭证，而非让模型看到密钥。
 
@@ -290,25 +288,25 @@ async def search_papers(state: ResearchState, gateway: ToolGateway):
 | 业务错误 | 文档不存在、参数不合法 | 修改计划或返回用户，不盲重试 |
 | 权限/策略错误 | 无权发送邮件 | 停止并审计 |
 
-重试要有预算并传播 deadline。三个节点各自重试 5 次，外层 graph 再重试 5 次，最坏会把一次请求放大成大量调用。State 应记录 attempt 与最后错误类别，路由节点据此决定换工具、降级或终止。
+重试必须设置总预算并向下游传播剩余截止时间（deadline）——例如外层请求只剩 10 秒时，下游 MCP 调用的超时应随之收缩，而不是每轮重试都重新给足固定超时。否则三个节点各自重试 5 次、外层 graph 再重试 5 次，最坏会把一次请求放大成大量调用。State 应记录 attempt 与最后错误类别，路由节点据此决定换工具、降级或终止。
 
 ## 外部副作用需要幂等与提交记录
 
-考虑 `send_email`：工具已经成功发送，但进程在 checkpoint 写入 `sent=true` 前崩溃。恢复后 graph 看到未发送状态，再调用一次，用户收到两封邮件。
+考虑 `send_email`：工具已经成功发送，但进程在 checkpoint 写入 `sent=true` 前崩溃。恢复后 graph 看到未发送状态，再调用一次，用户就会收到两封邮件。
 
-解决思路不是“相信 checkpoint 更快”，而是让副作用具备幂等语义：
+解决思路不是“赌 checkpoint 足够快”，而是让外部副作用具备幂等语义，用业务请求与完整载荷摘要共同派生唯一动作标识：
 
 ```text
-action_id = hash(thread_id, report_revision, recipients, action_type)
+action_id = sha256(request_id, action_type, report_revision, recipients, subject, body_hash)
 ```
 
-MCP server 或业务服务保存 `action_id`：同一个 key 再次调用时返回第一次结果，不重复执行。还可以使用 transactional outbox，将“准备发送”和“实际发送”通过业务数据库可靠衔接。
+其中 `request_id`（或对应的工作流 `thread_id`）限定所属任务，绑定 `report_revision`、`recipients`、`subject` 与正文哈希 `body_hash` 则保证收件人或草稿一旦修改，就会生成全新的 `action_id`。MCP server 或业务服务持久化保存 `action_id`：同一个 key 再次调用时直接返回第一次的执行结果，不重复投递。还可以结合事务发件箱模式（transactional outbox），先将“待发送记录”与业务状态在同一数据库事务中落盘，再由后台投递任务按幂等键可靠执行。
 
-Graph checkpoint 负责“我进行到哪一步”，业务系统的 idempotency record 负责“外部动作到底发生过没有”。两者不能互相替代。
+Graph checkpoint 负责“工作流执行到了哪一步”，业务系统的 idempotency record 负责“外部动作到底发生过没有”。两者解决不同层面的问题，不能互相替代。
 
 ## Interrupt 为什么要求节点可重放
 
-LangGraph 的 `interrupt()` 会保存状态并暂停，恢复时将用户输入作为 interrupt 的返回值。但官方文档特别指出：恢复后，包含 interrupt 的节点会从头重新执行。
+LangGraph 的 checkpoint 发生在节点 / super-step 边界，而非 Python 函数栈帧内部。调用 `interrupt()` 时，运行时会保存状态并暂停；人工恢复后，LangGraph 会**从该节点的入口重新执行**，并在再次运行到 `interrupt()` 时直接返回人类提交的决策结果。
 
 因此下面的顺序危险：
 
@@ -361,9 +359,9 @@ def require_current_approval(state):
     return action
 ```
 
-恢复输入明确为 `{"approve": true, "action_id": "被审核的摘要 ID"}`；不能使用普通 truthiness，否则字符串 `"rejected"` 或 `{"approve": false}` 也会被误当成批准。审批 UI 必须展示与哈希对应的正文和收件人，并由可信应用验证审批者权限，不能接受模型或工具结果伪造的批准。
+恢复时的协议载荷明确约定为 JSON `{"approve": true, "action_id": "被审核的摘要 ID"}`（反序列化为 Python 字典后严格校验 `decision.get("approve") is True`），而不能依赖 Python 的真值判断（truthiness，如直接写 `if decision:`），否则非空字符串 `"rejected"` 或字典 `{"approve": False}` 都会被误判为批准。审批 UI 必须展示与哈希对应的正文和收件人，并由可信应用验证审批者权限，杜绝模型或工具结果伪造批准。
 
-发送放到审批后的独立 node，先调用 `require_current_approval`，再把该不可变快照及相同的 `action_id` 交给具备业务幂等性的服务。若用户在审批时编辑正文，应产生新 revision 和新摘要，不能沿用旧批准；发送端还需原子地绑定检查过的版本和实际载荷，避免检查后被并发改写。这些函数演示的是审批绑定，不是完整的邮件发送或身份认证实现。
+真正执行发送的逻辑应放到审批后的独立 node：先调用 `require_current_approval`，再把这份不可变快照及相同的 `action_id` 交给具备业务幂等性的服务。若用户在审批环节编辑了正文，应产生新的 revision 与摘要，重新走审批确认而不能沿用旧批准；发送端还需将校验过的版本与实际发送载荷原子绑定，避免检查后被并发改写。以上三个函数聚焦于“审批快照与执行动作的强绑定”，生产部署时还需配合独立的身份认证与可靠的邮件投递服务。
 
 ## 安全边界不能交给模型
 
@@ -371,7 +369,7 @@ MCP tool description 只是告诉模型“可以怎样调用”，不是权限�
 
 - client 只连接允许列表中的 server；
 - server 使用最小权限凭证和租户隔离；
-- 文件工具限制 root，网络工具限制目标域；
+- 文件工具限定允许访问的根目录（root jail），网络工具限制目标域名与网段；
 - 读工具与写工具分级，危险动作需要审批；
 - 输入 schema 之外再做业务校验；
 - 输出限制大小、MIME type 和 URI scheme；
@@ -418,7 +416,7 @@ graph_run_id / thread_id
 
 ### MCP 契约测试
 
-用测试 server 验证 capability negotiation、tool schema、结构化结果、超时、取消和 list-changed。客户端不得调用未声明能力。
+用测试 server 验证 capability negotiation、tool schema、结构化结果、超时、取消以及 `notifications/tools/list_changed` 等列表变更通知。客户端不得调用 server 未声明的能力。
 
 ### 恢复测试
 

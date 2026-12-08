@@ -3,7 +3,7 @@ layout: post
 title: "序列打包与变长 Attention：少算 Padding 之后，怎样保持训练目标不变"
 subtitle: "从 cu_seqlens 和段内可见性追踪位置、shifted labels 与有效 target 分母，区分布局优化和训练语义变化"
 date: 2026-09-13
-last_modified_at: 2026-09-13
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -17,9 +17,9 @@ tags: [分布式训练, 注意力机制]
 
 这里必须先区分两种任务。有意把文档串成连续预训练流，是一种数据与训练目标选择；把原本独立的样本打包，只改变存储和执行布局，则应保留原来的上下文边界。前者不必遵守后者的隔离要求，但不能把二者混称为同一种“无损 packing”。
 
-[Efficient Sequence Packing without Cross-contamination](https://arxiv.org/html/2107.02027v2)讨论了打包后的 Attention、位置与样本 loss 隔离。本文技术年份取其预印本首次公开的 2021 年，实际核对 v2 的 §3 和相关附录；这不是 packing 的发明年份。论文主体是 BERT 等任务，下面的 causal decoder、FlashAttention 接口和 shifted labels 则另据固定版本实现推导，不把论文的硬件实验直接当作本文性能结论。
+独立样本打包的隔离问题可追溯到 [Efficient Sequence Packing without Cross-contamination §3](https://arxiv.org/html/2107.02027v2)（2021 年预印本）。原论文主要围绕 BERT 等编码器任务展开；下文则进一步结合现代因果解码器（causal decoder）、FlashAttention 变长接口与 shifted labels 的具体实现，拆解打包后如何守住原本的训练语义。
 
-讨论等价时，先固定同一批逻辑样本、token 顺序与更新窗口，采用 token-local norm/MLP 的 dense decoder，并关闭 dropout 或保持同一随机路径。位置策略、loss 权重以及可能的跨样本耦合都需要另行保持一致；这些前提让下面的段内 Attention 等价能够继续传递到模型输出。
+下文讨论“打包后与独立样本训练是否等价”时，均建立在同一批逻辑样本、相同 token 顺序与同一更新窗口的基础上，并假定模型使用逐 token 独立计算的归一化与 MLP（不含 BatchNorm 等跨样本统计），同时关闭 dropout 或保持一致的随机路径。此外，位置编码规则、loss 权重口径与其他可能的跨样本耦合也必须保持一致，段内 Attention 的等价性才能完整传递到最终模型输出与梯度。
 
 ## 九个 token 放在一起，仍然保留三份样本身份
 
@@ -59,7 +59,7 @@ $$
 =(s_i=s_j)\ \land\ (p_j\le p_i)
 $$
 
-相应 additive mask 在允许处为 0，其余处为 $$-\infty$$，并在 softmax 之前加入 score：
+相应 additive mask $$M$$ 在允许处为 0，其余处为 $$-\infty$$，并在 softmax 之前加到缩放点积分数上（$$d$$ 为单个 attention head 的维度）：
 
 $$
 O=\operatorname{softmax}\left(\frac{QK^T}{\sqrt d}+M\right)V
@@ -102,7 +102,7 @@ out = flash_attn_varlen_func(
 )
 ```
 
-接口按 [FlashAttention v2.7.4.post1](https://github.com/Dao-AILab/flash-attention/blob/v2.7.4.post1/flash_attn/flash_attn_interface.py)及对应 [CUDA 入口](https://github.com/Dao-AILab/flash-attention/blob/v2.7.4.post1/csrc/flash_attn/flash_api.cpp)核对：该路径要求 CUDA 上连续的 int32 前缀数组，并对 Q/K/V 的 dtype、最后维 stride 和 head dimension 有约束。示例不是完整模型，也未在本文环境执行 GPU kernel。
+按 [FlashAttention v2.7.4.post1](https://github.com/Dao-AILab/flash-attention/blob/v2.7.4.post1/flash_attn/flash_attn_interface.py) 及对应 [CUDA 入口](https://github.com/Dao-AILab/flash-attention/blob/v2.7.4.post1/csrc/flash_attn/flash_api.cpp)的接口约束，该路径要求 CUDA 上内存连续的 `int32` 前缀数组，并对 `q`/`k`/`v` 的 dtype、最后一维 stride 以及 head dimension 有明确限制。
 
 如果传入 `[0, 9]`，就相当于告诉后端这里只有一条长度 9 的序列；`causal=True` 只会施加这条序列内部的因果关系。只重置 `position_ids`，但不确认框架确实将其转换为分段信息，也不能保证隔离。某些集成有这种适配逻辑，不代表所有模型与后端都默认具备。
 
@@ -119,7 +119,7 @@ $$
 =q^TR(n-m)k
 $$
 
-整体偏移在内积中抵消。这来自 [RoFormer §3.2](https://arxiv.org/html/2104.09864v5#S3.SS2)的旋转构造，详细推导见 [RoPE]({% post_url 2026-09-09-rope-relative-position-context-extension %})。前提是频率与缩放固定、同段采用同一偏移、没有其他绝对位置机制，而且段间可见性已经正确隔离。
+整体偏移在正交旋转矩阵的内积中恰好抵消（$$R(m+c)^T R(n+c) = R(n-m)$$）。这一性质来自 [RoFormer §3.2](https://arxiv.org/html/2104.09864v5#S3.SS2) 的旋转构造，详细推导见 [RoPE]({% post_url 2026-09-09-rope-relative-position-context-extension %})。前提是频率与缩放固定、同段采用同一偏移、没有其他绝对位置机制，而且段间可见性已经正确隔离。
 
 真实实现还可能有三角函数舍入和动态频率策略。例如 [Transformers v4.46.3 的 Llama RoPE](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/models/llama/modeling_llama.py)在动态路径中会依据 `max(position_ids) + 1` 更新频率。若用整条 pack 的物理下标，最大位置改变，前面固定旋转频率的前提就未必成立。
 
@@ -127,7 +127,7 @@ $$
 
 ## 上下文隔离之后，还有一个跨边界预测对
 
-Causal LM 的监督存在一步偏移。本文采用 [Transformers v4.46.3 `ForCausalLMLoss`](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/loss/loss_utils.py)的约定：`logits[..., :-1, :]` 对齐 `labels[..., 1:]`。也就是位置 i 的 logit 预测位置 i+1 的 label。
+Causal LM 的监督存在一步偏移。本文采用 [Transformers v4.46.3 `ForCausalLMLoss`](https://github.com/huggingface/transformers/blob/v4.46.3/src/transformers/loss/loss_utils.py) 的约定：`logits[..., :-1, :]` 对齐 `labels[..., 1:]`，也就是位置 $$i$$ 的 logit 预测位置 $$i+1$$ 的 label。
 
 如果把三个样本直接拼好，仍使用原始 token 作为全部 labels，那么 A 的 EOS 位置会被要求预测 b0，B 的 EOS 位置会被要求预测 c0。Attention 已经没有跨段访问，但 loss 又加入了原任务不存在的预测对。
 
@@ -152,7 +152,7 @@ C：c0 → c1，c1 → c2，c2 → EOS
 
 SFT 还需要区分 loss mask 与 Attention mask。Prompt target 可以不计 loss，但 response 通常仍需要看同一段的 prompt。标签为 `-100` 只表示这项监督被忽略，不表示对应 token 从上下文中消失。若 padding 与 EOS 使用相同 token ID，也不能按 ID 过滤全部 EOS；应根据真实 padding 位置与段结构构造 labels。
 
-下面从已经得到的 `[T, vocab_size]` logits 显式计算两项统计，不再把这些预移位数据传给内部会再次 shift 的 loss。这里 `input_ids` 是同一份 flat token 的 `torch.long` 张量，`logits`、`input_ids` 和前面构造的 `cu` 位于同一设备；它们均已由调用方准备好，并非独立可运行的完整模型：
+下面这段代码展示如何从已经算出的 `[T, vocab_size]` `logits` 与扁平化的 `input_ids`（`torch.long`，与前述 `cu` 位于同一设备）中显式计算有效 loss 总和与监督计数。注意这里已经手动完成了移位，不可再传给内部会再次 shift 的 loss 函数：
 
 ```python
 import torch.nn.functional as F
@@ -168,11 +168,11 @@ loss_sum = F.cross_entropy(
 target_count = (shift_labels != -100).sum()
 ```
 
-先保留和与计数，而不是立即求每个 pack 的平均，是为了让下一层训练循环按真正目标选择分母。本文没有 class weights 和 label smoothing；改变这些选项后，不能不核对 [`CrossEntropyLoss` 的归约定义](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/nn/modules/loss.py)就继续套用同一个计数规则。
+先保留和与计数，而不是立即求每个 pack 的平均，是为了让外层训练循环按全局目标选择分母。上述写法假设未启用 class weights 与 label smoothing；若开启了这些选项，需先核对 PyTorch [`CrossEntropyLoss` 的归约定义](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/nn/modules/loss.py)再相应调整计数规则。
 
 ## Packing 不应该替你决定长样本有多大权重
 
-设第 $$r$$ 条样本有 $$n_r>0$$ 个有效 target，loss 和为 $$S_r$$。至少有两种不同目标：
+设共有 $$B$$ 条样本，第 $$r$$ 条样本有 $$n_r>0$$ 个有效 target，loss 和为 $$S_r$$。至少有两种不同目标：
 
 $$
 \mathcal L_{token}=\frac{\sum_r S_r}{\sum_r n_r}
@@ -219,21 +219,21 @@ $$
 =\frac1N\sum_r\nabla S_r
 $$
 
-这里 N 是不依赖参数的数据计数。前因子 W 只用于抵消本段假定的 DDP 平均，绝不是任何分布式框架都要额外乘的通用规则。[PyTorch v2.5.1 DDP](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/nn/parallel/distributed.py)明确讨论了平均梯度与 sum loss 的关系；若框架已有 token 校正、使用 sum 归约或改变有效 world size，需要重新对齐整条公式，避免重复归一化。
+这里 $$N$$ 是不依赖参数的数据计数。前因子 $$W$$ 只用于抵消本段假定的 DDP 平均，绝不是任何分布式框架都要额外乘的通用规则。[PyTorch v2.5.1 DDP](https://github.com/pytorch/pytorch/blob/v2.5.1/torch/nn/parallel/distributed.py) 明确讨论了平均梯度与 sum loss 的关系；若框架已有 token 校正、使用 sum 归约或改变有效 world size，需要重新对齐整条公式，避免重复归一化。
 
-若一个 rank 的窗口包含 G 个 micro-batch，令 $$S_r=\sum_g S_{rg}$$、$$N_r=\sum_g N_{rg}$$。先从已经准备好的 target masks 得到全窗口的 N，然后每个 micro-batch 对 $$W S_{rg}/N$$ 反向即可，不能再额外除一次 G。
+若一个 rank 的窗口包含 $$G$$ 个 micro-batch，令 $$S_r=\sum_g S_{rg}$$、$$N_r=\sum_g N_{rg}$$。先从已经准备好的 target masks 汇总得到全窗口的全局有效计数 $$N$$，然后每个 micro-batch 直接对 $$W S_{rg}/N$$ 反向即可，不要再额外除一次 $$G$$。
 
-工程上可以在前向前统计本地整个窗口的 int64 count，再只归约这个计数，不需要逐 token 通信。使用 DDP `no_sync` 时，窗口前 G−1 个 micro-batch 的前向和反向都应进入对应上下文，最后一次正常前后向同步已累积梯度；不能只把 backward 包住就假设同步已被正确推迟。
+工程上可以在前向之前先统计本地整个窗口的 `int64` 计数，再通过一次极轻量的 `all_reduce` 汇总得到 $$N$$，无需逐 token 通信。使用 DDP `no_sync` 时，窗口前 $$G-1$$ 个 micro-batch 的前向和反向都应包在 `no_sync` 上下文中，最后一次正常前后向再触发梯度同步；只包住 `backward` 而不包 `forward` 并不能保证同步按预期推迟。
 
-如果某个 rank 本地没有有效 target、全局却有，它不能单独跳过其他 ranks 正在等待的同步。应保持一致的参与路径，让本地贡献符合零监督语义。这里与“全局 N 为零，大家一起跳过”是两个不同分支。
+如果某个 rank 本地没有有效 target、全局却有，它不能单独跳过其他 ranks 正在等待的同步。应保持一致的参与路径，让本地贡献符合零监督语义。这里与“全局 $$N$$ 为零，大家一起跳过”是两个不同分支。
 
 与 [混合精度训练]({% post_url 2026-09-13-mixed-precision-training-loss-scaling %})结合时，全局 target 分母与 loss scale 是两个独立量：前者定义目标权重，后者移动反向数值范围。整个窗口 scale 保持不变，梯度完成所需累积、同步和解除缩放之后，再做 global-norm clipping 与更新。Packing 不应悄悄改变每次更新包含多少有效监督，也不应使不同 rank 各自决定前进到不同参数版本。
 
 ## 少了多少空位、少了多少 Attention 工作，是两本账
 
-对于长度为 $$L_r$$ 的 B 条样本，令 $$T=\sum_rL_r$$，最大长度为 $$L_{max}$$。补齐布局有 $$BL_{max}$$ 个 token 位置，紧凑布局只有 T 个。投影、norm 与 MLP 等逐 token 工作能否相应减少，取决于这些层是否也处理紧凑布局；只换 Attention kernel，不保证其他层同时去掉 padding。
+对于长度为 $$L_r$$ 的 $$B$$ 条样本，令 $$T=\sum_rL_r$$，最大长度为 $$L_{max}$$。补齐布局有 $$BL_{max}$$ 个 token 位置，紧凑布局只有 $$T$$ 个。投影、norm 与 MLP 等逐 token 计算能否相应减少，取决于这些层是否也直接接收紧凑布局；只替换 Attention kernel 并不会自动去掉其他层上的 padding 计算。
 
-Attention 的规模要看长度平方，而不只是 token 总数：补齐的稠密 score 槽位为 $$BL_{max}^2$$，逐段处理是 $$\sum_rL_r^2$$，把全部 token 错当一条长序列则变成 $$T^2$$。若只数合法 causal pair，又是另一套三角计数。
+Attention 的规模还要看长度平方，而不只是 token 总数：补齐的稠密 score 槽位为 $$BL_{max}^2$$，逐段处理是 $$\sum_rL_r^2$$，把全部 token 错当一条长序列则会膨胀成 $$T^2$$。若只数合法的因果注意力对（causal pair），又是另一套三角计数。
 
 对于前面的 `[3, 2, 4]`：
 
@@ -243,11 +243,11 @@ Attention 的规模要看长度平方，而不只是 token 总数：补齐的稠
 | 稠密 score 槽位 | 48 | 29 | 81 |
 | 合法段内 causal pair | 需排除 padding 后为 19 | 19 | 单条 causal 允许 45 对 |
 
-最后一列的 45 对中，多了 26 个跨样本 pair。它既改变计算范围，也改变任务。相反，正确 varlen 去掉跨段计算，并没有消除单条长度 L 样本自身 dense Attention 的 $$O(L^2)$$ 工作；它不是通过 packing 把长上下文 Attention 变成线性复杂度。
+最后一列的 45 对中，多出了 26 个跨样本 pair，既改变计算范围，也污染了训练任务。反过来，正确的 varlen 实现去掉了跨段无效计算，但单条长度为 $$L$$ 的样本内部依然是 $$O(L^2)$$ 稠密 Attention；packing 优化的是批次内的 padding 浪费，并不会把长上下文 Attention 变成线性复杂度。
 
-这些都是数学槽位或有效 pair 的计数，不是 GPU 测量，也不能直接将 48/29 换算成实际加速倍数。Kernel 还有 tile 尾部、softmax、归约、访存和调度成本；大量短段可能让块利用率不理想，长度 bucketing 也可能是足够有效且更简单的方案。
+这些数字是数学槽位或有效 pair 计数，不能直接把 48/29 换算成真实 GPU 加速比。实际 kernel 耗时还要受 tile 尾部填充、softmax、归约、访存和调度开销影响；当批次里充斥极短序列时，块利用率可能偏低，此时按长度分桶（bucketing）往往更简单有效。
 
-跨 rank 分配同样不能只按 T 平衡。两个 rank 的 token 数相同，一个主要是许多短段，另一个有单条长段，$$\sum L_r^2$$ 可能差很多，Attention 时间也就可能失衡。进一步加入 [Context Parallel]({% post_url 2026-08-14-sequence-context-parallel-long-context-training %})时，还要让分片、通信与全局段边界保持一致。
+跨 rank 分配同样不能只按总 token 数 $$T$$ 平衡。两个 rank 的 token 数相同，一个主要是许多短段，另一个包含单条长段，两者的 $$\sum L_r^2$$ 可能悬殊，导致 Attention 计算耗时严重失衡。进一步结合 [Context Parallel]({% post_url 2026-08-14-sequence-context-parallel-long-context-training %}) 时，还需要让序列切分、跨卡通信与全局段边界保持一致。
 
 完整数据流水线还支付 tokenization、排序装箱、元数据构造、搬运和重排成本，动态形状也可能影响编译或执行图复用。因此应同时记录有效 input tokens/s、监督 targets/s、每次更新样本数和 target 分母，而不只是“物理 pack 填得多满”。把 token budget 填满，却增加了每步监督数量，是训练配置变化，不能全部归功于 kernel 优化。
 
@@ -267,6 +267,6 @@ Loss 还要单独验：枚举实际 next-token 预测对，确认没有 EOS→�
 node scripts/reviews/sep13-sequence-packing-examples.mjs
 ```
 
-它只使用 Node.js 标准库，检查独立与 block-causal Attention 的数值等价、Q/K/V 梯度的有限差分、跨段污染、前缀边界、shifted labels、有效分母与本文的计数。它不执行上述 Python 片段，不调用 FlashAttention 或 DDP，也不验证完整模型的参数梯度、GPU 性能与训练收敛。
+该脚本仅使用 Node.js 标准库在 CPU 上独立验证 block-causal Attention 与逐段执行的数值等价、Q/K/V 梯度的有限差分、跨段污染反例、前缀边界、shifted labels、有效分母及上表计数；真实 FlashAttention kernel、DDP 通信路径及端到端训练性能则需在目标 GPU 环境中另行实测。
 
-本文的计数、标签对齐与污染反例是数学或固定接口层面的说明，未声称完成 FlashAttention GPU 实测或大模型收敛验证。保持独立样本的 packing，本质上是在保留三件事的同时改变布局：每个 token 原本能读到的上下文、它原本使用的位置规则，以及它原本在训练目标中的权重。少算 padding 的收益，只有在这三者没有被交换掉时，才是同一任务上的执行优化。
+归根结底，面向独立样本的序列打包本质上是在改变内存与执行布局的同时，严守三项契约：每个 token 原本能看到的上下文、原本对应的位置规则，以及原本在训练目标中所占的权重。少算 padding 的收益，只有在这三者未被悄悄置换的前提下，才真正属于同一任务的纯粹加速。

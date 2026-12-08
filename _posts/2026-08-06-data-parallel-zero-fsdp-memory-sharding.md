@@ -3,7 +3,7 @@ layout: post
 title: "从 Data Parallel 到 ZeRO/FSDP：训练显存到底怎样被切开"
 subtitle: "逐项计算参数、梯度、Optimizer State、Activation 与 Collective 的生命周期"
 date: 2026-08-06 09:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: distributed-training
@@ -13,11 +13,11 @@ mathjax: true
 tags: [分布式训练]
 ---
 
-把训练从一张 GPU 扩到八张，最直接的方法是让每张卡保存完整模型、读取不同数据，再同步梯度。这种 Data Parallel 提高了吞吐，却没有让单卡少放任何模型状态：parameters、gradients 和 optimizer states 仍被复制八份。模型越大，GPU 数量增加得越多，这种冗余越显眼。
+把训练从一张 GPU 扩到八张，最直接的方法是让每张卡保存完整模型、读取不同数据，再同步梯度。这种 Data Parallel 提高了吞吐，却没有让单卡少放任何模型状态：parameters（模型参数）、gradients（梯度）和 optimizer states（优化器状态）仍被原样复制八份。模型越大、GPU 数量越多，这种冗余就越显眼。
 
-ZeRO（Zero Redundancy Optimizer）提出了一个朴素但影响深远的问题：既然 Data Parallel ranks 最终要得到相同模型，为什么训练过程中的每个瞬间都必须各自持有一整份状态？
+ZeRO（Zero Redundancy Optimizer）提出了一个朴素但影响深远的问题：既然 Data Parallel 的各个 rank（参与分布式训练的进程/GPU）最终都要得到完全相同的模型，为什么训练过程中的每个瞬间都必须各自持有一整份完整状态？
 
-答案是把不同状态沿 data-parallel group 分片，只在某段计算真正需要完整 tensor 时临时聚合：
+答案是把不同状态沿 data-parallel group 分片（shard），只在某段计算真正需要完整 tensor 时临时聚合：
 
 ```text
 DDP:    parameters replicated + gradients replicated + optimizer replicated
@@ -26,17 +26,17 @@ ZeRO-2: parameters replicated + gradients sharded    + optimizer sharded
 ZeRO-3: parameters sharded    + gradients sharded    + optimizer sharded
 ```
 
-PyTorch FSDP 的 `FULL_SHARD` 与 ZeRO Stage 3 共享同一核心思路：模块计算前 all-gather 参数，计算后释放完整参数；backward 结束后用 reduce-scatter 得到本 rank 应保留的梯度 shard，再只更新本地 optimizer shard。
+PyTorch FSDP（Fully Sharded Data Parallel）的 `FULL_SHARD` 与 ZeRO Stage 3 共享同一核心思路：模块计算前通过 **AllGather**（把各卡分片收集拼成完整张量）临时还原参数，计算后立刻释放完整参数；backward 结束后通过 **ReduceScatter**（跨卡对梯度求和规约，但每张卡只保留属于自己的那一份分片）得到本地梯度 shard，再只更新本地 optimizer shard。
 
-要判断这种方法能否解决 OOM、会增加多少通信、checkpoint 应怎样保存，首先要把训练显存逐项算清楚。
+要判断这种方法能否解决 OOM（Out of Memory，显存溢出）、会增加多少 collective（集合通信原语）开销、checkpoint 应怎样保存，首先要把训练显存逐项算清楚。
 
 ## Data Parallel 保证的数学语义
 
-设 data-parallel world size 为 $N$。第 $r$ 个 rank 在自己的 micro-batch $\mathcal{B}_r$ 上计算 loss 和梯度：
+设 data-parallel world size（数据并行总卡数）为 $N$。第 $r$ 个 rank 在自己的 micro-batch $\mathcal{B}_r$ 上计算 loss 和梯度：
 
 $$
 g_r=\nabla_\theta
-\frac{1}{|\mathcal{B}_r|}
+\frac{1}{\lvert\mathcal{B}_r\rvert}
 \sum_{x\in\mathcal{B}_r}\ell(x;\theta)
 $$
 
@@ -46,23 +46,23 @@ $$
 g=\frac{1}{N}\sum_{r=1}^{N}g_r
 $$
 
-每个 rank 从相同的参数 $\theta$ 和 optimizer state 出发，用相同 $g$ 更新，就会得到相同的新参数。于是下一步仍可独立读取不同数据。
+当各 rank 的 micro-batch 大小 $\lvert\mathcal{B}_r\rvert$ 相等时，对 $g_r$ 取平均严格等价于在合并后的全局 batch 上求平均损失的梯度。每个 rank 从相同的参数 $\theta$ 和 optimizer state 出发，用相同 $g$ 更新，就会得到相同的新参数，于是下一步仍可独立读取不同数据。
 
 有效 global batch size 通常为：
 
 $$
-B_{global}
+B_{\mathrm{global}}
 =
-B_{micro}
+B_{\mathrm{micro}}
 \times N
 \times G
 $$
 
-其中 $G$ 是 gradient accumulation steps。若最后一个 batch 大小不同、某些 ranks 跳过数据、loss normalization 或梯度缩放不一致，这条等价关系就会破坏。分布式训练正确性首先是数据与归一化语义，再是 collective 是否成功返回。
+其中 $B_{\mathrm{micro}}$ 是单张 GPU 单次前向处理的 micro-batch 样本数，$G$ 是 gradient accumulation steps（梯度累积步数）。若最后一个 batch 大小不同、某些 ranks 跳过数据、loss normalization 或梯度缩放不一致，上述等价关系就会被破坏。分布式训练的正确性首先取决于数据切分与归一化语义，其次才是 collective 是否成功返回。
 
 ## 一次 Mixed-precision Adam 为什么接近 16 Bytes/Parameter
 
-设模型有 $P$ 个可训练参数。经典 FP16/BF16 mixed-precision Adam 的模型状态常近似拆成：
+设模型有 $P$ 个可训练参数（ZeRO 原论文常记作 $\Psi$）。混合精度训练中，前反向计算使用 FP16/BF16 以加快矩阵乘，但低精度尾数位少、微小梯度更新容易被舍入吞掉，因此优化器通常保留一份 FP32 主参数（master parameter）以及 FP32 的 Adam 一阶矩 $m$（梯度的指数移动平均）和二阶矩 $v$（梯度平方的指数移动平均）。经典 FP16/BF16 mixed-precision Adam 的模型状态可拆成：
 
 | 状态 | 常见 dtype | Bytes/parameter |
 | --- | --- | ---: |
@@ -76,21 +76,21 @@ $$
 所以模型状态主体约为：
 
 $$
-M_{states}\approx16P\ \text{bytes}
+M_{\mathrm{states}}\approx 16P\ \text{bytes}
 $$
 
-7B 参数的理想主体就是约 112 GB（十进制），远超“BF16 模型文件约 14 GB”给人的直觉。
+对 7B 参数模型，这套理想主体就是约 112 GB（十进制，约 104.3 GiB），远超“BF16 模型权重文件约 14 GB（约 13.0 GiB）”给人的直觉。
 
-这个 16 bytes 只是便于推导的经典模型，不是所有训练栈的固定常数：
+不过 16 bytes/parameter 是经典基准口径，实际训练栈中常见变体包括：
 
-- BF16 optimizer 可能不保存独立 FP32 master copy；
-- gradient accumulation dtype 可能是 FP32；
-- 8-bit optimizer 会改变 moment 大小并增加 scale metadata；
-- frozen parameters 不需要 gradient/optimizer state；
-- parameter padding、flattening 与 alignment 会增加实际 bytes；
-- weight tying、views 与共享参数会影响去重方式。
+- **FP32 梯度累积（约 18 bytes/parameter）**：现代 BF16 训练（如 Megatron-LM 的 FP32 `main_grad` 或 FSDP `reduce_dtype=FP32`）常把梯度以 FP32 存储与规约，梯度项从 2 字节升至 4 字节，模型状态主体变为 $2+4+12=18P$ bytes（若低精度瞬态梯度与 FP32 累积缓冲短暂并存，峰值可达 $20P$ bytes）；
+- BF16 optimizer 可能不保存独立 FP32 master copy（降至 $12P$ 或更低，但对数值稳定性要求更高）；
+- 8-bit optimizer 会压缩 moment 大小，同时增加量化 scale metadata；
+- frozen parameters 不需要 gradient 与 optimizer state；
+- parameter padding、flattening（展平拼接）与内存对齐会增加实际字节数；
+- weight tying（权重绑定，如词表 embedding 与 LM head 共享权重）、views 与共享参数会影响去重方式。
 
-因此先从 optimizer 和 runtime contract 读取实际 dtype，再套公式。
+因此估算显存时，应先核对 optimizer 与 runtime contract 中的实际 dtype，再代入公式。
 
 ## 16P 之外还有哪些显存
 
@@ -108,10 +108,10 @@ $$
 
 其中：
 
-- **Activations**：forward 为 backward 保存的中间 tensor，随 micro-batch、sequence length、hidden size 和层数增长；
-- **Temporary buffers**：GEMM workspace、attention scratch、fused optimizer 临时区；
-- **Communication buffers**：gradient buckets、parameter all-gather windows、reduce-scatter outputs；
-- **Allocator overhead**：reserved-but-unused blocks、碎片与 graph pools。
+- **Activations（激活值）**：forward 为 backward 反向求导保存的中间 tensor，随 micro-batch、sequence length、hidden size 和层数增长；
+- **Temporary buffers（临时缓冲区）**：GEMM（通用矩阵乘法）workspace、attention scratch、fused optimizer 临时区；
+- **Communication buffers（通信缓冲区）**：gradient buckets、parameter all-gather windows、reduce-scatter outputs；
+- **Allocator overhead（显存分配器开销）**：已向驱动预留但暂未分配的 blocks、显存碎片与 CUDA Graph pools。
 
 ZeRO 的三阶段主要处理 model states，不会自动把 activation 除以 $N$。一个作业从 parameter OOM 变成 activation OOM，并不表示 ZeRO 失效，而是主要项已经转移。
 
@@ -127,16 +127,16 @@ master + moments: 12P
 model states:    16P bytes/rank
 ```
 
-Backward 时 gradient hooks 按 bucket 触发 AllReduce。一个 ring AllReduce 在概念上可看作：
+Backward 时 gradient hooks 按 bucket（梯度分桶）触发 AllReduce。一个 Ring AllReduce 在概念上等价于两步组合：
 
 ```text
 ReduceScatter: aggregate chunks and leave one reduced chunk per rank
-AllGather:      distribute all reduced chunks back to every rank
+AllGather:     distribute all reduced chunks back to every rank
 ```
 
-最终每张卡仍得到完整 gradient，因为每张卡都要用完整 optimizer state 更新完整参数。
+按元素数衡量，在 $N$ 张卡上对 $P$ 个低精度梯度元素做一次 Ring ReduceScatter，每张卡需要发送 $\frac{N-1}{N}P$ 个元素；紧接着的 Ring AllGather 再发送 $\frac{N-1}{N}P$ 个元素。因此一次 DDP Ring AllReduce 的单卡发送量约为 $2\frac{N-1}{N}P \approx 2P$ 个参数元素（FP16/BF16 下约 $4P$ bytes；ZeRO 原论文以 $\Psi$ 记参数量，写作 $2\Psi$）。最终每张卡仍得到完整 gradient，因为每张卡都要用完整 optimizer state 更新完整参数。
 
-DDP 的优点是计算路径简单：forward/backward 使用本地完整参数，通信集中在梯度同步，并可与 backward 重叠。只要模型状态本身能放进单卡，它通常是很强的吞吐基线。
+DDP 的优点是计算路径简单：forward/backward 直接使用本地完整参数，通信集中在梯度同步，并可与 backward 计算重叠。只要模型状态本身能放进单卡，它通常是很强的吞吐基线。
 
 ## ZeRO Stage 1：只切 Optimizer State
 
@@ -148,24 +148,24 @@ M_{Z1}
 4P+\frac{12P}{N}
 $$
 
-这里 replicated 的 $4P$ 是低精度 parameters 与 gradients，sharded 的 $12P$ 是经典 Adam optimizer states。
+这里 replicated（每卡复制）的 $4P$ 是低精度 parameters 与 gradients，sharded（跨卡分片）的 $12P$ 是经典 Adam optimizer states。
 
 一次 step 可以理解为：
 
 ```text
 all ranks hold full low-precision parameters
   → each rank computes local full gradients
-  → reduce/scatter or equivalent gradient synchronization
+  → ReduceScatter gradients (each rank keeps only its 1/N gradient shard)
   → owner rank updates its optimizer/parameter shard
-  → all-gather updated parameter shards
+  → AllGather updated parameter shards
   → all ranks again hold identical full parameters
 ```
 
-Stage 1 省掉最大的一项 optimizer redundancy，同时保留完整参数参与 forward/backward。对参数能放下、optimizer state 放不下的场景，它往往用较小执行改动获得明显收益。
+注意这里的通信量：用梯度 ReduceScatter（单卡发送 $\frac{N-1}{N}P$）加更新后参数的 AllGather（单卡发送 $\frac{N-1}{N}P$），总单卡通信量仍为 $2\frac{N-1}{N}P \approx 2P$ 个参数元素（FP16/BF16 下约 $4P$ bytes），与 DDP 的 Ring AllReduce **完全同量级**。Stage 1 在不增加理论总通信量的前提下，省掉了占比最大的 optimizer state 冗余，同时保留完整参数参与 forward/backward。对参数能放下、optimizer state 放不下的场景，它往往以较小改动获得明显收益。
 
 ## ZeRO Stage 2：Gradient 也不再复制
 
-Stage 2 在 Stage 1 基础上分片 gradients：
+Stage 2 在 Stage 1 基础上进一步分片 gradients：
 
 $$
 M_{Z2}
@@ -173,19 +173,19 @@ M_{Z2}
 2P+\frac{14P}{N}
 $$
 
-低精度 parameters 的 $2P$ 仍 replicated；gradients 的 $2P$ 与 optimizer states 的 $12P$ 按 rank 分片。
+低精度 parameters 的 $2P$ 仍全卡复制；gradients 的 $2P$ 与 optimizer states 的 $12P$ 按 rank 分片。
 
-Backward 不必先生成一份完整 reduced gradient 再丢弃大部分，而可以按 bucket ReduceScatter：
+Backward 过程中每层虽会短暂产生本地梯度，但按 bucket 就绪后可立刻执行 ReduceScatter 并释放非本 rank 负责的 $(N-1)/N$ 梯度区间，不必等整网反向结束再保留一份完整梯度：
 
 ```text
-local gradient contributions
+local gradient bucket ready
   → ReduceScatter
-  → rank r retains reduced gradient shard r
+  → rank r retains reduced gradient shard r and frees the rest
   → update matching optimizer shard
   → AllGather updated parameter shards
 ```
 
-与 DDP 的 `ReduceScatter + AllGather` 分解相比，Stage 2 并不必然增加同量级的总通信 volume；它改变的是结果的驻留位置和 optimizer ownership。性能差异更多来自 bucket、overlap、实现细节和 parameter synchronization 时机。
+与 DDP 的 `ReduceScatter + AllGather` 分解相比，Stage 2 的单卡通信量依然是 $2\frac{N-1}{N}P \approx 2P$ 个参数元素（FP16/BF16 下约 $4P$ bytes）；它改变的是梯度结果的驻留位置和生命周期。实际吞吐差异更多来自 bucket 划分、通信与计算重叠（overlap）以及参数同步时机。
 
 ## ZeRO Stage 3：Parameter 只在计算窗口完整存在
 
@@ -197,62 +197,63 @@ M_{Z3}
 \frac{16P}{N}
 $$
 
-但 layer 计算不能用缺失的参数。以某个 wrapped module 为单位，runtime 要执行：
+但 layer 计算不能用缺失的参数。以某个 wrapped module（封装好的分片模块，如单个 Transformer block）为单位，runtime 要执行：
 
 ```text
 local parameter shard
   → pre-forward AllGather full module parameters
   → forward compute
-  → optionally reshard/free full parameters
-  → pre-backward AllGather full module parameters
+  → reshard/free full parameters (if reshard_after_forward)
+  → pre-backward AllGather full module parameters (if resharded)
   → backward compute
   → ReduceScatter gradients
   → keep local gradient shard
-  → local optimizer update
+  → local optimizer update (directly on local shard, no extra param AllGather)
 ```
 
-所以“parameters sharded”并不表示某张卡在整个 iteration 中从未看到完整 layer parameters。它表示完整参数只在有限窗口内 materialize，并在使用后尽快释放。
+看清这里的通信账单：由于优化器直接更新本地参数分片，step 末尾不再需要额外的参数 AllGather，但 forward 前与 backward 前各需要一次参数 AllGather（各约 $\frac{N-1}{N}P$），再加上 backward 时的梯度 ReduceScatter（约 $\frac{N-1}{N}P$），因此启用 reshard-after-forward 的 ZeRO-3 单卡通信量约为 $3\frac{N-1}{N}P \approx 3P$ 个参数元素（FP16/BF16 下约 $6P$ bytes），正好是 DDP/ZeRO-1/ZeRO-2 的 **1.5 倍**。
 
-峰值显存至少还包含一个或多个 all-gathered modules：
+同时，“parameters sharded”并不表示某张卡在整个 iteration 中从未看到完整 layer parameters，而是完整参数只在有限计算窗口内 materialize（物化组装），并在使用后尽快释放。峰值显存严格大于理想稳态模型状态，至少还要叠加正在计算的模块完整参数、预取窗口、激活与通信缓冲：
 
 $$
-M_{peak,Z3}
-\not=\frac{16P}{N}
+M_{\mathrm{peak},Z3}
+>
+\frac{16P}{N}
 $$
 
-Wrap granularity、prefetch depth、通信 bucket 和 allocator reuse 决定额外窗口有多大。
+Wrap granularity（模块封装粒度）、prefetch depth（预取深度）、通信 bucket 和 allocator reuse 共同决定这部分额外窗口有多大。
 
 ## 用 7B、8 GPUs 做一次理想账单
 
-令 $P=7$B、$N=8$，沿用 16 bytes/parameter 的经典 mixed-precision Adam 模型：
+令 $P=7\text{B}$、$N=8$，沿用 16 bytes/parameter 的经典 FP16/BF16 mixed-precision Adam 口径（Ring 拓扑下 $\frac{N-1}{N}=\frac{7}{8}=0.875$）：
 
-| 策略 | 理想 model-state bytes/rank | 近似大小 |
-| --- | ---: | ---: |
-| DDP | $16P$ | 112 GB |
-| ZeRO-1 | $4P+12P/8$ | 38.5 GB |
-| ZeRO-2 | $2P+14P/8$ | 26.25 GB |
-| ZeRO-3 | $16P/8$ | 14 GB |
+| 策略 | 理想 model-state bytes/rank | 7B 近似显存 | 单卡通信量（参数元素数 / BF16 字节） |
+| --- | ---: | ---: | ---: |
+| DDP | $16P$ | 112 GB | $\approx 2P$（约 $4P$ bytes，严格 $\frac{7}{8}\times 4P$） |
+| ZeRO-1 | $4P+12P/8$ | 38.5 GB | $\approx 2P$（约 $4P$ bytes） |
+| ZeRO-2 | $2P+14P/8$ | 26.25 GB | $\approx 2P$（约 $4P$ bytes） |
+| ZeRO-3（reshard） | $16P/8$ | 14 GB | $\approx 3P$（约 $6P$ bytes，为 DDP 的 1.5×） |
 
-这些数字不包含 activations、all-gather windows、communication buckets、CUDA context 与碎片。它们适合判断量级，不能直接拿来把 7B ZeRO-3 塞进 16 GB GPU。
+若采用 FP32 梯度累积（18 bytes/parameter 口径），上述 DDP 与 ZeRO-3 的理想稳态主体相应变为 126 GB 与 15.75 GB，而梯度 ReduceScatter 阶段的通信字节也会随 `reduce_dtype` 翻倍。
 
-同样，增加 GPU 数只会让 sharded 项继续下降；replicated activation、临时 full module 和每 rank micro-batch 不会按相同公式缩小。
+这些数字仍不包含 activations、all-gather windows、communication buckets、CUDA context 与碎片。它们适合判断量级，不能直接拿来把 7B ZeRO-3 塞进 16 GB GPU。同样，增加 GPU 数只会让分片项继续按 $1/N$ 下降；未分片的 activation、临时 full module 和每 rank micro-batch 不会按相同公式缩小。
 
 ## ZeRO 与 FSDP 的关系
 
-ZeRO 是一套消除 data-parallel state redundancy 的分阶段思想；DeepSpeed ZeRO 是其系统实现。PyTorch Fully Sharded Data Parallel 将类似的全分片语义集成到 PyTorch distributed/autograd 体系。
+ZeRO 是一套消除 data-parallel state redundancy 的分阶段思想，DeepSpeed ZeRO 是其系统实现；PyTorch FSDP（Fully Sharded Data Parallel）则将类似的全分片语义原生集成到 PyTorch distributed 与 autograd 体系中。
 
 在 FSDP1 的常用 `ShardingStrategy` 中：
 
 | FSDP strategy | 近似对应 | 行为摘要 |
 | --- | --- | --- |
-| `NO_SHARD` | DDP | 参数、梯度、optimizer states replicated；梯度 AllReduce |
-| `SHARD_GRAD_OP` | ZeRO-2 类 | gradients/optimizer sharded；参数在计算窗口外可分片 |
-| `FULL_SHARD` | ZeRO-3 类 | parameters/gradients/optimizer states 全分片 |
-| `HYBRID_SHARD` | node 内 ZeRO-3 + node 间复制 | 把频繁 shard collectives 限制在较快域内 |
+| `NO_SHARD` | DDP | 参数、梯度、optimizer states 全卡复制；梯度 AllReduce（通信 $\approx 2P$） |
+| `SHARD_GRAD_OP` | ZeRO-2 类 | 梯度与 optimizer 全程分片；参数在 forward 前聚合、保留到 backward 结束后再分片，省去 pre-backward AllGather（通信 $\approx 2P$） |
+| `FULL_SHARD` | ZeRO-3 类 | 参数、梯度、optimizer states 全分片；forward 后即释放完整参数，backward 前再次聚合（通信 $\approx 3P$） |
+| `HYBRID_SHARD` | 节点内 ZeRO-3 + 节点间复制 | 把高频分片通信限制在节点内高速域，节点间做复制同步 |
 
-这只是概念映射，不代表 DeepSpeed 与 FSDP 的配置、hooks、checkpoint、offload 和 bucket 行为完全相同。
+这只是概念映射，DeepSpeed 与 FSDP 在配置项、hooks、checkpoint、offload 和 bucket 行为上仍有实现差异。
 
-FSDP2 的 `fully_shard` 使用 per-parameter DTensor 表示 sharded state，并通过 hooks 在 forward/backward 前 unshard，之后 reshard。它改善了一些 composability 与参数可见性，但部署仍必须按所用版本的官方 contract 编写。
+FSDP2 的 `fully_shard` 改用 per-parameter `DTensor`（PyTorch 分布式张量抽象）表示分片状态，并通过 hooks 在 forward/backward 前 unshard（聚合成完整参数）、计算后 reshard（释放回分片）。它改善了与其他并行维度的组合性与参数可见性，但部署仍必须按所用版本的官方 contract 编写。
 
 ## Wrap Granularity 为什么决定峰值与吞吐
 
@@ -454,7 +455,7 @@ gradient reduction dtype
 optimizer/master dtype
 ```
 
-还可能有 attention/GEMM accumulator、loss scalar 和 gradient norm dtype。参数通信精度与参数持久保存精度必须分开记录。以 PyTorch FSDP2 的 `MixedPrecisionPolicy` 为例，`param_dtype` 同时决定参数 AllGather 与聚合后参数供前后向计算使用的 dtype；`reduce_dtype` 决定梯度 ReduceScatter/AllReduce 的 dtype。Optimizer 使用原始 dtype 的参数分片，不能仅根据 compute dtype 推断其参数、梯度和状态的精度。[PyTorch FSDP2 文档](https://docs.pytorch.org/docs/main/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.MixedPrecisionPolicy)
+还可能有 attention/GEMM accumulator、loss scalar 和 gradient norm dtype。参数通信精度与参数持久保存精度必须分开记录。以 [PyTorch FSDP2 的 `MixedPrecisionPolicy`](https://docs.pytorch.org/docs/main/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.MixedPrecisionPolicy) 为例，`param_dtype` 同时决定参数 AllGather 与聚合后参数供前后向计算使用的 dtype，`reduce_dtype` 决定梯度 ReduceScatter/AllReduce 的 dtype；而 optimizer 仍直接操作原始 dtype 的持久参数分片，因此不能仅凭 compute dtype 推断优化器侧的参数、梯度与状态精度。
 
 例如，原始参数为 FP32、`param_dtype=BF16` 时，普通参数路径是：
 
@@ -469,7 +470,7 @@ original FP32 parameter shard ───────────→ optimizer 更
 
 转换发生在 AllGather 输入准备阶段，通信消费的是低精度分片。若某个 FSDP group 的完整参数含 $P_g$ 个元素，忽略 padding 后，BF16 的完整 AllGather payload 是 $2P_g$ bytes，FP32 则是 $4P_g$ bytes；采用环式 AllGather、均匀分到 $n$ 个 ranks 时，每 rank 发送量约为 $(n-1)/n$ 倍该 payload。这些数值不包含协议开销，也不等于峰值显存：原始 FP32 shard、低精度暂存、聚合 buffer 和预取中的其他 group 可能同时存活。
 
-通信 dtype 更低可以减少 bytes，却改变 rounding 与 overflow。梯度归约精度、归约后梯度是否再转换、buffer 策略和 optimizer state dtype，应按使用的 FSDP1/FSDP2 或 ZeRO 版本分别核实；Manifest 与实验报告应逐项记录，而不是只写 `bf16: true`。
+通信 dtype 更低可以减少 bytes，却会改变 rounding（舍入误差）与 overflow（数值溢出）行为。梯度归约精度、归约后梯度是否再转换、buffer 策略和 optimizer state dtype，应按使用的 FSDP1/FSDP2 或 ZeRO 版本分别核实；实验清单（manifest）与报告应逐项记录，而不是只写 `bf16: true`。
 
 ## Checkpoint 不能假设每个 Rank 都有完整模型
 
@@ -558,12 +559,12 @@ checkpoint I/O
 同时记录：
 
 - samples/s 与 tokens/s；
-- model FLOPs utilization；
+- MFU（Model FLOPs Utilization，模型算力利用率）；
 - step time P50/P99；
 - peak allocated/reserved memory；
 - collective bytes、duration 与 overlap ratio；
 - all-gather window 数量和最大并发；
-- straggler rank；
+- 拖尾卡（straggler rank）；
 - host/NIC/GPU topology；
 - loss 与 gradient norm 正确性。
 
@@ -642,7 +643,7 @@ ZeRO/FSDP 并没有让训练状态消失，而是缩短完整状态的驻留时�
 9. Sharded checkpoint 必须保存全局 tensor 的 identity、placement 与训练状态；
 10. 最终以正确性、tokens/s、峰值显存、通信 overlap 与恢复能力共同验收。
 
-这篇先在 Data Parallel 维度解决状态复制。下一篇会进入 Tensor Parallel：当单个 layer 的参数或矩阵乘本身也放不进一张卡时，Megatron-LM 怎样用 column/row parallel 切开 MLP 和 Attention，并把 collective 放在数学上恰好可以合并的位置。
+这篇在 Data Parallel 维度解决了模型状态的冗余复制。当单个 layer 的参数或矩阵乘本身就超出单卡承载能力时，则需要结合 Tensor Parallel（参见系列中的 Megatron Tensor Parallel 专题），用 column/row parallel 切开 MLP 与 Attention，把 collective 放在数学上恰好可以合并的位置。
 
 ## 参考资料
 

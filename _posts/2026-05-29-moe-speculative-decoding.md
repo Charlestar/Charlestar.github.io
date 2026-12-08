@@ -3,7 +3,7 @@ layout: post
 title: "MoE 与推测解码：计算、通信和接受率的联合优化"
 subtitle: "从专家散射看清为什么验证更多 token 可能反而更慢"
 date: 2026-05-29 12:00:00 +0800
-last_modified_at: 2026-09-09
+last_modified_at: 2026-12-08
 author: iStar
 catalog: true
 series: speculative-decoding
@@ -25,19 +25,19 @@ tags: [推测解码, MoE, 专家并行]
 
 ## 从一层 MoE 的执行过程开始
 
-一个典型 sparse MoE 层包含 router、若干 routed experts，模型也可能同时包含 shared expert。对 token 表示 $$x$$，router 给出各专家分数，并选择 top-$$r$$ 个专家：
+一个典型 sparse MoE（稀疏混合专家）层包含路由器（router）、若干按路由激活的专家（routed experts），不少现代架构还会配一个所有 token 必经的共享专家（shared expert）。对 token 隐藏表示 $$x$$，router 计算各专家得分并选出得分最高的 $$r$$ 个专家（工程上常称 top-$$k$$ 路由，下文为避免与草稿长度 $$k$$ 混淆记为 top-$$r$$）：
 
 $$
 \mathcal{E}(x)=\operatorname{TopR}(\operatorname{softmax}(W_r x))
 $$
 
-该层输出可以抽象为：
+该层输出可以写成所选专家的加权和与共享专家输出之和：
 
 $$
-y=\sum_{e\in\mathcal{E}(x)}g_e(x)E_e(x)+E_{shared}(x)
+y=\sum_{e\in\mathcal{E}(x)}g_e(x)E_e(x)+E_{\text{shared}}(x)
 $$
 
-参数总量可能很大，但单个 token 只经过少数 routed experts，这就是条件计算带来的优势。
+其中 $$g_e(x)$$ 是 router 给专家 $$e$$ 分配的门控权重，$$E_e(x)$$ 为对应专家子网络的前馈计算结果。模型总参数量可能极其庞大，但单个 token 只经过少数几个 routed experts，这正是条件计算（conditional computation）带来的效率优势。
 
 在单 GPU 上，一批 token 通常经历：
 
@@ -45,19 +45,19 @@ $$
 hidden states
     │
     ▼
-top-k router
+top-r router
     │  生成 token -> expert assignments
     ▼
 permute / group by expert
     │
     ▼
-grouped GEMM for active experts
+grouped GEMM（分组矩阵乘）for active experts
     │
     ▼
 unpermute + weighted combine
 ```
 
-当专家被分布到多张 GPU 上，即 Expert Parallelism（EP），中间还会加入 dispatch/combine 通信：
+当专家分布到多张 GPU 上，即专家并行（Expert Parallelism，EP）时，中间还会加入全对全（all-to-all，简称 A2A）的 dispatch/combine 通信：
 
 ```text
 本地 token
@@ -105,11 +105,17 @@ $$
 
 所以“验证 token 数”不是 MoE 验证成本的充分代理。至少还要知道：
 
-- 每层 unique active experts；
+- 每层 unique active experts（唯一活跃专家数）；
 - 每个专家接收的 token 数；
 - 专家集合在相邻验证轮之间的复用；
 - assignment 跨 GPU、跨节点的比例；
-- 最慢 rank 的 token 数与通信完成时间。
+- 最慢 rank（straggler，拖尾卡）的 token 数与通信完成时间。
+
+这也能解释**为什么 MoE 推测解码的收益对 batch 大小高度敏感，尤其在 batch 变大时容易被吃掉**：
+
+- **极小 batch（如 batch=1）**：普通自回归每步只读 $$r$$ 个专家权重；如果推测解码送入过多分支触发严重 expert scattering，单轮要读的唯一专家权重成倍膨胀，验证延迟很快抬头。
+- **中小 batch**：不同请求与候选开始共享部分专家，读取一次权重就能服务更多 token，往往最容易出现净加速。
+- **大 batch（高并发）**：当并发请求本身就已经激活了绝大多数专家、且每个专家分到的 token 数足以把 grouped GEMM 推向计算受限区（compute-bound）时，普通解码已经没有空闲显存带宽可供“免费搭便车”。此时叠加推测解码，额外送入验证的候选不仅省不下任何权重读取，还会让总 token 数、grouped GEMM 算力消耗以及跨卡 all-to-all 通信流量同步膨胀；更糟的是，其中最终被拒绝的后缀白白占用了正常请求的计算与通信槽位，迅速吞噬甚至逆转推测收益。
 
 ## 推测采样如何保持目标分布
 
@@ -118,7 +124,7 @@ $$
 草稿模型按 $$q$$ 生成候选 $$y$$，目标模型计算对应概率 $$p(y)$$。候选以如下概率被接受：
 
 $$
-P(accept\ y)=\min\left(1,\frac{p(y)}{q(y)}\right)
+P(\text{accept } y)=\min\left(1,\frac{p(y)}{q(y)}\right)
 $$
 
 在第一次拒绝处，不能简单地丢掉候选后直接从 $$p$$ 重采样；需要从校正分布中采样：
@@ -142,23 +148,23 @@ $$
 设一次推测轮：
 
 - 草稿阶段提出 $$k$$ 个候选；
-- 目标模型验证 $$n$$ 个节点，链式草稿时常有 $$n\approx k+1$$；
+- 目标模型验证 $$n$$ 个节点——链式草稿时常有 $$n\approx k+1$$，因为上一轮新提交的修正或奖励 token 尚未物化目标 KV，通常与本轮 $$k$$ 个新候选一并送入目标前向；
 - 本轮最终提交 $$R$$ 个 token；
-- 记账、采样与 KV 处理成本为 $$T_{book}$$。
+- 记账、采样与 KV 处理成本为 $$T_{\text{book}}$$。
 
 推测轮成本为：
 
 $$
-T_{spec}=T_{draft}(k)+T_{verify}^{moe}(n,\mathcal{U})+T_{book}
+T_{\text{spec}}=T_{\text{draft}}(k)+T_{\text{verify}}^{\text{moe}}(n,\mathcal{U})+T_{\text{book}}
 $$
 
-其中 $$\mathcal{U}$$ 表示各层活跃专家并集及其分布。若普通自回归生成一个 token 的成本为 $$T_{AR}$$，一个直观的相对效用可以写成：
+其中 $$\mathcal{U}$$ 表示各层活跃专家并集及其分布。若普通自回归生成一个 token 的成本为 $$T_{\text{AR}}$$，单轮相对效用可以写成：
 
 $$
-Utility=\frac{R\cdot T_{AR}}{T_{spec}}
+\text{Utility}=\frac{R\cdot T_{\text{AR}}}{T_{\text{spec}}}
 $$
 
-只有 $$Utility>1$$ 时，这一轮才真正节省时间。
+跨多轮做策略评估时，应按更新过程口径取长期平均效用 $$\mathbb{E}[R]\cdot T_{\text{AR}}/\mathbb{E}[T_{\text{spec}}]$$（而不仅仅看单轮均值）；只有长期效用稳定大于 1 时，推测解码才真正节省端到端时间。
 
 平均接受长度变大通常提高 $$R$$，但以下情况仍可能让效用下降：
 
@@ -229,13 +235,13 @@ test phase: 试运行若干候选 K，测 token gain / verification cost
 
 EcoSpec 把 predicted marginal expert activation cost 纳入候选树选择。其目标不是盲目选择触发专家最少的 token，而是在候选概率与新增专家成本之间做权衡：优先选择既可能被接受、又能复用当前验证集合已覆盖专家的路径。
 
-可以把候选节点 $$v$$ 的启发式评分写成：
+可以用如下启发式评分直观表达这一权衡：
 
 $$
-Score(v)=\log P_q(v)-\lambda\cdot \Delta C_{expert}(v)
+\text{Score}(v)=\log P_q(v)-\lambda\cdot \Delta C_{\text{expert}}(v)
 $$
 
-其中 $$\Delta C_{expert}(v)$$ 是把节点加入树后预计新增的专家成本，$$\lambda$$ 控制概率质量与成本之间的权衡。这只是帮助选择“验证谁”；最终入选节点仍由完整目标模型验证，所以不会因为候选排序本身改变目标分布。
+其中 $$P_q(v)$$ 是草稿模型给候选节点 $$v$$ 赋予的路径概率（或条件概率），$$\Delta C_{\text{expert}}(v)$$ 是把节点加入树后预计新增的边际专家成本，$$\lambda$$ 控制概率质量与成本之间的权重。这套打分只决定“优先把哪些候选放进验证树”；入选节点仍由完整目标模型执行标准验证，因此不会改变最终目标分布。
 
 难点是专家路由依赖目标模型各层隐藏状态，在真正运行 target 前并不完全已知。因此需要轻量 expert predictor，并且预测误差也要进入评估：预测器太重会吞掉收益，预测不准则无法降低真实专家并集。
 
@@ -292,15 +298,15 @@ drafter latency
 一次 MoE 验证可以粗略拆成：
 
 $$
-T_{verify}^{moe}=
-T_{attn}+T_{route}+T_{dispatch}+T_{grouped\ GEMM}+T_{combine}+T_{sample}
+T_{\text{verify}}^{\text{moe}}=
+T_{\text{attn}}+T_{\text{route}}+T_{\text{dispatch}}+T_{\text{grouped GEMM}}+T_{\text{combine}}+T_{\text{sample}}
 $$
 
 其中：
 
-- $$T_{route}$$ 受验证 token 数影响；
-- $$T_{dispatch}$$ 和 $$T_{combine}$$ 受 assignment 数、消息大小、跨节点路径和 collective 实现影响；
-- $$T_{grouped\ GEMM}$$ 受 unique experts、每专家 token 数和负载倾斜影响；
+- $$T_{\text{route}}$$ 受验证 token 数影响；
+- $$T_{\text{dispatch}}$$ 和 $$T_{\text{combine}}$$ 受 assignment 数、消息大小、跨节点路径和 collective 实现影响；
+- $$T_{\text{grouped GEMM}}$$ 受 unique experts、每专家 token 数和负载倾斜影响；
 - 整层延迟往往由最慢 rank 决定。
 
 候选树可能让某些专家形成更大的局部 batch，提高 GEMM 效率；也可能把 token 稀疏地摊到许多专家，使每组矩阵都太小。这说明“更多并行 token”既可能改善 kernel shape，也可能破坏权重复用，必须 profile 才能判断净效应。
@@ -391,11 +397,11 @@ cross-node assignment ratio
 可以定义专家复用率：
 
 $$
-Reuse=1-\frac{|\bigcup_i\mathcal{E}(x_i)|}
-{\sum_i|\mathcal{E}(x_i)|}
+\text{Reuse}=1-\frac{\lvert\bigcup_i\mathcal{E}(x_i)\rvert}
+{\sum_i\lvert\mathcal{E}(x_i)\rvert}
 $$
 
-它不是跨模型通用的性能指标，但在 top-$$r$$ 固定时，能帮助比较两种候选树是否把 assignment 集中在更小的专家集合中。
+当 $$m$$ 个验证 token 各自选出 $$r$$ 个专家且互不重叠时，$$\text{Reuse}=0$$；若全部命中同一组 $$r$$ 个专家，则达到上限 $$1-1/m$$（如前文 4 候选、8 次路由落入 5 个专家的例子，$$\text{Reuse}=1-5/8=37.5\%$$）。它不是跨模型通用的绝对指标，但在 top-$$r$$ 固定时，能直观比较两种候选树把路由集中在少数专家上的程度。
 
 ### 最后拆解系统时间
 
@@ -429,7 +435,7 @@ MoE 推测解码对工作负载尤其敏感。至少要覆盖：
 | expert placement | 改变热点与 straggler 所在位置 |
 | 精度与 kernel | 改变 target 和 drafter 的算力/带宽平衡 |
 
-报告均值之外，还应提供 P50/P95/P99 TPOT 和每请求效用分布。静态 $$K$$ 可能让一部分请求大幅加速、另一部分请求明显减速，均值无法表达这种风险。
+报告均值之外，还应提供 P50/P95/P99 TPOT（每输出 token 耗时）和每请求效用分布。静态 $$K$$ 可能让一部分请求大幅加速、另一部分请求明显减速，均值无法表达这种风险。
 
 ## 如何阅读论文中的性能数字
 
@@ -457,7 +463,8 @@ MoE 推测解码对工作负载尤其敏感。至少要覆盖：
 | --- | --- | --- |
 | 接受率高但速度下降 | unique experts、verify latency、draft latency | 减小树宽，启用效用控制，检查专家散射 |
 | 单卡加速、EP 变慢 | dispatch/combine、跨节点 assignment、rank imbalance | 调 A2A 后端和 expert placement |
-| 低并发变慢、高并发正常 | 每专家 token 数、权重复用、kernel shape | 按并发动态开关 speculation |
+| 低并发加速、高并发变慢 | 每专家 token 数、GEMM 利用率、A2A 流量 | 高并发时缩短 $$K$$ 或动态关闭 speculation |
+| 极低并发反而变慢、中并发正常 | 单轮 unique experts 膨胀倍数、权重复用率 | 控制树宽或改用成本感知树选择以抑制散射 |
 | 第一层候选好、深层差 | acceptance by depth、drafter 自回归误差 | 缩短 depth 或改进多步 drafter |
 | candidate 数增加但专家并集不变 | grouped GEMM 与 attention 时间 | 可能还有扩大 tree 的空间 |
 | 专家预算很快但质量波动 | logits divergence、任务分桶准确率 | 放宽预算或只在容许近似的流量启用 |
