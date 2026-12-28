@@ -6,6 +6,7 @@ date: 2026-07-21
 last_modified_at: 2026-12-08
 author: iStar
 catalog: true
+mathjax: false
 series: model-serving-agents
 series_order: 50
 technology_year: 2024

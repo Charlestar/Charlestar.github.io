@@ -12,12 +12,11 @@ layout: default
         <a class="series-hero-link" href="{{ '/series/' | relative_url }}#{{ page.series }}">系列 · {{ series_meta.title }}</a>
       {% endif %}
       {% if page.tags %}
-      <div class="tag-row" aria-label="文章标签">
+      <nav class="tag-row" aria-label="文章标签">
         {% for tag in page.tags limit: 4 %}
-        {% assign tag_anchor = tag | normalize_whitespace | replace: ' ', '-' %}
-        <a class="tag-chip" href="{{ '/tags/' | relative_url }}#{{ tag_anchor | url_encode }}">{{ tag }}</a>
+        <a class="tag-chip" href="{% include tag-url.html tag=tag %}">{{ tag }}</a>
         {% endfor %}
-      </div>
+      </nav>
       {% endif %}
       <h1>{{ page.title }}</h1>
       {% if page.subtitle %}<p class="post-deck">{{ page.subtitle }}</p>{% endif %}
@@ -30,7 +29,7 @@ layout: default
         <time datetime="{{ page.last_modified_at | date_to_xmlschema }}">校订于 {{ page.last_modified_at | date: '%Y 年 %-m 月 %-d 日' }}</time>
         {% endif %}
         <span aria-hidden="true">·</span>
-        <span data-reading-time>约 1 分钟阅读</span>
+        <span data-reading-time>约 {{ page.reading_time_minutes | default: 1 }} 分钟阅读</span>
       </div>
     </div>
   </header>
@@ -71,6 +70,7 @@ layout: default
         </div>
         <div class="action-buttons">
           <button class="button button-secondary" type="button" data-copy-link>复制链接</button>
+          <span class="sr-only" aria-live="polite" data-copy-link-status></span>
           <a class="button button-primary" href="https://x.com/intent/post?url={{ page.url | absolute_url | url_encode }}&text={{ page.title | url_encode }}" target="_blank" rel="noopener noreferrer">分享到 X</a>
         </div>
       </section>
@@ -111,13 +111,12 @@ layout: default
 
       {% if page.tags and page.tags.size > 0 %}
         {% assign primary_tag = page.tags | first %}
-        {% assign primary_tag_anchor = primary_tag | normalize_whitespace | replace: ' ', '-' %}
         {% assign related_posts = site.tags[primary_tag] %}
         {% if related_posts.size > 1 %}
         <section class="related-section">
           <div class="section-heading compact-heading">
             <div><p class="eyebrow">Keep exploring</p><h2>继续阅读</h2></div>
-            <a href="{{ '/tags/' | relative_url }}#{{ primary_tag_anchor | url_encode }}">更多 {{ primary_tag }} →</a>
+            <a href="{% include tag-url.html tag=primary_tag %}">更多 {{ primary_tag }} →</a>
           </div>
           <div class="related-grid">
             {% assign shown = 0 %}
@@ -137,28 +136,27 @@ layout: default
       {% endif %}
 
       {% if site.giscus.enable %}
-      <section class="comments" aria-label="评论">
-        <script src="https://giscus.app/client.js"
-          data-repo="{{ site.giscus.repo }}"
-          data-repo-id="{{ site.giscus.repo-id }}"
-          data-category="{{ site.giscus.category }}"
-          data-category-id="{{ site.giscus.category-id }}"
-          data-mapping="{{ site.giscus.mapping }}"
-          data-strict="{{ site.giscus.strict }}"
-          data-reactions-enabled="{{ site.giscus.reactions-enabled }}"
-          data-emit-metadata="{{ site.giscus.emit-metadata }}"
-          data-input-position="{{ site.giscus.input-position }}"
-          data-theme="preferred_color_scheme"
-          data-lang="{{ site.giscus.lang }}"
-          data-loading="{{ site.giscus.loading }}"
-          crossorigin="anonymous"
-          async></script>
+      <section
+        class="comments"
+        aria-label="评论"
+        data-giscus
+        data-repo="{{ site.giscus.repo }}"
+        data-repo-id="{{ site.giscus.repo-id }}"
+        data-category="{{ site.giscus.category }}"
+        data-category-id="{{ site.giscus.category-id }}"
+        data-mapping="{{ site.giscus.mapping }}"
+        data-strict="{{ site.giscus.strict }}"
+        data-reactions-enabled="{{ site.giscus.reactions-enabled }}"
+        data-emit-metadata="{{ site.giscus.emit-metadata }}"
+        data-input-position="{{ site.giscus.input-position }}"
+        data-lang="{{ site.giscus.lang }}"
+        data-loading="{{ site.giscus.loading }}">
       </section>
       {% endif %}
     </div>
 
     {% if page.catalog %}
-    <aside class="desktop-toc">
+    <aside class="desktop-toc" aria-label="文章目录侧栏">
       <div class="toc-sticky">
         <p class="toc-title">本文目录</p>
         <nav class="toc-list" data-toc aria-label="文章目录"></nav>

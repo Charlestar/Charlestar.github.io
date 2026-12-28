@@ -184,7 +184,7 @@ $$
 
 如果 MLP 使用 SwiGLU，gate/up 两个 projections 通常一起按 output features 切分；每个 rank 本地做 `SiLU(gate_r) * up_r`，再把结果交给 row-parallel down projection。只要 gated operands 使用相同 shard ownership，仍不需要在激活中间 AllGather。
 
-## Backward 中 Collective 出现在哪里：$$f$$ 与 $$g$$ 共轭算子
+## Backward 中 Collective 出现在哪里：f 与 g 共轭算子
 
 Row-parallel forward 用 AllReduce 把各卡的局部输出相加得到 $$Y=\sum_{r=1}^p Y_r$$。进入 Backward 时，因为 $$Y$$ 是各 $$Y_r$$ 的直接求和，$$\partial L/\partial Y_r = \partial L/\partial Y$$，所以每张卡拿到 replicated 的 $$\partial L/\partial Y$$ 后，**不需要通信**就能直接算出本地的权重梯度 $$\partial L/\partial B_r = H_r^T (\partial L/\partial Y)$$ 以及沿特征维分片的激活梯度 $$\partial L/\partial H_r = (\partial L/\partial Y) B_r^T$$。
 

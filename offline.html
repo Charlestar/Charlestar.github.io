@@ -3,6 +3,8 @@ layout: default
 title: 暂时离线
 description: 网络连接似乎中断了。
 permalink: /offline.html
+noindex: true
+sitemap: false
 ---
 <section class="error-page">
   <div class="error-glow" aria-hidden="true"></div>
@@ -10,7 +12,7 @@ permalink: /offline.html
   <h1>网络暂时开了个小差。</h1>
   <p>请检查网络后重试；已经访问过的内容可能仍可离线阅读。</p>
   <div class="error-actions">
-    <button class="button button-primary" type="button" onclick="location.reload()">重新加载</button>
+    <button class="button button-primary" type="button" data-reload>重新加载</button>
     <a class="button button-ghost" href="{{ '/' | relative_url }}">返回首页</a>
   </div>
 </section>

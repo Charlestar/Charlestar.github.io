@@ -39,6 +39,8 @@ node_modules/
 
 # Build artifacts
 .jekyll-metadata
+.jekyll-cache/
 .bundle/
 .tmp-jekyll-bundle/
 vendor/
+.agents/

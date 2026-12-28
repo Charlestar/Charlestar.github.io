@@ -1,0 +1,41 @@
+---
+title: 文章归档
+layout: default
+description: 按年份时间线浏览全部技术文章。
+permalink: /archive/
+---
+{% assign posts_by_year = site.posts | group_by_exp: "post", "post.date | date: '%Y'" %}
+<header class="page-hero archive-hero">
+  <div class="shell narrow-shell">
+    <p class="eyebrow">Chronological index</p>
+    <h1>文章归档</h1>
+    <p class="hero-summary">共 {{ site.posts.size }} 篇技术文章，按发布年份索引，方便快速回溯完整写作脉络。</p>
+  </div>
+</header>
+
+<div class="shell narrow-shell topics-page archive-page">
+  <nav class="tag-cloud" aria-label="按年份跳转">
+    {% for group in posts_by_year %}
+    <a href="#year-{{ group.name }}"><span>{{ group.name }}</span><small>{{ group.items.size }} 篇</small></a>
+    {% endfor %}
+  </nav>
+
+  <div class="topic-groups">
+    {% for group in posts_by_year %}
+    <section class="topic-group" id="year-{{ group.name }}">
+      <div class="topic-group-heading">
+        <h2>{{ group.name }}</h2><span>{{ group.items.size }} 篇</span>
+      </div>
+      <div class="topic-posts">
+        {% for post in group.items %}
+        <a href="{{ post.url | relative_url }}">
+          <time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: '%m.%d' }}</time>
+          <span>{{ post.title }}</span>
+          <b aria-hidden="true">→</b>
+        </a>
+        {% endfor %}
+      </div>
+    </section>
+    {% endfor %}
+  </div>
+</div>

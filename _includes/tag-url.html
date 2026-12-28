@@ -1,0 +1,1 @@
+{%- assign _tag_anchor = include.tag | normalize_whitespace | replace: ' ', '-' -%}{{ '/tags/' | relative_url }}#{{ _tag_anchor | url_encode }}

@@ -2,7 +2,6 @@
 title: Charlestar
 SEOTitle: 子辰的技术笔记 | AI Infra 与大模型推理
 description: 深入拆解大模型推理系统、GPU 优化与云原生工程实践。
-keyword: AI Infra,LLM 推理,vLLM,SGLang,FlashInfer,CUDA,云原生
 url: https://charlestar.github.io
 baseurl: ""
 lang: zh-CN
@@ -11,24 +10,29 @@ timezone: Asia/Shanghai
 author:
   name: 子辰
   handle: Charlestar
+  alternate_name: iStar
   email: charlestarzhang@gmail.com
 
 github_username: Charlestar
 twitter_username: Charles03838116
-github_repo: https://github.com/Charlestar/Charlestar.github.io
 
 # Content
 permalink: pretty
 paginate: 10
 paginate_path: /page:num/
-featured-tags: true
-featured-condition-size: 0
 
 # Build
 plugins:
   - jekyll-paginate
   - jekyll-sitemap
   - jekyll-feed
+
+feed:
+  excerpt_only: true
+
+sass:
+  style: compressed
+  sourcemap: never
 
 markdown: kramdown
 highlighter: rouge
@@ -50,8 +54,8 @@ giscus:
   repo-id: MDEwOlJlcG9zaXRvcnkyMzg0NzE4OTU=
   category: Announcements
   category-id: DIC_kwDODjbK184C9GBS
-  mapping: og:title
-  strict: "0"
+  mapping: pathname
+  strict: "1"
   reactions-enabled: "1"
   emit-metadata: "0"
   input-position: bottom
@@ -61,11 +65,18 @@ giscus:
 pwa:
   enabled: true
   theme_color: "#0f766e"
+  theme_color_dark: "#0c1412"
 
 exclude:
   - README.md
   - LICENSE
   - Gemfile
   - Gemfile.lock
+  - package.json
+  - package-lock.json
+  - node_modules
   - vendor
   - scripts
+  - .agents
+  - .ruby-version
+  - .node-version

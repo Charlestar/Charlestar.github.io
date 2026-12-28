@@ -178,12 +178,18 @@ for (const name of posts) {
     if (heading[1].length === 1) {
       errors.push(`${name}:${index + 1}: H1 duplicates the layout-rendered title`);
     }
+    if (heading[2].includes('$$')) {
+      errors.push(`${name}:${index + 1}: avoid $$ math delimiters in headings (breaks TOC and URL anchors); use plain Unicode`);
+    }
     const key = heading[2].replace(/[`*_]/g, '').trim().toLowerCase();
     if (headings.has(key)) {
       errors.push(`${name}:${index + 1}: duplicate heading "${heading[2]}"`);
     } else {
       headings.set(key, index + 1);
     }
+  }
+  if (/<\/script/i.test(front)) {
+    errors.push(`${name}: front matter must not contain literal </script`);
   }
   if (fenceMarker) errors.push(`${name}: unclosed fenced code block`);
   if (displayMathStart !== null) errors.push(`${name}:${displayMathStart}: unclosed $$ display math block`);

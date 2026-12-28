@@ -1,0 +1,92 @@
+// Print stylesheet — hide interactive chrome and ensure crisp light-background contrast
+
+@media print {
+  .site-header,
+  .site-footer,
+  .reading-progress,
+  .desktop-toc,
+  .mobile-toc,
+  .article-actions,
+  .comments,
+  .series-context,
+  .post-pager,
+  .related-section,
+  .back-link,
+  .code-actions,
+  .hero-orbit,
+  .skip-link,
+  .back-to-top,
+  .search-modal,
+  .image-lightbox,
+  .heading-anchor {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff;
+    color: #000000;
+  }
+
+  .post-hero {
+    padding: 24px 0;
+    background: #ffffff;
+    color: #000000;
+    border-bottom: 1px solid #cccccc;
+  }
+
+  .post-hero h1,
+  .post-deck,
+  .post-byline {
+    color: #000000;
+  }
+
+  .series-hero-link,
+  .tag-chip {
+    border-color: #666666;
+    color: #111111;
+    background: transparent;
+  }
+
+  .article-grid {
+    display: block;
+    padding: 24px 0;
+  }
+
+  .prose {
+    color: #111111;
+  }
+
+  .table-wrap {
+    overflow: visible;
+    border-color: #bbbbbb;
+  }
+
+  .code-block,
+  .prose pre {
+    background: #f6f8f7;
+    color: #111111;
+    border-color: #cccccc;
+    box-shadow: none;
+  }
+
+  .code-header {
+    background: #ecefed;
+    border-bottom-color: #cccccc;
+  }
+
+  .code-language {
+    color: #222222;
+  }
+
+  .code-block.is-folded pre {
+    max-height: none;
+    overflow: visible;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .prose pre code,
+  .highlight span {
+    color: #111111 !important;
+  }
+}

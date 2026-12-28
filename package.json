@@ -1,0 +1,17 @@
+{
+  "name": "charlestar-blog",
+  "private": true,
+  "description": "Build-time KaTeX math pre-rendering and site verification tooling for Charlestar.github.io",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "audit": "node scripts/audit-posts.mjs && node scripts/reviews/check-coverage.mjs && node scripts/reviews/run-examples.mjs",
+    "prerender:math": "node scripts/prerender-math.mjs",
+    "validate": "node scripts/validate-site.mjs"
+  },
+  "devDependencies": {
+    "katex": "^0.19.4"
+  }
+}

@@ -7,7 +7,7 @@ require "cgi"
 require "kramdown"
 require "kramdown-parser-gfm"
 
-config = Jekyll.configuration("destination" => ARGV.fetch(0, "_site"))
+config = Jekyll.configuration("destination" => ARGV.fetch(0, "_site"), "disable_disk_cache" => true)
 site = Jekyll::Site.new(config)
 site.reset
 site.read

@@ -1,64 +1,164 @@
+{%- assign build_ver = site.time | date: '%s' -%}
+{%- assign meta_description = page.description | default: page.subtitle | default: site.description | strip_html | normalize_whitespace -%}
+{%- assign canonical_url = page.url | replace: 'index.html', '' | absolute_url -%}
+{%- assign og_image = page.image | default: '/img/og-default.jpg' | absolute_url -%}
+{%- if paginator and paginator.page > 1 -%}
+  {%- assign doc_title = '第 ' | append: paginator.page | append: ' 页 · ' | append: site.SEOTitle -%}
+  {%- assign og_title = doc_title -%}
+{%- elsif page.title -%}
+  {%- assign doc_title = page.title | append: ' · ' | append: site.title -%}
+  {%- assign og_title = page.title -%}
+{%- else -%}
+  {%- assign doc_title = site.SEOTitle -%}
+  {%- assign og_title = site.SEOTitle -%}
+{%- endif -%}
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="{{ site.pwa.theme_color }}">
-  <meta name="generator" content="Jekyll {{ jekyll.version }}">
+  <meta name="theme-color" content="{{ site.pwa.theme_color }}" data-light="{{ site.pwa.theme_color }}" data-dark="{{ site.pwa.theme_color_dark | default: '#0c1412' }}">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  {% if page.layout == 'post' and site.giscus.enable %}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://giscus.app; style-src 'self' 'unsafe-inline' https://giscus.app; img-src 'self' data: https:; font-src 'self' data:; frame-src https://giscus.app; connect-src 'self' https://giscus.app; object-src 'none'; base-uri 'self'; form-action 'self'">
+  {% else %}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'">
+  {% endif %}
 
-  {% assign meta_description = page.description | default: page.subtitle | default: site.description %}
-  {% assign canonical_url = page.url | replace: 'index.html', '' | absolute_url %}
-  <title>{% if page.title %}{{ page.title }} · {{ site.title }}{% else %}{{ site.SEOTitle }}{% endif %}</title>
-  <meta name="description" content="{{ meta_description | strip_html | normalize_whitespace | escape }}">
-  <meta name="keywords" content="{% if page.tags %}{{ page.tags | join: ',' }},{{ site.keyword }}{% else %}{{ site.keyword }}{% endif %}">
+  <title>{{ doc_title | escape }}</title>
+  <meta name="description" content="{{ meta_description | escape }}">
+  {% if page.noindex %}
+  <meta name="robots" content="noindex, nofollow">
+  {% elsif paginator and paginator.page > 1 %}
+  <meta name="robots" content="noindex, follow">
   <link rel="canonical" href="{{ canonical_url }}">
-  <link rel="alternate" type="application/atom+xml" title="{{ site.title }}" href="{{ '/feed.xml' | absolute_url }}">
+  {% else %}
+  <link rel="canonical" href="{{ canonical_url }}">
+  {% endif %}
+  {% if paginator %}
+    {% if paginator.previous_page %}<link rel="prev" href="{{ paginator.previous_page_path | replace: 'index.html', '' | absolute_url }}">{% endif %}
+    {% if paginator.next_page %}<link rel="next" href="{{ paginator.next_page_path | replace: 'index.html', '' | absolute_url }}">{% endif %}
+  {% endif %}
+  <link rel="alternate" type="application/atom+xml" title="{{ site.title | escape }}" href="{{ '/feed.xml' | absolute_url }}">
 
   <meta property="og:locale" content="zh_CN">
-  <meta property="og:site_name" content="{{ site.title }}">
+  <meta property="og:site_name" content="{{ site.title | escape }}">
   <meta property="og:type" content="{% if page.layout == 'post' %}article{% else %}website{% endif %}">
-  <meta property="og:title" content="{% if page.title %}{{ page.title }}{% else %}{{ site.SEOTitle }}{% endif %}">
-  <meta property="og:description" content="{{ meta_description | strip_html | normalize_whitespace | escape }}">
+  <meta property="og:title" content="{{ og_title | escape }}">
+  <meta property="og:description" content="{{ meta_description | escape }}">
   <meta property="og:url" content="{{ canonical_url }}">
-  <meta property="og:image" content="{{ '/img/og-default.png' | absolute_url }}">
+  <meta property="og:image" content="{{ og_image }}">
+  {% unless page.image %}
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{{ site.SEOTitle | escape }}">
+  {% endunless %}
   {% if page.layout == 'post' %}
   <meta property="article:published_time" content="{{ page.date | date_to_xmlschema }}">
+  <meta property="article:modified_time" content="{{ page.last_modified_at | default: page.date | date_to_xmlschema }}">
   {% for tag in page.tags %}<meta property="article:tag" content="{{ tag | escape }}">{% endfor %}
   {% endif %}
 
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="{% if page.title %}{{ page.title }}{% else %}{{ site.SEOTitle }}{% endif %}">
-  <meta name="twitter:description" content="{{ meta_description | strip_html | normalize_whitespace | escape }}">
-  <meta name="twitter:image" content="{{ '/img/og-default.png' | absolute_url }}">
+  {% if site.twitter_username %}
+  <meta name="twitter:site" content="@{{ site.twitter_username }}">
+  <meta name="twitter:creator" content="@{{ site.twitter_username }}">
+  {% endif %}
+  <meta name="twitter:title" content="{{ og_title | escape }}">
+  <meta name="twitter:description" content="{{ meta_description | escape }}">
+  <meta name="twitter:image" content="{{ og_image }}">
 
+  {% if site.pwa.enabled %}
   <link rel="manifest" href="{{ '/pwa/manifest.json' | relative_url }}">
-  <link rel="icon" href="{{ '/img/favicon.ico' | relative_url }}" sizes="any">
-  <link rel="apple-touch-icon" href="{{ '/img/main-icon.png' | relative_url }}">
-  <link rel="stylesheet" href="{{ '/css/main.css' | relative_url }}">
+  {% endif %}
+  <link rel="icon" href="{{ '/img/favicon.svg' | relative_url }}" type="image/svg+xml">
+  <link rel="icon" href="{{ '/img/favicon.ico' | relative_url }}" sizes="48x48">
+  <link rel="apple-touch-icon" href="{{ '/img/apple-touch-icon.png' | relative_url }}" sizes="180x180">
+  <link rel="stylesheet" href="{{ '/css/main.css' | relative_url }}?v={{ build_ver }}">
+  {% if page.mathjax %}
+  <link rel="stylesheet" href="{{ '/assets/katex/katex.min.css' | relative_url }}?v={{ build_ver }}">
+  {% endif %}
+  <script src="{{ '/js/theme-init.js' | relative_url }}?v={{ build_ver }}"></script>
 
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem('theme');
-        var theme = saved || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.dataset.theme = theme;
-      } catch (_) {}
-      document.documentElement.classList.add('js');
-    })();
-  </script>
-
+  {% unless page.noindex or (paginator and paginator.page > 1) %}
+    {% if page.layout == 'post' %}
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "{% if page.layout == 'post' %}BlogPosting{% else %}WebSite{% endif %}",
-    "name": {{ page.title | default: site.title | jsonify }},
-    "headline": {{ page.title | default: site.SEOTitle | jsonify }},
-    "description": {{ meta_description | strip_html | normalize_whitespace | jsonify }},
-    "url": {{ canonical_url | jsonify }},
-    "inLanguage": "zh-CN"{% if page.layout == 'post' %},
-    "datePublished": {{ page.date | date_to_xmlschema | jsonify }},
-    "dateModified": {{ page.last_modified_at | default: page.date | date_to_xmlschema | jsonify }},
-    "author": {"@type": "Person", "name": {{ page.author | default: site.author.name | jsonify }}}
-    {% endif %}
+    "@type": "BlogPosting",
+    "headline": {{ page.title | jsonify | replace: "</", "<\\/" }},
+    "description": {{ meta_description | jsonify | replace: "</", "<\\/" }},
+    "url": {{ canonical_url | jsonify | replace: "</", "<\\/" }},
+    "mainEntityOfPage": {
+      "@type": "WebPage",
+      "@id": {{ canonical_url | jsonify | replace: "</", "<\\/" }}
+    },
+    "image": {{ og_image | jsonify | replace: "</", "<\\/" }},
+    "inLanguage": "zh-CN",
+    "datePublished": {{ page.date | date_to_xmlschema | jsonify | replace: "</", "<\\/" }},
+    "dateModified": {{ page.last_modified_at | default: page.date | date_to_xmlschema | jsonify | replace: "</", "<\\/" }},
+    "keywords": {{ page.tags | jsonify | replace: "</", "<\\/" }},
+    "author": {
+      "@type": "Person",
+      "name": {{ site.author.name | jsonify | replace: "</", "<\\/" }},
+      "alternateName": {{ page.author | default: site.author.alternate_name | jsonify | replace: "</", "<\\/" }},
+      "url": {{ '/about/' | absolute_url | jsonify | replace: "</", "<\\/" }}
+    },
+    "publisher": {
+      "@type": "Person",
+      "name": {{ site.author.name | jsonify | replace: "</", "<\\/" }},
+      "url": {{ '/' | absolute_url | jsonify | replace: "</", "<\\/" }}
+    }
   }
   </script>
+    {% elsif page.url == '/' %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": {{ site.title | jsonify | replace: "</", "<\\/" }},
+    "alternateName": {{ site.SEOTitle | jsonify | replace: "</", "<\\/" }},
+    "description": {{ meta_description | jsonify | replace: "</", "<\\/" }},
+    "url": {{ canonical_url | jsonify | replace: "</", "<\\/" }},
+    "inLanguage": "zh-CN",
+    "potentialAction": {
+      "@type": "SearchAction",
+      "target": "{{ '/' | absolute_url }}?q={search_term_string}",
+      "query-input": "required name=search_term_string"
+    }
+  }
+  </script>
+    {% elsif page.url == '/about/' %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "ProfilePage",
+    "name": {{ doc_title | jsonify | replace: "</", "<\\/" }},
+    "description": {{ meta_description | jsonify | replace: "</", "<\\/" }},
+    "url": {{ canonical_url | jsonify | replace: "</", "<\\/" }},
+    "inLanguage": "zh-CN",
+    "mainEntity": {
+      "@type": "Person",
+      "name": {{ site.author.name | jsonify | replace: "</", "<\\/" }},
+      "alternateName": {{ site.author.alternate_name | jsonify | replace: "</", "<\\/" }},
+      "url": {{ canonical_url | jsonify | replace: "</", "<\\/" }},
+      "sameAs": [
+        {{ 'https://github.com/' | append: site.github_username | jsonify | replace: "</", "<\\/" }}{% if site.twitter_username %},
+        {{ 'https://x.com/' | append: site.twitter_username | jsonify | replace: "</", "<\\/" }}{% endif %}
+      ]
+    }
+  }
+  </script>
+    {% else %}
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "CollectionPage",
+    "name": {{ page.title | default: site.title | jsonify | replace: "</", "<\\/" }},
+    "description": {{ meta_description | jsonify | replace: "</", "<\\/" }},
+    "url": {{ canonical_url | jsonify | replace: "</", "<\\/" }},
+    "inLanguage": "zh-CN"
+  }
+  </script>
+    {% endif %}
+  {% endunless %}
 </head>

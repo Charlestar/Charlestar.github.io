@@ -9,52 +9,65 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Configure Pages
         id: pages
-        uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@v6
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "3.3"
+          ruby-version: "3.4"
           bundler-cache: true
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
       - name: Set up Python for article example checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Audit post content
+      - name: Install Node build dependencies
+        run: npm ci
+      - name: Audit post content and runnable examples
         run: |
           node scripts/audit-posts.mjs
           node scripts/reviews/check-coverage.mjs
           node scripts/reviews/run-examples.mjs
           python scripts/reviews/full-agent-examples.py
+          python -B scripts/quantization-acceptance.py --self-test
       - name: Build site
         env:
           JEKYLL_ENV: production
         run: bundle exec jekyll build --baseurl "${{ steps.pages.outputs.base_path }}"
-      - name: Validate generated pages and math
-        run: |
-          node scripts/validate-site.mjs
-          bundle exec ruby scripts/validate-math.rb
+      - name: Validate native Kramdown math before pre-rendering
+        run: bundle exec ruby scripts/validate-math.rb
+      - name: Pre-render math with KaTeX
+        run: node scripts/prerender-math.mjs
+      - name: Validate generated site
+        run: node scripts/validate-site.mjs
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
   deploy:
     if: github.event_name != 'pull_request'
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -63,4 +76,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

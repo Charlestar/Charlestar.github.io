@@ -12,7 +12,7 @@ permalink: /series/
   </div>
 </header>
 
-<main class="shell series-page">
+<div class="shell series-page">
   <nav class="series-index" aria-label="技术系列索引">
     {% for series in site.data.series %}
       {% assign series_posts = site.posts | where: "series", series.id %}
@@ -44,7 +44,7 @@ permalink: /series/
             <a href="{{ post.url | relative_url }}">
               <div class="series-step">
                 <span>{{ forloop.index | prepend: '0' | slice: -2, 2 }}</span>
-                {% if post.technology_year %}<time>{{ post.technology_year }}</time>{% endif %}
+                {% if post.technology_year %}<time datetime="{{ post.technology_year }}">{{ post.technology_year }}</time>{% endif %}
               </div>
               <div>
                 <h3>{{ post.title }}</h3>
@@ -61,4 +61,4 @@ permalink: /series/
       </section>
     {% endfor %}
   </div>
-</main>
+</div>

@@ -1,20 +1,64 @@
+{%- assign build_ver = site.time | date: '%s' -%}
 <!doctype html>
 <html lang="{{ site.lang | default: 'zh-CN' }}">
   {% include head.html %}
   <body class="layout-{{ page.layout | default: 'default' }}">
     <a class="skip-link" href="#main-content">跳到正文</a>
+    {% if page.layout == 'post' %}
     <div class="reading-progress" aria-hidden="true"></div>
+    {% endif %}
     {% include nav.html %}
     <main id="main-content">
       {{ content }}
     </main>
     {% include footer.html %}
-    <script src="{{ '/js/main.js' | relative_url }}" defer></script>
-    {% if page.mathjax %}
-    <script>
-      window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']] }, svg: { fontCache: 'global' } };
-    </script>
-    <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js" async></script>
+
+    <button class="back-to-top" type="button" data-back-to-top aria-label="回到顶部" hidden>
+      <span aria-hidden="true">↑</span>
+    </button>
+
+    <dialog class="search-modal" id="search-dialog" aria-labelledby="search-dialog-title">
+      <div class="search-modal-surface">
+        <div class="search-modal-header">
+          <h2 class="sr-only" id="search-dialog-title">全站文章搜索</h2>
+          <span class="search-modal-icon" aria-hidden="true">⌕</span>
+          <input
+            id="modal-search-input"
+            type="search"
+            placeholder="搜索标题、副标题、系列或主题（支持多词空格分隔）"
+            autocomplete="off"
+            role="combobox"
+            aria-expanded="false"
+            aria-autocomplete="list"
+            aria-controls="modal-search-results">
+          <button class="search-modal-close" type="button" data-close-search aria-label="关闭搜索">ESC</button>
+        </div>
+        <div class="search-modal-body">
+          <div class="search-results-list" id="modal-search-results" role="listbox" aria-label="搜索结果" hidden></div>
+          <p class="search-status" id="modal-search-status" role="status" aria-live="polite">输入关键词开始检索全部 {{ site.posts.size }} 篇文章</p>
+        </div>
+        <div class="search-modal-footer" aria-hidden="true">
+          <span>↑↓ 选择</span>
+          <span>↵ 打开</span>
+          <span>ESC 关闭</span>
+        </div>
+      </div>
+    </dialog>
+
+    {% if page.layout == 'post' %}
+    <dialog class="image-lightbox" id="image-lightbox" aria-label="图片放大预览">
+      <button class="lightbox-close" type="button" data-close-lightbox aria-label="关闭图片预览">✕</button>
+      <figure class="lightbox-figure">
+        <img id="lightbox-img" alt="">
+        <figcaption id="lightbox-caption"></figcaption>
+      </figure>
+    </dialog>
     {% endif %}
+
+    <script
+      src="{{ '/js/main.js' | relative_url }}?v={{ build_ver }}"
+      data-search-url="{{ '/search.json' | relative_url }}?v={{ build_ver }}"
+      {% if site.pwa.enabled %}data-sw="{{ '/sw.js' | relative_url }}"{% endif %}
+      defer></script>
   </body>
 </html>
