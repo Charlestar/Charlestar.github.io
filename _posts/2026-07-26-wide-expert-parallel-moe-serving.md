@@ -13,7 +13,7 @@ mathjax: true
 tags: [MoE, 专家并行, 分布式推理]
 ---
 
-常规 Expert Parallel 可能只在单台 8-GPU 节点内分配 experts。随着 MoE 总参数、expert 数和在线吞吐增长，EP group 会扩展到多个节点、几十甚至上百张 GPU。这里把这种大规模、跨节点的 Expert Parallel 部署称为 **Wide EP**。
+常规 [Expert Parallel]({% post_url 2026-07-17-expert-parallel-moe-token-dispatch %}) 可能只在单台 8-GPU 节点内分配 experts。随着 MoE 总参数、expert 数和在线吞吐增长，EP group 会扩展到多个节点、几十甚至上百张 GPU。这里把这种大规模、跨节点的 Expert Parallel 部署称为 **Wide EP**。
 
 Wide EP 不是简单把 `expert_parallel_size` 从 8 改成 64。EP domain 变宽后，一个模型实例内部同时出现两种看似矛盾的执行方式：
 
@@ -24,15 +24,15 @@ Wide EP 不是简单把 `expert_parallel_size` 从 8 改成 64。EP domain 变�
 
 ## 为什么要把 EP 做宽
 
-先从显存看。模型有 $E$ 个逻辑 routed experts，额外复制 $R$ 个冗余 experts，EP size 为 $P_e$。均匀放置时每 rank 保存：
+先从显存看。模型有 $$E$$ 个逻辑 routed experts，额外复制 $$R$$ 个冗余 experts，EP size 为 $$P_e$$。均匀放置时每 rank 保存：
 
 $$
 E_{local}=\frac{E+R}{P_e}
 $$
 
-个物理 experts，前提是 $E+R$ 能被 $P_e$ 整除；否则需要显式的 uneven placement 或调整副本数/EP width。扩大 $P_e$ 可以让每张 GPU 只保存少量 expert 权重，为 KV Cache、通信 buffer 和更大 batch 留出空间。
+个物理 experts，前提是 $$E+R$$ 能被 $$P_e$$ 整除；否则需要显式的 uneven placement 或调整副本数/EP width。扩大 $$P_e$$ 可以让每张 GPU 只保存少量 expert 权重，为 KV Cache、通信 buffer 和更大 batch 留出空间。
 
-但 Wide EP 的价值不只在容量。每个 logical expert 可以从整个 EP group 聚合 token。假设每 rank 进入一层的 token 数为 $N_r$，Top-$k$ 为 $k$，全局 assignments 为：
+但 Wide EP 的价值不只在容量。每个 logical expert 可以从整个 EP group 聚合 token。假设每 rank 进入一层的 token 数为 $$N_r$$，Top-$$k$$ 为 $$k$$，全局 assignments 为：
 
 $$
 N_a=k\sum_{r=1}^{P_e}N_r
@@ -44,7 +44,7 @@ $$
 \bar n_e=\frac{N_a}{E}
 $$
 
-（若同时引入了 $R$ 个冗余副本，则每个物理专家槽位的平均行数约为 $\frac{N_a}{E+R}$）。EP group 扩大、且线上有足够并发请求填满各 ranks 时，$N_a$ 随总规模同步增长，单 expert 的 GEMM $m$ 维也随之变大。对于细粒度（fine-grained）MoE，单个 expert 矩阵较窄，只有汇聚足够多 token 才能充分喂饱 GPU 算力。
+（若同时引入了 $$R$$ 个冗余副本，则每个物理专家槽位的平均行数约为 $$\frac{N_a}{E+R}$$）。EP group 扩大、且线上有足够并发请求填满各 ranks 时，$$N_a$$ 随总规模同步增长，单 expert 的 GEMM $$m$$ 维也随之变大。对于细粒度（fine-grained）MoE，单个 expert 矩阵较窄，只有汇聚足够多 token 才能充分喂饱 GPU 算力。
 
 DeepSeek 官方推理系统说明把这点概括为：大规模 EP 扩大整体 batch，使每个 expert 获得更有效的矩阵计算形状，同时每张 GPU 只需访问少量 expert weights。
 
@@ -52,7 +52,7 @@ DeepSeek 官方推理系统说明把这点概括为：大规模 EP 扩大整体 
 
 ## 一层里有两套并行布局
 
-以 Attention TP=1、Attention DP=$P_e$ 为例。每个 rank 保存 Attention/shared 权重副本、自己 sequences 的 KV Cache，以及一部分 routed experts。
+以 Attention TP=1、Attention DP=$$P_e$$ 为例。每个 rank 保存 Attention/shared 权重副本、自己 sequences 的 KV Cache，以及一部分 routed experts。
 
 ```text
 Before MoE layer: Attention-DP layout
@@ -98,11 +98,11 @@ $$
 P_e=P_t\times P_d
 $$
 
-其中 $P_t$ 是 Tensor Parallel size，$P_d$ 是 Data Parallel size。启用 EP 后：
+其中 $$P_t$$ 是 Tensor Parallel size，$$P_d$$ 是 Data Parallel size。启用 EP 后：
 
-- expert layers 跨全部 $P_e$ ranks 分片；
-- Attention 在每个 DP replica 内使用 $P_t$-way TP；
-- 当 $P_t=1$ 时，Attention weights 在各 DP ranks 完全复制。
+- expert layers 跨全部 $$P_e$$ ranks 分片；
+- Attention 在每个 DP replica 内使用 $$P_t$$-way TP；
+- 当 $$P_t=1$$ 时，Attention weights 在各 DP ranks 完全复制。
 
 例如 TP=2、DP=4 的 8 GPU 部署：
 
@@ -135,7 +135,7 @@ Attention: TP × CP × DP × PP
 MoE:       ETP × EP × EDP × PP
 ```
 
-两组 mapping 共享同一批物理 ranks，只是在进入不同子层时按各自对应的通信组解释。例如在 64 张卡（PP=1）上，传统映射会让 EP 受限于 DP，而 parallel folding 允许 Attention 使用 TP=4、CP=2、DP=8（$4\times 2\times 8=64$），MoE 则同时折叠为 ETP=1、EP=64、EDP=1（$1\times 64\times 1=64$）。
+两组 mapping 共享同一批物理 ranks，只是在进入不同子层时按各自对应的通信组解释。例如在 64 张卡（PP=1）上，传统映射会让 EP 受限于 DP，而 parallel folding 允许 Attention 使用 TP=4、CP=2、DP=8（$$4\times 2\times 8=64$$），MoE 则同时折叠为 ETP=1、EP=64、EDP=1（$$1\times 64\times 1=64$$）。
 
 Folding 没有消灭 layout conversion，而是让转换变得显式并可优化。设计时要给每个 rank 列出：
 
@@ -191,13 +191,13 @@ $$
 
 Prefill 一次处理大量输入 token，计算以 Attention 和较大 expert GEMM 为主。扩大 EP 有利于聚合 token，但跨节点发送的是每个输入 token 的 hidden state，payload 也很大。
 
-设本轮全局 Prefill 输入总 token 数为 $N$（对应逻辑 assignments 总数 $N_a = Nk$），Attention 数据并行度为 $P_d$，专家并行度为 $P_e$。在不计流水线重叠与热点倾斜的定性分解下，Prefill EP width 的取舍可抽象为：
+设本轮全局 Prefill 输入总 token 数为 $$N$$（对应逻辑 assignments 总数 $$N_a = Nk$$），Attention 数据并行度为 $$P_d$$，专家并行度为 $$P_e$$，物理专家总槽位数为 $$E+R$$。在不计流水线重叠与热点倾斜的定性分解下，Prefill EP width 的取舍可抽象为（其中专家计算耗时同时受单卡总工作量 $$N_a/P_e$$ 与单专家平均 batch 大小 $$N_a/(E+R)$$ 影响）：
 
 $$
 T_{prefill}
 \approx T_{attention}(N/P_d)
 +T_{dispatch}(N,k,H,P_e)
-+T_{expert}(N_a/E)
++T_{expert}\!\left(\frac{N_a}{P_e},\,\frac{N_a}{E+R}\right)
 +T_{combine}
 $$
 
@@ -223,31 +223,31 @@ Decode 每个 sequence 每步只产生一个 token，Attention 主要读取 KV�
 
 但 Decode 对 TPOT 敏感，小消息固定延迟和最慢 rank 更突出。只有在足够高并发下，更大 expert batch 的收益才可能覆盖跨节点 RTT。
 
-Wide Decode EP 的容量单位不是单请求，而是同时活跃的 sequence 数。可以估算：若目标是每个 logical expert 平均至少收到 $m_{target}$ 个 assignments，一轮需要：
+Wide Decode EP 的容量单位不是单请求，而是同时活跃的 sequence 数。可以估算：若目标是每个 logical expert 平均至少收到 $$m_{target}$$ 个 assignments，一轮需要：
 
 $$
 N_{active}
 \gtrsim \frac{m_{target}E}{k}
 $$
 
-例如 $E=256$、Top-8，希望每 expert 平均 16 rows，则全局一轮约需：
+例如 $$E=256$$、Top-8，希望每 expert 平均 16 rows，则全局一轮约需：
 
 $$
 N_{active}\gtrsim\frac{16\times256}{8}=512
 $$
 
-这只是均匀路由下**逻辑 expert** 的平均值；有 $c_e$ 个均匀分流副本时，每份物理 expert GEMM 的预期 rows 还要除以 $c_e$，512 条并发并不保证所有副本都有 16 rows。实际还要处理 expert/rank 倾斜。若在线并发长期不足，EP144 之类宽度可能无法形成理想 GEMM，应评估缩小实例或合并流量，而不是只依据逻辑平均数扩大 group。
+这只是均匀路由下**逻辑 expert** 的平均值；有 $$c_e$$ 个均匀分流副本时，每份物理 expert GEMM 的预期 rows 还要除以 $$c_e$$，512 条并发并不保证所有副本都有 16 rows。实际还要处理 expert/rank 倾斜。若在线并发长期不足，EP144 之类宽度可能无法形成理想 GEMM，应评估缩小实例或合并流量，而不是只依据逻辑平均数扩大 group。
 
 ## Wide EP 的通信矩阵怎样扩张
 
-EP size 为 $P_e$ 时，dispatch 可以表示成 $P_e\times P_e$ 的 count matrix $C$：
+EP size 为 $$P_e$$ 时，dispatch 可以表示成 $$P_e\times P_e$$ 的 count matrix $$C$$：
 
 $$
 C_{ij}=\text{source rank }i
 \text{ 发给 destination rank }j\text{ 的 assignments}
 $$
 
-随着 $P_e$ 增大：
+随着 $$P_e$$ 增大：
 
 - matrix 的潜在非零 peer 数增加；
 - 每对 peer 的消息可能变小；
@@ -255,9 +255,9 @@ $$
 - 跨节点流量成为主导；
 - 任一 destination 热点影响更多 sources。
 
-若 experts 均匀分布，assignment 在本地 GPU 的概率约 $1/P_e$。一个 8-GPU 节点在 $P_e$ ranks 中所占比例为 $8/P_e$，因此节点内命中比例也会随 EP 变宽下降，除非 group-limited routing 或副本 placement 提高 locality。
+若 experts 均匀分布，assignment 在本地 GPU 的概率约 $$1/P_e$$。一个 8-GPU 节点在 $$P_e$$ ranks 中所占比例为 $$8/P_e$$，因此节点内命中比例也会随 EP 变宽下降，除非 group-limited routing 或副本 placement 提高 locality。
 
-设本轮全局输入总 token 数为 $N_t = \sum_r N_r$，单个物理节点内属于同一 EP group 的 GPU 数为 $G_{local}$（如 8-GPU 节点为 8，满足 $G_{local}\le P_e$），dispatch 每元素占 $b$ bytes。若按每个 assignment 独立展开 hidden state，跨节点端到端隐藏状态逻辑字节数近似为：
+设本轮全局输入总 token 数为 $$N_t = \sum_r N_r$$，单个物理节点内属于同一 EP group 的 GPU 数为 $$G_{local}$$（如 8-GPU 节点为 8，满足 $$G_{local}\le P_e$$），dispatch 每元素占 $$b$$ bytes。若按每个 assignment 独立展开 hidden state，跨节点端到端隐藏状态逻辑字节数近似为：
 
 $$
 V_{inter}
@@ -297,7 +297,7 @@ source GPU assignments
 
 ## Group-limited routing 限制跨节点 fan-out
 
-若模型把 experts 划为 $G$ 个 groups，并规定每 token 只从其中 $g$ 个 groups 选择 experts，runtime 可以把 group 与节点/节点集合对齐。
+若模型把 experts 划为 $$G$$ 个 groups，并规定每 token 只从其中 $$g$$ 个 groups 选择 experts，runtime 可以把 group 与节点/节点集合对齐。
 
 ```text
 router selects 2 of 8 expert groups
@@ -329,7 +329,7 @@ $$
 
 ### Expert receive load
 
-由全局 router 与 physical placement 共同决定，以 rank $r$ 收到的逻辑 assignment 总数计（乘以 $Hb$ 即对应的展开接收字节量）：
+由全局 router 与 physical placement 共同决定，以 rank $$r$$ 收到的逻辑 assignment 总数计（乘以 $$Hb$$ 即对应的展开接收字节量）：
 
 $$
 R_r=\sum_{i}C_{ir}
@@ -354,7 +354,7 @@ microbatch B:          [Attn L    ]─[Dispatch L]─[Expert L]─[Combine L]─
                 A通信/B计算   B通信/A计算   A通信/B计算   B通信/A计算
 ```
 
-可以看到，`microbatch A` 的第 $L+1$ 层 Attention 严格在自身第 $L$ 层 Combine 完成后才启动，同时又恰好与 `microbatch B` 的 Combine 重叠；每个阶段的跨卡通信都有另一批次的 Attention、shared expert 或 routed expert 计算并行掩盖。DeepSeek 公开系统将这一机制称为 **dual-batch overlap**；在 Decode 阶段，由于 Attention 与 MoE 各段时长不对称，还会进一步把 Attention 拆分以构造更细粒度的多阶段 pipeline。
+可以看到，`microbatch A` 的第 $$L+1$$ 层 Attention 严格在自身第 $$L$$ 层 Combine 完成后才启动，同时又恰好与 `microbatch B` 的 Combine 重叠；每个阶段的跨卡通信都有另一批次的 Attention、shared expert 或 routed expert 计算并行掩盖。DeepSeek 公开系统将这一机制称为 **dual-batch overlap**；在 Decode 阶段，由于 Attention 与 MoE 各段时长不对称，还会进一步把 Attention 拆分以构造更细粒度的多阶段 pipeline。
 
 Overlap 的可行条件：
 
@@ -407,14 +407,14 @@ sequence owner / Attention DP rank
 
 ## 网络容量怎样估算
 
-设每秒经过 MoE layers 的 token rate 为 $Q$，MoE layer 数为 $L_m$，Top-$k$ 为 $k$，hidden size 为 $H$，dispatch/combine 分别为 $b_d,b_c$ bytes。按 assignment 展开的 hidden-state 逻辑数据率为：
+设每秒经过 MoE layers 的 token rate 为 $$Q$$，MoE layer 数为 $$L_m$$，Top-$$k$$ 为 $$k$$，hidden size 为 $$H$$，dispatch/combine 分别为 $$b_d,b_c$$ bytes。按 assignment 展开的 hidden-state 逻辑数据率为：
 
 $$
 B_{logical}
 =Q L_m k H(b_d+b_c)
 $$
 
-跨节点 assignment 比例为 $\rho_{inter}$，则相同口径下为：
+跨节点 assignment 比例为 $$\rho_{inter}$$，则相同口径下为：
 
 $$
 B_{inter}\approx\rho_{inter}B_{logical}
@@ -578,7 +578,7 @@ Wide EP 的目标，是让大规模稀疏模型在每张 GPU 只保存少量 exp
 6. EP 变宽只有在全局 token batch 足够时才会改善 expert GEMM；
 7. 可用性、启动与备用容量都以完整 EP group 为单位。
 
-至此，MoE 执行链路从 router、Expert Parallel、EPLB、DeepEP 到 Wide EP 串了起来：逻辑路由决定要算谁，物理负载均衡决定副本在哪里，专用 dispatcher 决定 token 怎样抵达，而 Wide EP 决定这些机制怎样跨越整个 GPU 集群仍保持可解释、可恢复和满足 SLO。
+至此，MoE 执行链路从 router、[Expert Parallel]({% post_url 2026-07-17-expert-parallel-moe-token-dispatch %})、[EPLB]({% post_url 2026-07-20-moe-expert-load-balancing-eplb %})、[DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 到 Wide EP 串了起来：逻辑路由决定要算谁，物理负载均衡决定副本在哪里，专用 dispatcher 决定 token 怎样抵达，而 Wide EP 决定这些机制怎样跨越整个 GPU 集群仍保持可解释、可恢复和满足 SLO。若进一步突破 Attention 与 FFN 的耦合约束或通用网络的同步栅栏限制，可以继续阅读同系列的 [Attention–FFN 解耦]({% post_url 2026-08-28-attention-ffn-disaggregation-moe-serving %}) 与 [StreamEP]({% post_url 2026-12-13-streamep-barrier-free-moe-decoding %})。
 
 ## 参考资料
 
@@ -587,4 +587,4 @@ Wide EP 的目标，是让大规模稀疏模型在每张 GPU 只保存少量 exp
 - [DeepEP](https://github.com/deepseek-ai/DeepEP)
 - [vLLM: Expert Parallel Deployment](https://docs.vllm.ai/en/stable/serving/expert_parallel_deployment/)
 - [Megatron Core: Mixture of Experts and Parallel Folding](https://docs.nvidia.com/megatron-core/developer-guide/nightly/user-guide/features/moe.html)
-- [MoE Parallel Folding: Heterogeneous Parallelism Mappings for Efficient Large-Scale MoE Model Training](https://arxiv.org/abs/2504.14960)
+- [MoE Parallel Folding: Heterogeneous Parallelism Mappings for Efficient Large-Scale MoE Model Training with Megatron Core](https://arxiv.org/abs/2504.14960)

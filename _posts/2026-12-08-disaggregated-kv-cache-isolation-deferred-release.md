@@ -33,24 +33,24 @@ tags: [KV Cache, 分离式推理, SGLang]
   t3     A 的迟到 RDMA WRITE 落盘 ──────▶           静默覆写 [14..32]：B 的显存被 A 污染！
 ```
 
-整个过程**不会触发段错误，不会抛异常，也不会留下一行报错日志**。单边 RDMA WRITE 由远端网卡经 PCIe 直接写入本地 GPU 显存，Decode 侧的 CPU 和推理调度器对此一无所知。公告中，团队在 2×H200 的 Mooncake RDMA 环境下直接复现了这一竞态：一个只要求“从 1 数到 100”的受害请求，正常数到大约 80 之后，因为其 KV 槽位被迟到的在途写静默覆写，模型输出毫无征兆地跳转成了另一个已中止请求的 Prompt 片段。
+整个过程**不会触发段错误，不会抛异常，也不会留下一行报错日志**。单边 RDMA WRITE 由远端网卡经 PCIe 直接写入本地 GPU 显存，Decode 侧的 CPU 和推理调度器对此一无所知。公告中，团队在 2×H200 的 Mooncake RDMA 环境下直接复现了这一竞态：一个要求连续数数的受害请求，正常数到 80 后，因为其 KV 槽位被迟到的在途写静默覆写，模型输出毫无征兆地跳转成了另一个已中止请求的 Prompt 片段。
 
 为什么不能简单地“取消掉那次传输”就算了？公告总结了四条绕不开的底层系统事实：
 
 1. **分布式显存安全的第二前提**：一块 KV 显存能安全复用的充要条件，不只是“本地算子不再读写它”，更是**“整个集群里没有任何远端网卡队列（QP）仍握着指向这块显存的悬空指针”**。
 2. **已提交的 RDMA 工作请求（WR）不可按条撤销——无论 Push 还是 Pull**：RDMA 协议没有取消单个已入队 WR 的动词；Python 线程也无法强行打断阻塞在 C++ 扩展里的 `batch_transfer_sync`；即使粗暴断开整条 QP 连接，已经发出在途的数据包仍可能把目标槽位的前半段字节写花。而且，就算把架构从 Prefill 推（RDMA WRITE）改成 Decode 拉（RDMA READ），同样的在途读写释放竞争依然对称地存在于两端。
-3. **Router 双向取消必要但不充分**：在路由层把客户端断开事件同时转发给 P 和 D 两端（SGLang Router PR `#41612`、`#29017`，避免了槽位白白挂死 300 秒），并让引擎间互发 `ABORT` 信号（PR `#27372`），只能阻止**还没提交的新分块**继续发送，挡不住**已经塞进 C++ 调用或网卡硬件队列的在途传输**。
+3. **Router 配对取消与单向 `ABORT` 必要但不充分**：在路由层对 P/D 请求做配对取消（`sgl-router` PR `#39461`、`#41612`，`sgl-model-gateway` PR `#19524`、`#29017`：客户端断开时中止 Decode，Prefill 失败时主动丢弃 Decode，避免了槽位白白挂死 300 秒），再由 Decode 侧向所有对应 Prefill rank 发送引擎内单向 `ABORT` 通知（PR `#27372`），只能阻止**还没提交的新分块**继续发送，挡不住**已经塞进 C++ 调用或网卡硬件队列的在途传输**。
 4. **长上下文同时把三个风险因子拉到最大**：当上下文从 4K 迈向 128K–1M token，一次 KV 迁移的数据量动辄数十 GB（公告提到 PR `#32758` 中一个 800K token 请求的单次 Mooncake 调用就搬运了 **30 GB**），传输时长从毫秒变成秒级乃至分钟级——在途窗口越宽、长尾抖动越重、用户中途取消请求的概率也越高。
 
 ## 二、第一道防线：准入即退役，堵死半截交接
 
-回到 Cloudflare 事故最初的触发入口：在 Prefill 侧进入预分配握手队列（即 P/D 建立元数据映射之前）时，如果一个请求虽然没超过模型声明的最大位置编码长度，却已经超过了当前 Prefill 节点实际可分配的 KV 池上限，或者触发了其他准入校验失败，**必须在队列入口立刻原地退役并返回错误**（PR `#36988`、`#38935`）。
+回到 Cloudflare 事故最初的触发入口：如果一个请求虽然没超过模型声明的最大位置编码长度，却已经超过了当前 Prefill 节点实际可分配的 KV 池上限，或者触发了其他准入校验失败，最初的应急修复（PR `#36988`）是在 Prefill 执行完 1-token 占位前向后的结果处理阶段退役该中止请求；随后的 PR `#38935` 将拦截彻底前移至 **Prefill 侧初始化准入队列与 Decode 侧预分配队列入口**，在 P/D 建立任何交接状态与元数据映射之前就**立刻原地退役并返回错误**。
 
-核心原则很朴素：**绝不让已注定失败的请求继续走完 P/D 握手、注册远端显存地址，或者在 Prefill 侧勉强塞一个 1-token 占位前向再把烂摊子交接给 Decode**。与此同时，配合 Router 双向中止（`#41612`、`#29017`），保证客户端中途断连时 P/D 两端在控制面第一时间对齐状态。
+核心原则很朴素：**绝不让已注定失败的请求继续走完 P/D 握手、注册远端显存地址，或者在 Prefill 侧勉强塞一个 1-token 占位前向再把烂摊子交接给 Decode**。与此同时，配合 Router 配对取消（`sgl-router` `#39461`/`#41612`、`sgl-model-gateway` `#19524`/`#29017`）与 Decode 向各 Prefill rank 的单向 `ABORT` 通知（`#27372`），保证客户端中途断连或 Prefill 失败时 P/D 两端在控制面第一时间对齐状态。
 
 ## 三、核心防线：Decode 侧延迟释放（Deferred KV Release）与六个硬化细节
 
-入口拦截只防“根本不该开始的传输”；对于已经合法开工、跑到一半才中止的请求，唯一物理上站得住脚的解法是**隔离等待（Quarantine Hold）**——在 SGLang 中称为**延迟 Decode 侧 KV 释放（Deferred Decode-Side KV Cache Release）**（PR `#35049`、NIXL 后端 `#35360`，并于 **v0.5.21 通过 PR `#41023` 默认开启**）。
+入口拦截只防“根本不该开始的传输”；对于已经合法开工、跑到一半才中止的请求，唯一物理上站得住脚的解法是**隔离等待（Quarantine Hold）**——在 SGLang 中称为**延迟 Decode 侧 KV 释放（Deferred Decode-Side KV Cache Release）**（PR `#35049`、NIXL 后端 `#35360`，并于 **v0.5.21 通过 PR `#41023` 默认开启**；后续代际号/MORI 支持、发送失败扣留 ack 与监控指标等硬化补丁分别随 **v0.5.22** 与 **v0.5.23** 逐步合入）。
 
 它的核心思想非常直观：当一个传输中的请求失败或中止时，Decode 侧**绝不立刻把它的显存槽位归还给空闲池，也绝不把未完成的残缺页挂进 [RadixAttention]({% post_url 2026-05-12-SGLang与RadixAttention详解 %}) 前缀树**，而是把这些槽位扣押在隔离区里，直到满足核心安全不等式：
 
@@ -79,12 +79,12 @@ $$
 
 把“发 `ABORT` → 等 `ABORT_ACK` → 释放”写进 PPT 只需要三行，但真正扛住生产环境并发地狱的，是社区安全审计（`#38961`）之后一连串硬核补丁封堵的六个边界漏洞：
 
-1. **先布防再发 `ABORT`，且支持非对称并行扇出（`#40645`）**：如果 Decode 先发 `ABORT` 再去本地注册 ack 追踪器，网络够快时 `ABORT_ACK` 可能先一步到达被当作未知包丢弃，导致槽位白白挂满 30 秒；另外在 MLA 等 `prefill TP < decode TP` 场景下，单个 Prefill rank 需要把同一条 `ABORT_ACK` 扇出（fan-out）给所有对应的 Decode rank。
-2. **每一种失败路径都必须进隔离（`#41402`、`#41404`）**：早期实现只对 Decode 主动发起的 abort 挂起隔离，忽略了传输层报错、握手超时等其他失败分支——只要漏掉任何一条异常路径直接 `free()`，悬空 RDMA 写就能从那条缝钻进来。
-3. **给 `ABORT` / `ABORT_ACK` 挂代际号（Generation Tag，`#37077`）**：房间号（room ID）在高并发下会被迅速复用。如果上一代 `gen = 1` 迟到的 `ABORT_ACK` 恰好飘进已经分配给 `gen = 2` 的同一个 room ID，就会把新一代仍在传输中的槽位提前放行！为每次分配递增单调 `generation` 并严格校验 `(room_id, generation)`，彻底消除陈旧回包误杀。
-4. **发送报错绝不能当作“已排空”回发 ack（`#43719` Mooncake、`#45973` NIXL/MORI）**：这是最反直觉却最致命的一条！当底层 `batch_transfer_sync` 返回错误或超时，程序员常顺手在 `except` 分支里给对端回一个 `ABORT_ACK` 表示“我这边退出了”。但**API 报超时/错误并不等于网卡硬件已经停止重传在途数据包**！正确做法恰恰相反：**只要排空未干净确认，就必须扣留 ack，强迫 Decode 端老老实实走完整个超时隔离窗口 $$T_{\mathrm{hold}}$$**。
+1. **保活 ack 目标、先布防再发 `ABORT`，并支持非对称并行扇出（`#40645`、`#41402`）**：`#40645` 修复了 `clear()` 竞态，确保在途写排空前不会过早清空 ack 接收目标；`#41402` 则保证 Decode 先在本地注册 ack 追踪器再发送 `ABORT`（避免网络够快时 `ABORT_ACK` 先一步到达而被当作未知包丢弃、槽位白白挂满 30 秒），并支持在 MLA 等 `prefill TP < decode TP` 场景下由单个 Prefill rank 把同一条 `ABORT_ACK` 扇出（fan-out）给所有对应的 Decode rank。
+2. **每一种失败路径都必须进隔离（`#41404`）**：早期实现只对 Decode 主动发起的 abort 挂起隔离，忽略了传输层报错、握手超时等其他失败分支——只要漏掉任何一条异常路径直接 `free()`，悬空 RDMA 写就能从那条缝钻进来。
+3. **给 `ABORT` / `ABORT_ACK` 挂代际号并覆盖 MORI 后端（Generation Tag，`#37077`，随 `v0.5.22` 合入）**：房间号（room ID）在高并发下会被迅速复用。如果上一代 `gen = 1` 迟到的 `ABORT_ACK` 恰好飘进已经分配给 `gen = 2` 的同一个 room ID，就会把新一代仍在传输中的槽位提前放行！为每次分配递增单调 `generation` 并严格校验 `(room_id, generation)`，彻底消除陈旧回包误杀。
+4. **发送报错绝不能当作“已排空”回发 ack（`#43719` Mooncake 于 `v0.5.22` 合入、`#45973` NIXL/MORI 于 `v0.5.23` 合入）**：这是最反直觉却最致命的一条！当底层 `batch_transfer_sync` 返回错误或超时，程序员常顺手在 `except` 分支里给对端回一个 `ABORT_ACK` 表示“我这边退出了”。但**API 报超时/错误并不等于网卡硬件已经停止重传在途数据包**！正确做法恰恰相反：**只要排空未干净确认，就必须扣留 ack，强迫 Decode 端老老实实走完整个超时隔离窗口 $$T_{\mathrm{hold}}$$**。
 5. **限制单次同步传输批次上限（`#32758`）**：新增 `SGLANG_MOONCAKE_MAX_TRANSFER_BATCH_INDICES` 控制单次调用的索引数上限，把 800K token、30 GB 的巨型传输切成有界小块，压低 $$t_{\mathrm{in\_flight\_call}}$$ 的上界，不让一次卡死的传输长时间钉死大片显存。
-6. **修补同族竞争并挂上监控指标（`#24226`、`#30899`、`#43562`、`#41128`）**：同步封闭了 HiCache 层类似的异步换出/释放竞态与 TP 多 rank 释放共识分歧，并新增 Prometheus 指标 `sglang:decode_deferred_kv_release_total{outcome}`——运维团队只要盯住 `outcome="drained"` 与 `outcome="timeout"` 的比例就能立刻判断隔离健康度：健康集群应当几乎全是 `drained`，一旦 `timeout` 陡增，就意味着远端排空链路或网络出现了真实异常。
+6. **修补同族竞争并挂上监控指标（`#24226`、`#30899`、`#43562`、`#41128`，其中 `#41128` 随 `v0.5.22` 合入）**：同步封闭了 HiCache 层类似的异步换出/释放竞态，以及 Decode 侧 **HiCache 恢复（restore）的 TP 多 rank 共识分歧**（`#43562`，将各 rank 恢复结果并入已规约的 KV 轮询中，防止多 rank 队列失配与调度器失同步），并新增 Prometheus 指标 `sglang:decode_deferred_kv_release_total{outcome}`——运维团队只要盯住 `outcome="drained"` 与 `outcome="timeout"` 的比例就能立刻判断隔离健康度：健康集群应当几乎全是 `drained`，一旦 `timeout` 陡增，就意味着远端排空链路或网络出现了真实异常。
 
 下面这段可在 CPU 上直接运行的 JavaScript 模拟器完整还原了上述状态机：先展示“无延迟释放”时 A 与 B 的显存页重叠污染，再逐项验证延迟释放、多 rank 齐备校验、陈旧 `generation` 回包拦截，以及“发送失败扣留 ack 转超时兜底”四条硬不变量。
 
@@ -97,6 +97,7 @@ class DecodeKvPool {
     this.holdTimeoutMs = holdTimeoutMs;
     this.freePages = Array.from({ length: totalPages }, (_, i) => i);
     this.ownerOfPage = new Map(); // page -> requestId（用于检测跨请求静默覆写）
+    // 简化模型按 roomId 建键，假设同一 roomId 在当前隔离条目释放后才复用（单活跃代际）
     this.quarantine = new Map();  // roomId -> { reqId, gen, pages, expectedRanks, ackedRanks, releaseAt }
     this.nextGen = 1;
     this.outcomes = { drained: 0, timeout: 0, ignoredStaleAck: 0 };
@@ -190,6 +191,23 @@ const reqB2 = safePool.allocate('reqB', 'room-8', 8);
 safePool.remoteRdmaWriteLands('reqA', reqA2.pages); // 落盘在隔离页上，不伤及 reqB
 safePool.onAbortAck('room-7', reqA2.gen, 0);
 safePool.onAbortAck('room-7', reqA2.gen, 1); // 两 rank 均排空确认，快路径释放
+
+// 场景 3：复用 roomId 时，拦截上一代迟到的陈旧 generation ABORT_ACK (#37077)
+const stalePool = new DecodeKvPool(16, { deferredRelease: true, holdTimeoutMs: 30000 });
+const gen1 = stalePool.allocate('req1', 'room-1', 4);
+stalePool.abortTransfer(gen1, 1, 0);
+stalePool.tick(30000); // gen1 超时释放后，room-1 被新一代复用
+const gen2 = stalePool.allocate('req2', 'room-1', 4);
+stalePool.abortTransfer(gen2, 1, 31000);
+const releasedByStale = stalePool.onAbortAck('room-1', gen1.gen, 0); // false：陈旧 ack 被拦截
+const releasedByFresh = stalePool.onAbortAck('room-1', gen2.gen, 0); // true：匹配当前代际才释放
+
+// 场景 4：发送失败时扣留 ack，强制走满超时隔离窗口 (#43719/#45973)
+const failPool = new DecodeKvPool(16, { deferredRelease: true, holdTimeoutMs: 30000 });
+const failReq = failPool.allocate('reqFail', 'room-9', 6);
+failPool.abortTransfer(failReq, 1, 1000);
+const earlyRelease = failPool.onAbortAck('room-9', failReq.gen, 0, true); // sendFailed=true -> 扣留
+failPool.tick(31000); // 等满 30 s 超时兜底后才安全归还
 ```
 
 ## 四、纵深防御：可选 GPU 端 Adler-32 校验，以及为什么“只核对长度”没有用
@@ -244,7 +262,7 @@ const integrityDemo = {
 
 安全机制能不能默认全量开启，最终要看性能账单。SGLang 公告公布了默认开启延迟释放（v0.5.21）前后的多轮对照基准：
 
-- **2×H100（1P1D Mooncake，1024 请求，并发 256，21 轮重复评测）**：所有吞吐与延迟指标的变化均落在 **±2%** 以内，且 95% 置信区间全部跨越 0，未观察到统计学显著退化；
+- **2×H100（1P1D Mooncake，1024 请求，并发 256，3 组对照各 7 轮、共 21 次运行）**：补丁前后及开关对比的吞吐（throughput）变化均落在 **±2%** 以内，且 95% 置信区间全部跨越 0，未观察到统计学显著退化；
 - **2×H200（16 轮扫描）**：平均吞吐变化为 **-0.38%**（95% 置信区间 `-2.12%` 至 `+1.36%`，同样无显著回归）。
 
 这背后并不神秘：正常完成的请求根本不进入隔离区；异常中止的请求在健康网络下通过 `ABORT_ACK` 几毫秒就能解除隔离，几乎不挤占显存池。
@@ -260,4 +278,4 @@ const integrityDemo = {
 ## 参考资料
 
 1. SGLang Team. *SGLang security update: improving request isolation*. [lmsys.org/blog/2026-10-26-cf-security/](https://www.lmsys.org/blog/2026-10-26-cf-security/)（2026-10-26）。
-2. SGLang 核心修复与特性追踪（见公告所列 PR）：入口准入退役 `#36988` / `#38935`、Router 双向中止 `#41612` / `#29017`、延迟释放与默认开启 `#35049` / `#35360` / `#41023`、代际 `ABORT_ACK` 与硬化补丁 `#37077` / `#40645` / `#41402` / `#41404` / `#43719` / `#45973` / `#43562` / `#32758` / `#41128`、GPU Adler-32 校验 `#39500`。
+2. SGLang 核心修复与特性追踪（见公告所列 PR）：入口准入退役 `#36988` / `#38935`、Router 配对取消（`sgl-router` `#39461` / `#41612`、`sgl-model-gateway` `#19524` / `#29017`）与 Decode→Prefill 单向 `ABORT` `#27372`、延迟释放与默认开启 `#35049` / `#35360` / `#41023`（`v0.5.21`）、代际 `ABORT_ACK` 与硬化补丁 `#40645` / `#41402` / `#41404` / `#37077` / `#43719` / `#41128`（含 `v0.5.22`）/ `#45973`（`v0.5.23`）/ `#43562` / `#32758`、GPU Adler-32 校验 `#39500`。

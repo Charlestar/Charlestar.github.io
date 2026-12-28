@@ -156,7 +156,7 @@ FlashInfer-Bench 从运行模型与真实 prompt 轨迹中提取主干算子，�
 
 ### 确定性算子：逐元素误差界
 
-GEMM、normalization 与多数 attention 输出可与 reference 逐元素比较。记候选 Solution 与 reference 在同一位置的输出元素分别为 $y_{\text{sol}}$ 与 $y_{\text{ref}}$，要求每个元素都满足绝对容差 $\epsilon_{\text{abs}}$（`atol`）与相对容差 $\epsilon_{\text{rel}}$（`rtol`）的联合约束：
+GEMM、normalization 与多数 attention 输出可与 reference 逐元素比较。记候选 Solution 与 reference 在同一位置的输出元素分别为 $$y_{\text{sol}}$$ 与 $$y_{\text{ref}}$$，要求每个元素都满足绝对容差 $$\epsilon_{\text{abs}}$$（`atol`）与相对容差 $$\epsilon_{\text{rel}}$$（`rtol`）的联合约束：
 
 $$
 \lvert y_{\text{sol}}-y_{\text{ref}}\rvert
@@ -170,7 +170,7 @@ $$
 
 FP8 等低精度 kernel 相对高精度 reference 往往会系统性出现极少数较大误差。如果单纯把全局 tolerance 放得很宽，就会放任整体输出质量下滑。
 
-FlashInfer-Bench 可采用 matched-ratio 规则：保持较紧的标准误差界，但要求至少比例 $\rho$ 的输出元素满足该误差界。这样既容忍了低精度下偶发的少量 outlier（离群误差），又保住了对主体数值精度的约束。
+FlashInfer-Bench 可采用 matched-ratio 规则：保持较紧的标准误差界，但要求至少比例 $$\rho$$ 的输出元素满足该误差界。这样既容忍了低精度下偶发的少量 outlier（离群误差），又保住了对主体数值精度的约束。
 
 不过，matched ratio 本身并不等同于端到端模型质量证明。若少量误差恰好集中在语义关键位置，服务输出仍可能退化，因此生产验证还需补充 logits 对比、生成样本检查或端到端任务评测。
 
@@ -178,14 +178,14 @@ FlashInfer-Bench 可采用 matched-ratio 规则：保持较紧的标准误差界
 
 Sampling kernel 每次输出的 token 本身就是随机的，拿候选的一次采样结果与 reference 的一次采样结果做相等比较没有意义。
 
-验证过程会先根据输入概率和 top-k/top-p mask 算出词表上的理论目标分布 $q$（第 $i$ 项为 $q_i$），多次运行候选 kernel 统计经验频率分布 $\hat f$（第 $i$ 项为 $\hat f_i$），再计算总变差距离（Total Variation Distance，TVD）：
+验证过程会先根据输入概率和 top-k/top-p mask 算出词表上的理论目标分布 $$q$$（第 $$i$$ 项为 $$q_i$$），多次运行候选 kernel 统计经验频率分布 $$\hat f$$（第 $$i$$ 项为 $$\hat f_i$$），再计算总变差距离（Total Variation Distance，TVD）：
 
 $$
 \operatorname{TVD}(q,\hat f)
 = \frac{1}{2}\sum_i \lvert q_i-\hat f_i\rvert
 $$
 
-TVD 的取值落在 $[0, 1]$ 之间，直观上等于两个分布在任意事件上的最大概率偏差（$0$ 表示完全一致，$1$ 表示支撑集完全不重叠）。只有 TVD 低于设定阈值才算通过；同时，只要任何被 mask 排除的非法 token 被采样出来哪怕一次，就会立即判错。这兼顾了统计分布一致性与支持集硬约束。
+TVD 的取值落在 $$[0, 1]$$ 之间，直观上等于两个分布在任意事件上的最大概率偏差（$$0$$ 表示完全一致，$$1$$ 表示支撑集完全不重叠）。只有 TVD 低于设定阈值才算通过；同时，只要任何被 mask 排除的非法 token 被采样出来哪怕一次，就会立即判错。这兼顾了统计分布一致性与支持集硬约束。
 
 随机验证还必须固定或记录 RNG 语义、样本数和置信区间。样本太少会把统计噪声误判为实现错误，也可能让有偏 kernel 偶然过关。
 
@@ -224,14 +224,14 @@ JIT 编译应从单次 kernel latency 中剔除，但首次生产请求是否会
 
 ### Kernel 加速不等于服务加速
 
-若某 kernel 在端到端请求时延中的原始占比为 $f$，自身加速比为 $S_{\text{kernel}}$，由 Amdahl 定律给出的端到端总加速比上限为：
+若某 kernel 在端到端请求时延中的原始占比为 $$f$$，自身加速比为 $$S_{\text{kernel}}$$，由 Amdahl 定律给出的端到端总加速比上限为：
 
 $$
 S_{\text{total}}
 = \frac{1}{(1-f)+f/S_{\text{kernel}}}
 $$
 
-例如当 $f = 5\%$、即使该算子快了 2 倍（$S_{\text{kernel}} = 2$），理论端到端加速也只有 $1 / (0.95 + 0.025) \approx 1.026$（仅约 2.6%）。更何况替换算子还可能引入 dispatch、layout conversion、额外 workspace 与同步开销，最终必须在完整模型服务中实测 TTFT、TPOT、吞吐与显存。
+例如当 $$f = 5\%$$、即使该算子快了 2 倍（$$S_{\text{kernel}} = 2$$），理论端到端加速也只有 $$1 / (0.95 + 0.025) \approx 1.026$$（仅约 2.6%）。更何况替换算子还可能引入 dispatch、layout conversion、额外 workspace 与同步开销，最终必须在完整模型服务中实测 TTFT、TPOT、吞吐与显存。
 
 ## 隔离执行是在防什么
 

@@ -375,3 +375,13 @@ $$
 一份真正站得住脚的量化上线结论，应当像这样带着清晰作用域：“在指定模型 revision、评测集、上下文长度与硬件配置下，浮点图改写与低精度内核 parity 验证通过，目标任务回归处于预设容忍线内，且服务在指定负载区间下达成 SLO 与吞吐目标。”把这些前提条件原原本本留着，远比一句空泛的“4-bit 无损等价”可靠得多。
 
 从第一篇 [量化数值基础]({% post_url 2026-10-15-quantization-numerical-foundations %}) 一路走到这里，数值编码、补偿与旋转算法、低精度硬件格式和工程验收已经首尾相接，拼成了一条完整且可检验的闭环。真正有价值的验收，不是给模型盖一个笼统的绿色对勾，而是清清楚楚地知道：**哪些主张已有确凿证据、哪些故障能被稳定复现，以及还有哪些关卡尚待落锤。**
+
+## 参考资料
+
+- 配套 CPU 验收脚本：[quantization-acceptance.py](https://github.com/Charlestar/Charlestar.github.io/blob/master/scripts/quantization-acceptance.py)。
+- [PyTorch 2.8 Reproducibility Notes](https://github.com/pytorch/pytorch/blob/v2.8.0/docs/source/notes/randomness.rst) 与 [CUDA Semantics & Memory Management](https://github.com/pytorch/pytorch/blob/v2.8.0/docs/source/notes/cuda.rst)。
+- [Python 3.13 json 模块文档](https://docs.python.org/3.13/library/json.html)。
+- [ONNX QuantizeLinear opset 13](https://onnx.ai/onnx/operators/onnx__QuantizeLinear.html#quantizelinear-13)。
+- [Hugging Face Transformers v4.55.4 Perplexity 文档](https://github.com/huggingface/transformers/blob/v4.55.4/docs/source/en/perplexity.md)。
+- [EleutherAI lm-evaluation-harness 接口文档（固定提交）](https://github.com/EleutherAI/lm-evaluation-harness/blob/452749513f817315042df9286241a61051392470/docs/interface.md)。
+- [Zhong et al. DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving (v3)](https://arxiv.org/html/2401.09670v3)，per-GPU goodput 定义。

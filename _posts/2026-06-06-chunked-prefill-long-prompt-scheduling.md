@@ -33,7 +33,7 @@ Chunked Prefill 的思路很直接：不要求一个 prompt 在一次调度中�
 
 ## Prefill 和 Decode 为什么会互相干扰
 
-对一条长度为 $L_p$ 的 prompt，prefill 会让所有输入 token 通过模型，并为每一层生成 K/V。线性层、MLP 等计算大致随本轮 token 数增长；causal attention 则要计算 prompt 内的依赖关系。
+对一条长度为 $$L_p$$ 的 prompt，prefill 会让所有输入 token 通过模型，并为每一层生成 K/V。线性层、MLP 等计算大致随本轮 token 数增长；causal attention 则要计算 prompt 内的依赖关系。
 
 Decode 阶段每轮通常只处理一个新 token，却要读取此前累积的 KV Cache。把二者放到 GPU 的视角中，会看到明显不同的工作形态：
 
@@ -84,24 +84,24 @@ Sarathi 把这种思路称为让 decode “搭便车”（piggyback）在 prefil
 
 ## 沿 Token 维切分为什么仍然正确
 
-设一条长度为 $L_p$ 的 prompt 为：
+设一条长度为 $$L_p$$ 的 prompt 为：
 
 $$
 x_1, x_2, \ldots, x_{L_p}
 $$
 
-完整 prefill 会一次处理全部 $L_p$ 个 token。因果注意力（causal attention）保证位置 $t$ 只能关注 $1 \ldots t$：
+完整 prefill 会一次处理全部 $$L_p$$ 个 token。因果注意力（causal attention）保证位置 $$t$$ 只能关注 $$1 \ldots t$$：
 
 $$
 \mathrm{Attention}(q_t, K_{1:t}, V_{1:t})
 $$
 
-现在选择 chunk size $C$，先计算第一块 $x_1 \ldots x_C$，保存各层的 $K_{1:C}, V_{1:C}$；下一块计算 $x_{C+1} \ldots x_{2C}$ 时，每个 query 同时访问：
+现在选择 chunk size $$C$$，先计算第一块 $$x_1 \ldots x_C$$，保存各层的 $$K_{1:C}, V_{1:C}$$；下一块计算 $$x_{C+1} \ldots x_{2C}$$ 时，每个 query 同时访问：
 
-- 前一块已经缓存的 $K_{1:C}, V_{1:C}$；
+- 前一块已经缓存的 $$K_{1:C}, V_{1:C}$$；
 - 当前块中因果掩码允许访问的早期位置。
 
-第二块结束后，缓存扩展到 $K_{1:2C}, V_{1:2C}$。重复这一过程（最后一块处理不足 $C$ 的尾部 token），最后一个位置看到的上下文与完整 prefill 完全一致。
+第二块结束后，缓存扩展到 $$K_{1:2C}, V_{1:2C}$$。重复这一过程（最后一块处理不足 $$C$$ 的尾部 token），最后一个位置看到的上下文与完整 prefill 完全一致。
 
 因此，从模型计算图的语义看：
 
@@ -200,11 +200,11 @@ $$
 
 其中：
 
-- $P_{\text{remaining}}$ 是 prompt 尚未计算的 token 数；
-- $B_{\text{token}}$ 是本轮全局 token budget；
-- $D_t$ 是本轮已获准调度的 decode 或其他运行请求占用的 token 数，满足 $0 \le D_t \le B_{\text{token}}$（若所有运行请求的总需求超过预算，调度器会先挑选子集）。
+- $$P_{\text{remaining}}$$ 是 prompt 尚未计算的 token 数；
+- $$B_{\text{token}}$$ 是本轮全局 token budget；
+- $$D_t$$ 是本轮已获准调度的 decode 或其他运行请求占用的 token 数，满足 $$0 \le D_t \le B_{\text{token}}$$（若所有运行请求的总需求超过预算，调度器会先挑选子集）。
 
-当剩余预算 $B_{\text{token}} - D_t = 0$ 时，本轮不产生 prefill chunk。这种方式适应性更强，但每轮执行时间会随 $D_t$ 和上下文分布变化。为了避免单条长 prompt 吞掉几乎全部预算，还可以增加 per-request threshold 或限制同时进行的 partial prefills 数量。
+当剩余预算 $$B_{\text{token}} - D_t = 0$$ 时，本轮不产生 prefill chunk。这种方式适应性更强，但每轮执行时间会随 $$D_t$$ 和上下文分布变化。为了避免单条长 prompt 吞掉几乎全部预算，还可以增加 per-request threshold 或限制同时进行的 partial prefills 数量。
 
 两种方式都属于 chunked prefill。前者强调规则形状和 stall-free batch，后者强调统一 token 调度下的容量填充，不能只看到配置名就假定实现完全相同。
 
@@ -269,20 +269,20 @@ $$
 
 调优时可以先建立三个近似关系。
 
-设 prompt 长度为 $L_p$，采用固定 chunk 大小 $C > 0$，需要的 chunk 数为：
+设 prompt 长度为 $$L_p$$，采用固定 chunk 大小 $$C > 0$$，需要的 chunk 数为：
 
 $$
 N_{\text{chunk}} = \left\lceil\frac{L_p}{C}\right\rceil
 $$
 
-记第 $j$ 个 chunk 的执行时间为 $T_j(C)$（随 $j$ 增大，已缓存的历史前缀不断变长，attention 读取的 KV 也随之增加，因此不同块的耗时并非恒定），中间夹杂的调度与等待开销为 $Q_j$，则 prefill 完成时间近似为：
+记第 $$j$$ 个 chunk 的执行时间为 $$T_j(C)$$（随 $$j$$ 增大，已缓存的历史前缀不断变长，attention 读取的 KV 也随之增加，因此不同块的耗时并非恒定），中间夹杂的调度与等待开销为 $$Q_j$$，则 prefill 完成时间近似为：
 
 $$
 T_{\text{prefill,chunked}}
 = \sum_{j=1}^{N_{\text{chunk}}} \bigl(T_j(C) + Q_j\bigr)
 $$
 
-Chunk 越小，$N_{\text{chunk}}$ 越大，重复调度、kernel 边界和排队机会增加，TTFT 可能上升。但已有 decode 请求在任一轮受到的最大阻塞更接近单个 $T_j(C)$，所以 TPOT 尾部更容易控制。
+Chunk 越小，$$N_{\text{chunk}}$$ 越大，重复调度、kernel 边界和排队机会增加，TTFT 可能上升。但已有 decode 请求在任一轮受到的最大阻塞更接近单个 $$T_j(C)$$，所以 TPOT 尾部更容易控制。
 
 Chunk 越大，GPU 对 prefill 的效率可能更高，长 prompt 更快完成；代价是每轮 stall 更长，可共存的 decode 或其他 prefill 数量也减少。
 
@@ -453,7 +453,7 @@ Chunked Prefill 仍让 prefill 和 decode 共享同一组 GPU。它通过时间�
 | Chunked Prefill | 单实例内完成，无 KV 跨节点传输；混合批次可提高利用率 | 干扰仍存在，chunk size 难统一 |
 | P/D 分离 | 资源可独立扩缩，decode 尾延迟更可控 | KV 传输、路由和集群复杂度 |
 
-低并发或单机部署中，chunked prefill 往往更直接；长上下文、高负载和严格 SLO 场景中，P/D 分离可能更容易建立容量模型。本系列后续会单独讨论 DistServe、KV transfer 和 disaggregated serving。
+低并发或单机部署中，chunked prefill 往往更直接；长上下文、高负载和严格 SLO 场景中，P/D 分离可能更容易建立容量模型。关于分离式推理架构与跨节点 KV 传输，可进一步参见站内分布式推理系列的 [DistServe]({% post_url 2026-06-29-distserve-goodput-prefill-decode-disaggregation %}) 以及 KV Cache 系列的 [Mooncake]({% post_url 2026-07-02-mooncake-kv-cache-centric-disaggregated-serving %}) 与 [NIXL 与 KV Connector]({% post_url 2026-07-05-nixl-kv-connector-disaggregated-transfer %})。
 
 ## 如何选择 Token Budget 与 Chunk 上限
 

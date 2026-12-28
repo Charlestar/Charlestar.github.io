@@ -82,7 +82,7 @@ Decode step:
   Layer L: A -> F -> A
 ```
 
-它在每个 step 重复 $L$ 次 dispatch/combine。优化重点是 activation 通信、microbatch pipeline、A/F 比例、barrier 与 expert load balance。
+它在每个 step 重复 $$L$$ 次 dispatch/combine。优化重点是 activation 通信、microbatch pipeline、A/F 比例、barrier 与 expert load balance。
 
 组合后可以有 Prefill-A、Prefill-F、Decode-A、Decode-F 四类角色，也可以只在 decode 侧启用 AFD。是否拆到四池必须从数据流与 SLO 推导，不能因为控制面支持更多 role 就默认全部拆开。
 
@@ -94,21 +94,21 @@ collocated 实例为了容纳更多长上下文，常常需要增加实例数。
 
 ### FFN 可以聚合多个 Attention 实例的 token
 
-设 $r$ 个 Attention workers 各提供 microbatch $B$，一个 FFN worker 接收约 $rB$ 个 token。更大的 FFN batch 可以提高每个 expert 获得的 token 数，让 grouped GEMM 从反复读取权重的 memory-bound 区域向 compute-bound 区域移动。
+设 $$r$$ 个 Attention workers 各提供 microbatch $$B$$，一个 FFN worker 接收约 $$rB$$ 个 token。更大的 FFN batch 可以提高每个 expert 获得的 token 数，让 grouped GEMM 从反复读取权重的 memory-bound 区域向 compute-bound 区域移动。
 
-以一次简化矩阵乘 $C=AB$ 为例：设激活矩阵 $A\in\mathbb{R}^{m\times d_1}$（其中 $m$ 是路由到该专家的 token 行数），权重矩阵 $B\in\mathbb{R}^{d_1\times d_2}$，每个元素占 $s$ bytes。若暂时只计占主导的权重读取，计算量约为 $2md_1d_2$ FLOPs，搬运量约为 $d_1d_2 s$ bytes，因此算术强度为：
+以一次简化矩阵乘 $$C=AB$$ 为例：设激活矩阵 $$A\in\mathbb{R}^{m\times d_1}$$（其中 $$m$$ 是路由到该专家的 token 行数），权重矩阵 $$B\in\mathbb{R}^{d_1\times d_2}$$，每个元素占 $$s$$ bytes。若暂时只计占主导的权重读取，计算量约为 $$2md_1d_2$$ FLOPs，搬运量约为 $$d_1d_2 s$$ bytes，因此算术强度为：
 
 $$
 I_{weight}\approx\frac{2md_1d_2}{d_1d_2 s}=\frac{2m}{s}
 $$
 
-单位是 FLOPs/byte。例如在 FP16/BF16（$s=2$）下，这一近似给出 $I_{weight}\approx m$ FLOPs/byte。若把输入与输出激活也计入（假设三者字节宽度相同，且每个矩阵元素只经历一次必要的 HBM 读写），则理想化算术强度上限为：
+单位是 FLOPs/byte。例如在 FP16/BF16（$$s=2$$）下，这一近似给出 $$I_{weight}\approx m$$ FLOPs/byte。若把输入与输出激活也计入（假设三者字节宽度相同，且每个矩阵元素只经历一次必要的 HBM 读写），则理想化算术强度上限为：
 
 $$
 I_{ideal}\approx\frac{2md_1d_2}{s(md_1+d_1d_2+md_2)}
 $$
 
-实际 kernel 还会读取量化 scale、路由元数据并产生中间流量，需以 profiler 实测 bytes 为准。但这个推导已经点透了 AFD 的核心直觉：FFN 并非天生 compute-bound，必须先聚出足够大的 $m$ 来摊薄权重读取，才可能越过算力与访存的分界线。
+实际 kernel 还会读取量化 scale、路由元数据并产生中间流量，需以 profiler 实测 bytes 为准。但这个推导已经点透了 AFD 的核心直觉：FFN 并非天生 compute-bound，必须先聚出足够大的 $$m$$ 来摊薄权重读取，才可能越过算力与访存的分界线。
 
 ### Attention 与 FFN 可以使用不同硬件和比例
 
@@ -116,7 +116,7 @@ Attention 更看重可用 HBM、显存带宽和 KV 访问效率；FFN 更看重�
 
 ## 每层究竟要传多少数据
 
-设所考察口径下的当前 microbatch 有 $B$ 个 token（估算单张 Attention worker 带宽时取该 worker 的 microbatch 大小 $B$；估算汇聚到 FFN 侧的总带宽时则替换为整个 bundle 的 $rB$），hidden size 为 $H$，activation 每元素占 $s$ bytes。如果每个 token 只发送一份原始隐藏状态（例如在目标侧路由或完全去重），一次 A→F dispatch 的有效载荷下界约为：
+设所考察口径下的当前 microbatch 有 $$B$$ 个 token（估算单张 Attention worker 带宽时取该 worker 的 microbatch 大小 $$B$$；估算汇聚到 FFN 侧的总带宽时则替换为整个 bundle 的 $$rB$$），hidden size 为 $$H$$，activation 每元素占 $$s$$ bytes。如果每个 token 只发送一份原始隐藏状态（例如在目标侧路由或完全去重），一次 A→F dispatch 的有效载荷下界约为：
 
 $$
 V_{A\to F}=B\cdot H\cdot s
@@ -128,13 +128,13 @@ $$
 V_{layer}\approx 2B\cdot H\cdot s
 $$
 
-如果 Top-$k$ 路由在 Attention 侧完成，并且逐 assignment 展开后分别发往不同目标 F rank，那么 dispatch 逻辑载荷会升至接近：
+如果 Top-$$k$$ 路由在 Attention 侧完成，并且逐 assignment 展开后分别发往不同目标 F rank，那么 dispatch 逻辑载荷会升至接近：
 
 $$
 V_{dispatch}\approx kB\cdot H\cdot s
 $$
 
-（反方向 combine 同样介于 $B\cdot H\cdot s$ 与 $kB\cdot H\cdot s$ 之间，取决于 F 侧是否先做局部归约）。真实链路字节还要计入 routing index、量化 scale、padding、对齐与元数据。对于包含 $L_{moe}$ 个 MoE layers、每秒执行 $R$ 个 decode steps 的系统，总通信带宽量级满足：
+（反方向 combine 同样介于 $$B\cdot H\cdot s$$ 与 $$kB\cdot H\cdot s$$ 之间，取决于 F 侧是否先做局部归约）。真实链路字节还要计入 routing index、量化 scale、padding、对齐与元数据。对于包含 $$L_{moe}$$ 个 MoE layers、每秒执行 $$R$$ 个 decode steps 的系统，总通信带宽量级满足：
 
 $$
 BW_{AF}\gtrsim R\cdot L_{moe}\cdot(V_{dispatch}+V_{combine})
@@ -157,7 +157,7 @@ A、F 两侧 rank 数可以不同，路由是 many-to-many，发送与接收行�
 
 - `request_id / slot_id / layer_id / token_pos`，用于结果归位；
 - logical expert 到 physical F rank 的映射版本；
-- Top-$k$ 权重与 combine 顺序；
+- Top-$$k$$ 权重与 combine 顺序；
 - microbatch epoch（轮次版本号），用于逻辑上识别并丢弃迟到结果（物理缓冲区的并发写保护则需配合后文所述的传输生命周期与 fence 机制）；
 - cancellation 与 timeout 状态，避免已释放 slot 被旧结果污染。
 
@@ -199,13 +199,13 @@ $$
 
 ## Attention 时间会增长，FFN 时间却相对稳定
 
-连续批处理中，一个 slot 每个 step 生成一个 token，KV 长度随时间增长；请求结束后，又被新请求补入。对 Attention worker $j$，可把当前总历史 token load 写成：
+连续批处理中，一个 slot 每个 step 生成一个 token，KV 长度随时间增长；请求结束后，又被新请求补入。对 Attention worker $$j$$，可把当前总历史 token load 写成：
 
 $$
 T_j=\sum_{b=1}^{B}(P_{j,b}+A_{j,b})
 $$
 
-其中 $P_{j,b}$ 是该请求的 prompt 长度，$A_{j,b}$ 是本轮输入处理后已经物化进 KV Cache 的生成 token 数。统计时要留意口径差异：刚采样出第 $G$ 个输出 token、尚未进入下一轮 forward 时，KV Cache 里通常只包含前 $G-1$ 个已生成 token，不能直接把日志中的累计输出数混作当前 KV 长度。将各阶段耗时近似拟合为“随负载线性增长的斜率 $\alpha$ + 固定启动/同步开销 $\beta$”，Attention 时间可写为：
+其中 $$P_{j,b}$$ 是该请求的 prompt 长度，$$A_{j,b}$$ 是本轮输入处理后已经物化进 KV Cache 的生成 token 数。统计时要留意口径差异：刚采样出第 $$G$$ 个输出 token、尚未进入下一轮 forward 时，KV Cache 里通常只包含前 $$G-1$$ 个已生成 token，不能直接把日志中的累计输出数混作当前 KV 长度。将各阶段耗时近似拟合为“随负载线性增长的斜率 $$\alpha$$ + 固定启动/同步开销 $$\beta$$”，Attention 时间可写为：
 
 $$
 t_A(T_j)=\alpha_AT_j+\beta_A
@@ -223,11 +223,11 @@ $$
 t_C(rB)=\alpha_C(rB)+\beta_C
 $$
 
-这意味着即使系统在某一时刻让三段恰好平衡，decode 继续推进后 $t_A$ 也会变长，原本隐藏的通信或 FFN 可能暴露成 pipeline bubble。静态 benchmark 的最佳比例不会自动适配真实长短请求混合。
+这意味着即使系统在某一时刻让三段恰好平衡，decode 继续推进后 $$t_A$$ 也会变长，原本隐藏的通信或 FFN 可能暴露成 pipeline bubble。静态 benchmark 的最佳比例不会自动适配真实长短请求混合。
 
 ## A/F 比例不是按平均长度相除
 
-设一个 bundle 由 $r$ 个 Attention workers 和 1 个 FFN worker 组成，每个 A worker 有 $B$ 个 slots。若所有 A workers 需要同步，cycle 由最慢的 worker 决定：
+设一个 bundle 由 $$r$$ 个 Attention workers 和 1 个 FFN worker 组成，每个 A worker 有 $$B$$ 个 slots。若所有 A workers 需要同步，cycle 由最慢的 worker 决定：
 
 $$
 W_{B,r}=\max_{1\le j\le r}T_j
@@ -243,29 +243,29 @@ t_F(rB)
 \right\}
 $$
 
-这里必须分清**单层吞吐（token-layer/s）**与**整模型输出吞吐（token/s）**两个口径。如果 $t_A,t_C,t_F$ 来自单层 profile，每个周期 $\tau(B,r)$ 内整个 bundle 推进 $rB$ 个 token 经过**一层**，按 $r+1$ 个实例归一化得到的首先是每实例的 **token-layer 吞吐**：
+这里必须分清**单层吞吐（token-layer/s）**与**整模型输出吞吐（token/s）**两个口径。如果 $$t_A,t_C,t_F$$ 来自单层 profile，每个周期 $$\tau(B,r)$$ 内整个 bundle 推进 $$rB$$ 个 token 经过**一层**，按 $$r+1$$ 个实例归一化得到的首先是每实例的 **token-layer 吞吐**：
 
 $$
 \text{Throughput}_{layer,inst}=\frac{1}{r+1}\cdot\frac{rB}{E[\tau(B,r)]}
 $$
 
-一条完整输出需要遍历全部 $L$ 层。假设 $L$ 层同质并在同一组 $r+1$ 个实例上依次完成，整模型每实例的完整输出吞吐还要除以层数 $L$（流水线填充提高并发度，但不会消灭这 $L$ 层的累计工作量）：
+一条完整输出需要遍历全部 $$L$$ 层。假设 $$L$$ 层同质并在同一组 $$r+1$$ 个实例上依次完成，整模型每实例的完整输出吞吐还要除以层数 $$L$$（流水线填充提高并发度，但不会消灭这 $$L$$ 层的累计工作量）：
 
 $$
 \text{Throughput}_{model,inst}=\frac{\text{Throughput}_{layer,inst}}{L}=\frac{1}{L(r+1)}\cdot\frac{rB}{E[\tau(B,r)]}
 $$
 
-举个简单口算：若 $r=3$、$B=64$、$L=60$，单层稳态周期 $E[\tau]=0.5\text{ ms}$，则整个 bundle 单层处理率为 $(3\times 64)/0.0005=384{,}000\text{ token-layers/s}$，折合每实例 $96{,}000\text{ token-layers/s}$；除以 $60$ 层后，整模型每实例的完整输出吞吐为 $1{,}600\text{ tokens/s}$（整个 bundle 为 $6{,}400\text{ tokens/s}$）。如果模型各层异构（如含部分 dense 层），则应分别累计各资源的工作量再结合调度依赖估算；只有当 $\tau$ 本身已按完整 decode 步标定时，$rB/E[\tau]$ 才直接等于完整输出 token/s。[相关 A/F 比例分析的 §3 与附录 B](https://arxiv.org/html/2601.21351v1) 使用了抽象周期与单层系数，套用到整模型容量规划时务必完成这一口径换算。
+举个简单口算：若 $$r=3$$、$$B=64$$、$$L=60$$，单层稳态周期 $$E[\tau]=0.5\text{ ms}$$，则整个 bundle 单层处理率为 $$(3\times 64)/0.0005=384{,}000\text{ token-layers/s}$$，折合每实例 $$96{,}000\text{ token-layers/s}$$；除以 $$60$$ 层后，整模型每实例的完整输出吞吐为 $$1{,}600\text{ tokens/s}$$（整个 bundle 为 $$6{,}400\text{ tokens/s}$$）。如果模型各层异构（如含部分 dense 层），则应分别累计各资源的工作量再结合调度依赖估算；只有当 $$\tau$$ 本身已按完整 decode 步标定时，$$rB/E[\tau]$$ 才直接等于完整输出 token/s。[相关 A/F 比例分析的 §3 与附录 B](https://arxiv.org/html/2601.21351v1)（`arXiv:2601.21351` v1 原题为 *Theoretically Optimal Attention/FFN Ratios…*，v2 起更名为文末参考资料所列 *Analytical Provisioning…*，章节编号亦有微调）使用了抽象周期与单层系数，套用到整模型容量规划时务必完成这一口径换算。
 
-此外，公式中的分母 $r+1$ 归一化的是实例数，而非 GPU 数或成本。如果每个 A 实例占 $g_A$ 张卡、每个 F 实例占 $g_F$ 张卡，每 GPU 吞吐的分母应替换为 $rg_A+g_F$；异构机型则需进一步按单卡价格折算。同时，该周期模型刻画的是流水充分填充后的稳态吞吐率，单条请求跨过全部 $L$ 层的端到端延迟仍包含流水填充、排空与串行层依赖，不会缩减为单个 $\tau$。
+此外，公式中的分母 $$r+1$$ 归一化的是实例数，而非 GPU 数或成本。如果每个 A 实例占 $$g_A$$ 张卡、每个 F 实例占 $$g_F$$ 张卡，每 GPU 吞吐的分母应替换为 $$rg_A+g_F$$；异构机型则需进一步按单卡价格折算。同时，该周期模型刻画的是流水充分填充后的稳态吞吐率，单条请求跨过全部 $$L$$ 层的端到端延迟仍包含流水填充、排空与串行层依赖，不会缩减为单个 $$\tau$$。
 
-这个表达式说明 $r$ 太小与太大都会浪费：
+这个表达式说明 $$r$$ 太小与太大都会浪费：
 
-- $r$ 太小，F pool 收不到足够 token，expert GEMM 饥饿；
-- $r$ 太大，通信或 F 成为瓶颈，A workers 在 barrier 前等待；
-- $r$ 增大还会提高遇到长上下文 straggler 的概率。
+- $$r$$ 太小，F pool 收不到足够 token，expert GEMM 饥饿；
+- $$r$$ 太大，通信或 F 成为瓶颈，A workers 在 barrier 前等待；
+- $$r$$ 增大还会提高遇到长上下文 straggler 的概率。
 
-因此容量规划应从生产 trace 估计 prompt、decode、并发与长度方差，再拟合 $t_A,t_C,t_F$。只代入静态平均 context length 会低估**长度偏置效应（length-biased effect）**：输出越长的请求在随机观测时刻留在在线 batch 里的概率越高，因此 Attention 实际承受的驻留上下文负载显著高于“按历史所有请求直接取平均”的结果。
+因此容量规划应从生产 trace 估计 prompt、decode、并发与长度方差，再拟合 $$t_A,t_C,t_F$$。只代入静态平均 context length 会低估**长度偏置效应（length-biased effect）**：输出越长的请求在随机观测时刻留在在线 batch 里的概率越高，因此 Attention 实际承受的驻留上下文负载显著高于“按历史所有请求直接取平均”的结果。
 
 ## 三个运行区间
 
@@ -301,25 +301,25 @@ $$
 
 AFD 的吸引力来自聚合 token 后提升 FFN 算术强度。但增加 F 规模并不保证更多 token 能及时送达。若 scale-out 网络先到瓶颈，FFN 的输入速率被通信上限锁死：增加 FFN ranks 只会把固定 token 进一步摊薄，单个 expert 的活跃时间下降。
 
-可以把 FFN 在一个延迟预算 $t_B$ 内的硬件算力利用率（HFU）拆解为算子活跃效率与时间占比之积：
+可以把 FFN 在一个延迟预算 $$t_B$$ 内的硬件算力利用率（HFU）拆解为算子活跃效率与时间占比之积：
 
 $$
 HFU=OFU\cdot S_t
 $$
 
-其中 OFU（Operator FLOPs Utilization）刻画 grouped GEMM 真正执行期间的算力效率，$S_t=t_G/t_B$ 是算子活跃时间 $t_G$ 在整个周期预算 $t_B$ 中的占比。增大 batch 或许能拉高 OFU；可一旦网络带宽封顶导致 $t_G$ 占比持续萎缩，最终 HFU 依然惨淡。
+其中 OFU（Operator FLOPs Utilization）刻画 grouped GEMM 真正执行期间的算力效率，$$S_t=t_G/t_B$$ 是算子活跃时间 $$t_G$$ 在整个周期预算 $$t_B$$ 中的占比。增大 batch 或许能拉高 OFU；可一旦网络带宽封顶导致 $$t_G$$ 占比持续萎缩，最终 HFU 依然惨淡。
 
 这就是通信死区（dead zone）：单看 expert GEMM 算子跑得飞快，整台 F GPU 却大部分时间在空等数据。配备高带宽多机互联（scale-up fabric）的超节点集群（Superpod）更容易跨过这一门槛；而在普通多机网络上，AFD 往往不如高度优化的 Wide EP。
 
 ## fine-grained experts 对 AFD 更苛刻
 
-设模型有 $E$ 个 routed experts，每个 token 激活 $k$ 个，聚合输入 token 数为 $N$。均匀时单 expert 平均接收：
+设模型有 $$E$$ 个 routed experts，每个 token 激活 $$k$$ 个，聚合输入 token 数为 $$N$$。均匀时单 expert 平均接收：
 
 $$
 \bar n_e=\frac{kN}{E}
 $$
 
-$E$ 越大、expert 越细，单 expert 的 $\bar n_e$ 越小。为了形成高效 GEMM，需要聚合更多 Attention workers；但更多 A workers 又会增加网络 fan-in、barrier 和负载不均衡。
+$$E$$ 越大、expert 越细，单 expert 的 $$\bar n_e$$ 越小。为了形成高效 GEMM，需要聚合更多 Attention workers；但更多 A workers 又会增加网络 fan-in、barrier 和负载不均衡。
 
 所以“MoE 越稀疏越适合 AFD”并不成立。已有分析认为，expert 粒度较粗、稀疏度较低的模型更容易从 AFD 获益；fine-grained MoE 可能需要模型—系统共同设计、expert replication 或更强互联才能跨过利用率门槛。
 
@@ -351,7 +351,7 @@ Router 产生的 expert 热点会让部分 F ranks 慢于其他 ranks。普通 c
 
 ### Router 通常放在 Attention 侧
 
-这样 A→F dispatch 可以直接按目标 expert 排列，F 侧成为接收并计算的执行池。但 router weights、Top-$k$、capacity policy 与 expert map version 必须跟 F pool 一致。
+这样 A→F dispatch 可以直接按目标 expert 排列，F 侧成为接收并计算的执行池。但 router weights、Top-$$k$$、capacity policy 与 expert map version 必须跟 F pool 一致。
 
 ### Routed experts 放在 FFN 侧
 
@@ -424,7 +424,7 @@ many A pools -> shared expert service -> many A pools
 
 - decode Attention 是否明显受 KV bandwidth/capacity 限制？
 - FFN 汇聚 batch 后能否显著跨过屋顶线拐点（roofline ridge，即访存受限与计算受限的分界算术强度）？
-- expert 是否足够粗，Top-$k$ 与 $E$ 是否能形成合理单 expert batch？
+- expert 是否足够粗，Top-$$k$$ 与 $$E$$ 是否能形成合理单 expert batch？
 - shared expert、dense layer 和多词元预测（MTP，Multi-Token Prediction）会怎样改变切分点？
 
 ### 硬件条件
@@ -458,14 +458,14 @@ $$
 
 ### 单算子与单链路
 
-- Attention：按 active KV tokens 拟合 $\alpha_A,\beta_A$；
+- Attention：按 active KV tokens 拟合 $$\alpha_A,\beta_A$$；
 - FFN：按每 expert token 数测试 grouped GEMM roofline；
 - 通信：按 message size、M:N 比例和并发测 dispatch/combine P50/P99；
 - overlap：验证 compute stream 与 communication stream 是否真实重叠。
 
 ### 单 bundle
 
-- 扫描 $rA:1F$ 与不同 microbatch 数；
+- 扫描 $$rA:1F$$ 与不同 microbatch 数；
 - 分别注入固定长度、长短混合、heavy-tail decode；
 - 记录三阶段 latency、barrier 和 bubble；
 - 注入 DP/EP imbalance，观察尾延迟放大；
@@ -473,7 +473,7 @@ $$
 
 ### 集群与 SLO
 
-- 与同预算 collocated EP、Wide EP、P/D-only 对比；
+- 与同预算 collocated EP、[Wide EP]({% post_url 2026-07-26-wide-expert-parallel-moe-serving %})、P/D-only 对比；
 - 同时报告 TTFT、TPOT、E2E、throughput 与 cost；
 - 测 scale-up 内、跨节点、跨 ToR 三种放置；
 - 混入高优先级和长输出请求，检查 starvation；
@@ -496,7 +496,7 @@ Attention–FFN Disaggregation 把 Transformer layer 里的资源差异变成物
 
 代价是更严格的系统耦合。通信每层发生，A/F 比例受随机上下文负载影响，任何 Attention straggler、expert hotspot 或网络 jitter 都会穿过 barrier 放大。标准集群还可能进入通信 dead zone：单个 GEMM 很高效，整池 GPU 却因等不到 token 而空闲。
 
-因此 AFD 应被视作针对特定模型、硬件和 workload 的优化，而非默认架构。先测出 Attention、Communication、FFN 三条延迟曲线，再用生产 trace 选择比例；同时保留状态协议、credits、故障回退和 collocated 基线。只有当这些条件共同成立，“A/F 解耦”才真正意味着更低成本，而不是把原来的 GPU bubble 搬到网络另一端。
+因此 AFD 应被视作针对特定模型、硬件和 workload 的优化，而非默认架构。先测出 Attention、Communication、FFN 三条延迟曲线，再用生产 trace 选择比例；同时保留状态协议、credits、故障回退和 collocated 基线（同系列的 [DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 与 [StreamEP]({% post_url 2026-12-13-streamep-barrier-free-moe-decoding %}) 分别展示了面向专用高速互联与通用多机网络的另外两条通信演进路径）。只有当这些条件共同成立，“A/F 解耦”才真正意味着更低成本，而不是把原来的 GPU bubble 搬到网络另一端。
 
 ## 参考资料
 

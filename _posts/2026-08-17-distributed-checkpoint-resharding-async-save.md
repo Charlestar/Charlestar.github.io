@@ -74,13 +74,13 @@ distributed in-memory state
 2. **网络瓶颈**：所有数据集中流向一个进程；
 3. **I/O 瓶颈**：只有一个 writer，无法利用并行文件系统或对象存储吞吐。
 
-若 checkpoint 总字节数为 $S_{\mathrm{ckpt}}$，有效聚合写带宽为 $BW$（bytes/s），理想落盘下界是：
+若 checkpoint 总字节数为 $$S_{\mathrm{ckpt}}$$，有效聚合写带宽为 $$BW$$（bytes/s），理想落盘下界是：
 
 $$
 T_{\mathrm{save}}\ge\frac{S_{\mathrm{ckpt}}}{BW}
 $$
 
-Gather-to-rank-0 的 $BW$ 会受单节点 NIC、host memory copy 和单 writer 限制；rank 0 还可能因完整 optimizer state OOM。Distributed Checkpoint 的基本方向是让每个 rank 直接保存自己负责的 shards，并用 metadata 把它们描述成一组 logical global tensors。
+Gather-to-rank-0 的 $$BW$$ 会受单节点 NIC、host memory copy 和单 writer 限制；rank 0 还可能因完整 optimizer state OOM。Distributed Checkpoint 的基本方向是让每个 rank 直接保存自己负责的 shards，并用 metadata 把它们描述成一组 logical global tensors。
 
 ## Physical Shard 不等于 Logical Tensor
 
@@ -90,7 +90,7 @@ $$
 W\in\mathbb{R}^{F\times H}
 $$
 
-其中 $F$ 为 FFN 中间维度、$H$ 为隐藏层维度（假设 $F$ 能被 4 整除）。在 TP=4 时，第 $r\in\{0,1,2,3\}$ 个 rank 沿 output dimension 持有自己的切片：
+其中 $$F$$ 为 FFN 中间维度、$$H$$ 为隐藏层维度（假设 $$F$$ 能被 4 整除）。在 TP=4 时，第 $$r\in\{0,1,2,3\}$$ 个 rank 沿 output dimension 持有自己的切片：
 
 $$
 W_r=W[rF/4:(r+1)F/4,:]
@@ -159,7 +159,7 @@ new TP=2:
   target 1: [F/2, F)     ← old shards 2 + 3
 ```
 
-若从 TP=2 改为 TP=4，则每个旧 shard 被切给两个 target ranks。叠加多维并行时，本质完全一样——**把每个 source shard 与 target shard 都统一投影到全局逻辑坐标区间上，按区间交集按需读取字节段**。例如对同一个全局形状 $[F, H]$ 的权重，从 `TP=4 × FSDP=2` 切到 `TP=2 × FSDP=2`（假定 FSDP 在每个 TP 分片内沿第 0 维再切一半）：
+若从 TP=2 改为 TP=4，则每个旧 shard 被切给两个 target ranks。叠加多维并行时，本质完全一样——**把每个 source shard 与 target shard 都统一投影到全局逻辑坐标区间上，按区间交集按需读取字节段**。例如对同一个全局形状 $$[F, H]$$ 的权重，从 `TP=4 × FSDP=2` 切到 `TP=2 × FSDP=2`（假定 FSDP 在每个 TP 分片内沿第 0 维再切一半）：
 
 ```text
 saved (TP=4 × FSDP=2, 8 physical shards covering [0, F)):
@@ -188,7 +188,7 @@ loaded (TP=2 × FSDP=2, 4 target shards):
 
 ## Optimizer State 为什么最难迁移
 
-以 Adam 为例，每个 parameter element 通常对应 first moment $m$ 与 second moment $v$。若 weight 被重分片，$m$、$v$ 和可能存在的 FP32 master weight 必须按完全相同的 logical transformation 重分片。
+以 Adam 为例，每个 parameter element 通常对应 first moment $$m$$ 与 second moment $$v$$。若 weight 被重分片，$$m$$、$$v$$ 和可能存在的 FP32 master weight 必须按完全相同的 logical transformation 重分片。
 
 危险情况包括：
 
@@ -266,7 +266,7 @@ $$
 
 ### 同步 D2H Staging + 异步写盘
 
-前台先完成从 GPU 到主机内存的 D2H（Device-to-Host）拷贝，一旦快照安全落入独立 host staging buffer，训练流就立刻继续下一步，把最慢的 $T_{\mathrm{storage}}$ 与 $T_{\mathrm{finalize}}$ 交给后台 worker 与后续训练重叠：
+前台先完成从 GPU 到主机内存的 D2H（Device-to-Host）拷贝，一旦快照安全落入独立 host staging buffer，训练流就立刻继续下一步，把最慢的 $$T_{\mathrm{storage}}$$ 与 $$T_{\mathrm{finalize}}$$ 交给后台 worker 与后续训练重叠：
 
 ```text
 training stream:  step k | [freeze + D2H copy (stall)] | step k+1 fwd/bwd/opt ...
@@ -277,7 +277,7 @@ storage worker:                                        | host → storage → ch
 
 ### 全异步 D2H Staging + 异步写盘
 
-更进一步的做法是连 D2H 拷贝本身也放到独立 copy stream 上，与 step $k+1$ 的前反向计算重叠。例如 PyTorch 2.9 在 [PyTorch DCP 异步保存方案](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html#fully-asynchronous-staging-with-defaultstager) 中引入的 `DefaultStager`，把生命周期拆成两条清晰边界——**`staging_completion`**（D2H 拷贝完成，GPU 状态可安全改写）与 **`upload_completion`**（存储持久化与 finalize 完成）：
+更进一步的做法是连 D2H 拷贝本身也放到独立 copy stream 上，与 step $$k+1$$ 的前反向计算重叠。例如 PyTorch 2.9 在 [PyTorch DCP 异步保存方案](https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html#fully-asynchronous-staging-with-defaultstager) 中引入的 `DefaultStager`，把生命周期拆成两条清晰边界——**`staging_completion`**（D2H 拷贝完成，GPU 状态可安全改写）与 **`upload_completion`**（存储持久化与 finalize 完成）：
 
 ```text
 training stream:  step k | [launch D2H] | step k+1 fwd/bwd | wait(staging_completion) | opt.step()
@@ -285,7 +285,7 @@ D2H copy stream:                        | GPU → pinned host staging ──┘
 storage worker:                                                                       | host → storage → finalize (upload_completion)
 ```
 
-在标准训练中，如果 step $k+1$ 的 forward/backward 只读取参数而不原地修改待保存状态，等待 `staging_completion` 可以延迟到下一次 `optimizer.step()` 之前；但如果 forward 自身会原地更新模型 buffer（如某些统计缓冲），或者 RNG/data cursor 也在后台读取，则必须对这些状态更早冻结、独立拷贝或提前同步，不能机械照搬等待位置。
+在标准训练中，如果 step $$k+1$$ 的 forward/backward 只读取参数而不原地修改待保存状态，等待 `staging_completion` 可以延迟到下一次 `optimizer.step()` 之前；但如果 forward 自身会原地更新模型 buffer（如某些统计缓冲），或者 RNG/data cursor 也在后台读取，则必须对这些状态更早冻结、独立拷贝或提前同步，不能机械照搬等待位置。
 
 因此评估异步保存时，应测量关键路径上真正暴露的停顿时间，而不是简单把各阶段耗时相加。异步保存同样会消耗系统资源：
 
@@ -299,7 +299,7 @@ storage worker:                                                                 
 
 ## Snapshot Immutability 是异步正确性的核心
 
-假设 training thread 在 step 1000 发起 async save 后立刻执行 step 1001，optimizer 原地更新 parameter $W$。如果 writer 稍后才从同一内存读取，一部分 bytes 可能属于 step 1000，另一部分已属于 step 1001，形成从未真实存在过的混合状态。
+假设 training thread 在 step 1000 发起 async save 后立刻执行 step 1001，optimizer 原地更新 parameter $$W$$。如果 writer 稍后才从同一内存读取，一部分 bytes 可能属于 step 1000，另一部分已属于 step 1001，形成从未真实存在过的混合状态。
 
 避免方法包括：
 
@@ -312,20 +312,20 @@ storage worker:                                                                 
 
 ## Checkpoint 频率怎样选择
 
-保存太频繁会浪费训练时间和存储带宽；太稀疏则在故障时重算大量 steps。设单次 checkpoint 不可隐藏的时间停顿为 $C$、作业级平均无故障时间（MTTF，Mean Time To Failure）为 $M$（**$C$ 与 $M$ 须使用相同时间单位，如分钟或秒，且满足 $C \ll M$**）。按周期 $T$ 保存时，单位时间内的保存开销占比约为 $\frac{C}{T}$，故障随机落入周期内平均损失半个周期 $\frac{T}{2}$、重算损失占比约为 $\frac{T}{2M}$；对总损耗 $\frac{C}{T}+\frac{T}{2M}$ 求极小值，即可得到经典的 Young-Daly 近似周期：
+保存太频繁会浪费训练时间和存储带宽；太稀疏则在故障时重算大量 steps。设单次 checkpoint 不可隐藏的时间停顿为 $$C$$、作业级平均无故障时间（MTTF，Mean Time To Failure）为 $$M$$（**$$C$$ 与 $$M$$ 须使用相同时间单位，如分钟或秒，且满足 $$C \ll M$$**）。按周期 $$T$$ 保存时，单位时间内的保存开销占比约为 $$\frac{C}{T}$$，故障随机落入周期内平均损失半个周期 $$\frac{T}{2}$$、重算损失占比约为 $$\frac{T}{2M}$$；对总损耗 $$\frac{C}{T}+\frac{T}{2M}$$ 求极小值，即可得到经典的 Young-Daly 近似周期：
 
 $$
 T_{\mathrm{interval}}\approx\sqrt{2CM}
 $$
 
-代入一个直观算例：若单次保存的前台暴露停顿 $C=2$ 分钟、千卡作业的 MTTF 为 $M=600$ 分钟（10 小时），则 $T_{\mathrm{interval}}\approx\sqrt{2\times 2\times 600}\approx 49$ 分钟（此时保存开销与故障重算期望各约 $4.1\%$，合计约 $8.2\%$）。
+代入一个直观算例：若单次保存的前台暴露停顿 $$C=2$$ 分钟、千卡作业的 MTTF 为 $$M=600$$ 分钟（10 小时），则 $$T_{\mathrm{interval}}\approx\sqrt{2\times 2\times 600}\approx 49$$ 分钟（此时保存开销与故障重算期望各约 $$4.1\%$$，合计约 $$8.2\%$$）。
 
 这只是决策起点。大规模 GPU 作业还要综合考虑：
 
 - 作业级 MTTF 会随节点数和依赖组件增加而下降；
 - scheduler preemption 是否可提前通知；
 - 数据/模型规模让 checkpoint bytes 随时间是否变化；
-- 异步 I/O 有多少真正被隐藏（真正代入 $C$ 的应是不可隐藏的暴露成本，而非后台总写盘时长）；
+- 异步 I/O 有多少真正被隐藏（真正代入 $$C$$ 的应是不可隐藏的暴露成本，而非后台总写盘时长）；
 - 恢复、重新排队和数据校验的固定成本；
 - 是否保留本地高频快照与远端低频 durable 快照两层策略。
 
@@ -545,5 +545,5 @@ Distributed Checkpoint 的核心不是并行写很多文件，而是把分散的
 - [PyTorch Distributed Checkpoint API](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html)
 - [NVIDIA Megatron Core: Distributed Checkpointing](https://docs.nvidia.com/megatron-core/developer-guide/latest/api-guide/core/dist_checkpointing.html)
 - [NVIDIA Megatron-LM: Megatron Core Quick Start](https://github.com/NVIDIA/Megatron-LM/blob/main/megatron/core/QuickStart.md)
-- [TorchTitan Checkpointing Guide](https://github.com/pytorch/torchtitan/blob/main/docs/checkpoint.md)
+- [TorchTitan Checkpointer README](https://github.com/pytorch/torchtitan/blob/main/torchtitan/components/checkpointer/README.md)
 - [Universal Checkpointing: A Flexible and Efficient Distributed Checkpointing System for Large-Scale DNN Training with Reconfigurable Parallelism](https://www.usenix.org/conference/atc25/presentation/lian)

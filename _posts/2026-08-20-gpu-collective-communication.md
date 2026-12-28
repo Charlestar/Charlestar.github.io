@@ -31,7 +31,7 @@ collective 后：结果复制在哪里，又沿哪个维度分片？
 
 ## Rank 不是 GPU 的永久名字
 
-一个分布式进程加入通信组后，会在该组中获得从 $0$ 到 $p-1$ 的 **rank**，其中 $p$ 是 group size（组内进程数）。rank 是 communicator 内的逻辑编号，与物理机器编号或固定的 CUDA device id 属于不同概念。
+一个分布式进程加入通信组后，会在该组中获得从 $$0$$ 到 $$p-1$$ 的 **rank**，其中 $$p$$ 是 group size（组内进程数）。rank 是 communicator 内的逻辑编号，与物理机器编号或固定的 CUDA device id 属于不同概念。
 
 例如同一物理 GPU 上的进程可以同时属于多个 group：
 
@@ -58,7 +58,7 @@ Communicator 不只是一个连接句柄，它至少规定了：
 
 一次 collective 的参与范围是 communicator，而不是整个 job。TP AllReduce 只需要同一个 TP group 的 ranks；DP 梯度同步只需要拥有同一份模型分片的 DP ranks；EP All-to-All 只在共享一组 experts 的 EP group 内发生。
 
-因此，“8 卡训练”的通信量不能只看全局 GPU 数。若设备网格为 `DP=2, TP=4`，TP collective 的 $p$ 是 4，DP collective 的 $p$ 是 2，而且两个 group 可能映射到完全不同的链路。
+因此，“8 卡训练”的通信量不能只看全局 GPU 数。若设备网格为 `DP=2, TP=4`，TP collective 的 $$p$$ 是 4，DP collective 的 $$p$$ 是 2，而且两个 group 可能映射到完全不同的链路。
 
 ## Tensor Ownership 才是 Collective 的起点
 
@@ -72,7 +72,7 @@ Communicator 不只是一个连接句柄，它至少规定了：
 | Routed | 按目的 rank 重排后的不等长记录 | MoE expert assignments |
 | Root-owned | 只有 root 拥有有效完整结果 | Reduce/Gather 输出 |
 
-`Sharded` 和 `Partial` 尤其容易混淆。假设完整向量为 $y$：
+`Sharded` 和 `Partial` 尤其容易混淆。假设完整向量为 $$y$$：
 
 ```text
 sharded:
@@ -88,25 +88,25 @@ and y = y^(0) + y^(1)
 
 ## 先统一通信量的记号
 
-设 communicator 有 $p$ 个 ranks，本次操作处理的**完整逻辑 tensor** 包含 $N$ 个元素、每个元素（dtype）占 $d$ bytes，则其总字节数为：
+设 communicator 有 $$p$$ 个 ranks，本次操作处理的**完整逻辑 tensor** 包含 $$N$$ 个元素、每个元素（dtype）占 $$d$$ bytes，则其总字节数为：
 
 $$
 B=N\times d
 $$
 
-但不同 collective 的本地输入并不都等于 $B$：
+但不同 collective 的本地输入并不都等于 $$B$$：
 
-- AllReduce：每个 rank 输入 $B$，输出也是 $B$；
-- AllGather：每个 rank 输入 $B/p$ 的 shard，输出 $B$；
-- ReduceScatter：每个 rank 输入 $B$ 的 partial tensor，输出 $B/p$；
+- AllReduce：每个 rank 输入 $$B$$，输出也是 $$B$$；
+- AllGather：每个 rank 输入 $$B/p$$ 的 shard，输出 $$B$$；
+- ReduceScatter：每个 rank 输入 $$B$$ 的 partial tensor，输出 $$B/p$$；
 
-All-to-All 不对应上述“各 rank 共同描述同一个 $B$”的 placement 变换，因此单独把每个 rank 的发送缓冲区大小记作 $B_{\text{local}}$；全体 ranks 的应用层输入总量是 $pB_{\text{local}}$。等长交换时，每个 source → destination 块约为 $B_{\text{local}}/p$，每个 destination 从 $p$ 个 sources 合计接收 $B_{\text{local}}$（其中包括本地块）。
+All-to-All 不对应上述“各 rank 共同描述同一个 $$B$$”的 placement 变换，因此单独把每个 rank 的发送缓冲区大小记作 $$B_{\text{local}}$$；全体 ranks 的应用层输入总量是 $$pB_{\text{local}}$$。等长交换时，每个 source → destination 块约为 $$B_{\text{local}}/p$$，每个 destination 从 $$p$$ 个 sources 合计接收 $$B_{\text{local}}$$（其中包括本地块）。
 
 后文所称“每 rank 线上发送量”仅指实际跨越通信链路的理想净负载，不包含本地 self-copy，也不等同于应用层 send buffer 大小。链路重传、协议头、对齐、跨层级转发以及双向收发都会让硬件计数器与该理想下界有所差异。
 
-## $\alpha$–$\beta$ 模型：小消息与大消息为什么表现相反
+## $$\alpha$$–$$\beta$$ 模型：小消息与大消息为什么表现相反
 
-经典 Hockney 风格模型把一次发送 $m$ bytes 的时间近似写成：
+经典 Hockney 风格模型把一次发送 $$m$$ bytes 的时间近似写成：
 
 $$
 T(m)=\alpha+\beta m
@@ -114,11 +114,11 @@ $$
 
 其中：
 
-- $\alpha$ 是启动一次通信步骤的固定延迟，包括软件调度、同步和链路启动；
-- $\beta$ 是每 byte 的传输时间，即有效带宽的倒数；
-- 对 Reduce 类操作，还可加入本地归约代价 $\gamma m$。
+- $$\alpha$$ 是启动一次通信步骤的固定延迟，包括软件调度、同步和链路启动；
+- $$\beta$$ 是每 byte 的传输时间，即有效带宽的倒数；
+- 对 Reduce 类操作，还可加入本地归约代价 $$\gamma m$$。
 
-这个模型不是精确的硬件模拟，却能解释算法选择：小消息由步骤数和 $\alpha$ 主导，偏好 $O(\log p)$ 轮的 Tree 或 recursive doubling；大消息由 $\beta B$ 主导，偏好让每条链路持续搬运分块数据的带宽型算法。MPICH 的经典 collective 优化论文正是按 message size、process count 和 reduction operator 选择不同算法，而不是寻找一种永远最优的实现。
+这个模型不是精确的硬件模拟，却能解释算法选择：小消息由步骤数和 $$\alpha$$ 主导，偏好 $$O(\log p)$$ 轮的 Tree 或 recursive doubling；大消息由 $$\beta B$$ 主导，偏好让每条链路持续搬运分块数据的带宽型算法。MPICH 的经典 collective 优化论文正是按 message size、process count 和 reduction operator 选择不同算法，而不是寻找一种永远最优的实现。
 
 还要注意，critical-path time、每 rank 发送量、所有 ranks 的 aggregate traffic 和某条瓶颈链路上的 bytes 是四个不同指标。只报其中一个，不能完整说明性能。
 
@@ -134,7 +134,7 @@ after:
 every rank owns the same X
 ```
 
-若 $X$ 为 $B$ bytes，信息至少要抵达 $p-1$ 个非 root ranks，因此全局有效交付量为 $(p-1)B$。但这不意味着 root 必须串行发送 $p-1$ 次。树形传播可以让已收到数据的 rank 继续转发，理想深度约为 $\lceil\log_2 p\rceil$；大消息还可切成 chunks，在树上流水传递。
+若 $$X$$ 为 $$B$$ bytes，信息至少要抵达 $$p-1$$ 个非 root ranks，因此全局有效交付量为 $$(p-1)B$$。但这不意味着 root 必须串行发送 $$p-1$$ 次。树形传播可以让已收到数据的 rank 继续转发，理想深度约为 $$\lceil\log_2 p\rceil$$；大消息还可切成 chunks，在树上流水传递。
 
 Broadcast 常用于：
 
@@ -146,13 +146,13 @@ Broadcast 常用于：
 
 ## Reduce：所有 Partial 汇入一个 Root
 
-设每个 rank 有同 shape 的输入 $X_r$，Reduce 计算：
+设每个 rank 有同 shape 的输入 $$X_r$$，Reduce 计算：
 
 $$
 Y=\bigoplus_{r=0}^{p-1}X_r
 $$
 
-但只有 root 的 receive buffer 获得 $Y$。$\oplus$ 可以是 sum、min、max 等受支持的归约运算。
+但只有 root 的 receive buffer 获得 $$Y$$。$$\oplus$$ 可以是 sum、min、max 等受支持的归约运算。
 
 ```text
 rank 0: X0 ┐
@@ -171,7 +171,7 @@ $$
 Y=\bigoplus_{r=0}^{p-1}X_r
 $$
 
-区别是每个 rank 最终都得到完整 $Y$：
+区别是每个 rank 最终都得到完整 $$Y$$：
 
 ```text
 before: rank r owns partial contribution Xr, each of size B
@@ -182,12 +182,12 @@ after:  every rank owns identical reduced Y, size B
 
 ### Ring AllReduce 怎样拆成两半
 
-为什么 Ring AllReduce 每张卡不需要发送 $(p-1)B$，而只需发送不到 $2B$？核心思路是**先把整块 tensor 切成 $p$ 份，让所有卡同时在环上并行搬运和累加不同切片**。
+为什么 Ring AllReduce 每张卡不需要发送 $$(p-1)B$$，而只需发送不到 $$2B$$？核心思路是**先把整块 tensor 切成 $$p$$ 份，让所有卡同时在环上并行搬运和累加不同切片**。
 
-设 $B$ 可以均匀切成 $p$ 个等长 chunks。以 4 卡逻辑环（`rank 0 → rank 1 → rank 2 → rank 3 → rank 0`）为例，每张卡最初持有 4 个局部切片 `[C0, C1, C2, C3]`，Ring AllReduce 分为两个对称阶段：
+设 $$B$$ 可以均匀切成 $$p$$ 个等长 chunks。以 4 卡逻辑环（`rank 0 → rank 1 → rank 2 → rank 3 → rank 0`）为例，每张卡最初持有 4 个局部切片 `[C0, C1, C2, C3]`，Ring AllReduce 分为两个对称阶段：
 
-1. **ReduceScatter（$p-1=3$ 轮）**：每轮每个 rank 只向下一跳发送 1 个大小为 $B/p$ 的 chunk，同时接收上一跳发来的对应 chunk 并累加到本地；经过 $p-1$ 轮后，每张卡恰好各自攒出 1 个已经完成全局求和的完整 chunk（例如 rank 0 持有完整的 `ΣC1`，rank 1 持有 `ΣC2`，依此类推）；
-2. **AllGather（$p-1=3$ 轮）**：每轮每个 rank 将自己刚拿到的完整归约 chunk 沿环继续转发给下一跳（不再做加法），再经过 $p-1$ 轮后，所有 ranks 都收齐全部 $p$ 个归约 chunk。
+1. **ReduceScatter（$$p-1=3$$ 轮）**：每轮每个 rank 只向下一跳发送 1 个大小为 $$B/p$$ 的 chunk，同时接收上一跳发来的对应 chunk 并累加到本地；经过 $$p-1$$ 轮后，每张卡恰好各自攒出 1 个已经完成全局求和的完整 chunk（例如 rank 0 持有完整的 `ΣC1`，rank 1 持有 `ΣC2`，依此类推）；
+2. **AllGather（$$p-1=3$$ 轮）**：每轮每个 rank 将自己刚拿到的完整归约 chunk 沿环继续转发给下一跳（不再做加法），再经过 $$p-1$$ 轮后，所有 ranks 都收齐全部 $$p$$ 个归约 chunk。
 
 ```text
 阶段 1：ReduceScatter（每步发 1 个 chunk 并累加，共 p-1 步）
@@ -198,14 +198,14 @@ after:  every rank owns identical reduced Y, size B
   3步后: 所有 rank 均拥有完整 [ΣC0, ΣC1, ΣC2, ΣC3]
 ```
 
-每轮每个 rank 发送一个约 $B/p$ 的 chunk。忽略 self-copy、协议头与 padding，每 rank 的理想线上发送量为：
+每轮每个 rank 发送一个约 $$B/p$$ 的 chunk。忽略 self-copy、协议头与 padding，每 rank 的理想线上发送量为：
 
 $$
 V_{\text{ring, allreduce}}
 =2(p-1)\frac{B}{p}
 $$
 
-当 $p$ 很大时，该值趋近于与卡数无关的常数 $2B$，而不是随规模膨胀的 $pB$。由于仅 ReduceScatter 阶段需要执行 $(p-1)$ 轮长度为 $B/p$ 的本地归约，简化的 $\alpha$–$\beta$–$\gamma$ 时间模型为：
+当 $$p$$ 很大时，该值趋近于与卡数无关的常数 $$2B$$，而不是随规模膨胀的 $$pB$$。由于仅 ReduceScatter 阶段需要执行 $$(p-1)$$ 轮长度为 $$B/p$$ 的本地归约，简化的 $$\alpha$$–$$\beta$$–$$\gamma$$ 时间模型为：
 
 $$
 T_{\text{ring}}
@@ -214,11 +214,11 @@ T_{\text{ring}}
 +\frac{p-1}{p}B\gamma
 $$
 
-Ring 的优势是大消息下每 rank 的数据量逼近带宽理论下界，且通信稳定地流过邻接链路；代价是串行步数随 $p$ 线性增长（$p=8$ 时 14 步，$p=64$ 时 126 步，$p=1024$ 时高达 2046 步），小消息很容易被 $2(p-1)\alpha$ 的固定延迟支配。
+Ring 的优势是大消息下每 rank 的数据量逼近带宽理论下界，且通信稳定地流过邻接链路；代价是串行步数随 $$p$$ 线性增长（$$p=8$$ 时 14 步，$$p=64$$ 时 126 步，$$p=1024$$ 时高达 2046 步），小消息很容易被 $$2(p-1)\alpha$$ 的固定延迟支配。
 
 ### Tree AllReduce 为什么更适合延迟敏感区间
 
-为了压缩步数，最直接的思路是改用树形结构：先沿树向 root 逐层 Reduce，再沿树向叶节点 Broadcast。在单端口模型下，采用每轮活跃节点数减半/翻倍的**二项树（binomial tree）**时，向上归约与向下广播各自需要 $\lceil\log_2 p\rceil$ 轮。若未做分块流水线、每步传递完整 $B$，关键路径耗时近似为：
+为了压缩步数，最直接的思路是改用树形结构：先沿树向 root 逐层 Reduce，再沿树向叶节点 Broadcast。在单端口模型下，采用每轮活跃节点数减半/翻倍的**二项树（binomial tree）**时，向上归约与向下广播各自需要 $$\lceil\log_2 p\rceil$$ 轮。若未做分块流水线、每步传递完整 $$B$$，关键路径耗时近似为：
 
 $$
 T_{\text{tree, simple}}
@@ -226,7 +226,7 @@ T_{\text{tree, simple}}
 +\lceil\log_2 p\rceil B\gamma
 $$
 
-与 Ring 相比，二项树的通信轮数呈对数增长：$p=8$ 时仅 6 步，$p=64$ 时 12 步，$p=1024$ 时也只有 20 步，因此在小到中等消息上延迟优势非常明显。但朴素单树也有短板：叶节点只收不发，靠近 root 的内部链路负载较重，且未分块时带宽项会乘上 $\lceil\log_2 p\rceil$。实际 GPU collective 库（如 NCCL）会结合**分块流水线（pipelining）**、**双二叉树（Double Binary Trees，让一棵树的叶节点成为另一棵树的内部节点以均衡链路）**以及多 channel 来大幅提升带宽利用率；上述简化公式主要用于理解延迟与带宽的量级趋势。
+与 Ring 相比，二项树的通信轮数呈对数增长：$$p=8$$ 时仅 6 步，$$p=64$$ 时 12 步，$$p=1024$$ 时也只有 20 步，因此在小到中等消息上延迟优势非常明显。但朴素单树也有短板：叶节点只收不发，靠近 root 的内部链路负载较重，且未分块时带宽项会乘上 $$\lceil\log_2 p\rceil$$。实际 GPU collective 库（如 NCCL）会结合**分块流水线（pipelining）**、**双二叉树（Double Binary Trees，让一棵树的叶节点成为另一棵树的内部节点以均衡链路）**以及多 channel 来大幅提升带宽利用率；上述简化公式主要用于理解延迟与带宽的量级趋势。
 
 NVIDIA 的 NCCL 调优说明也把 Ring 概括为峰值带宽利用率出色、Tree 在小到中等消息上凭借对数深度表现突出。最终选择还取决于 topology、protocol、channel 数量和运行时成本模型。
 
@@ -252,38 +252,38 @@ $$
 
 ## AllGather：Sharded 变成 Replicated
 
-设完整 tensor $X$ 沿某一维被切成 $p$ 个 rank-ordered shards：
+设完整 tensor $$X$$ 沿某一维被切成 $$p$$ 个 rank-ordered shards：
 
 $$
 X=[X_0,X_1,\ldots,X_{p-1}]
 $$
 
-每个 $X_r$ 大约 $B/p$ bytes。AllGather 后，每个 rank 按 rank 顺序得到完整 $X$：
+每个 $$X_r$$ 大约 $$B/p$$ bytes。AllGather 后，每个 rank 按 rank 顺序得到完整 $$X$$：
 
 ```text
 before: rank r owns Xr, size B/p
 after:  every rank owns [X0 | X1 | ... | X(p-1)], size B
 ```
 
-Ring AllGather 经过 $p-1$ 轮，每 rank 的理想线上发送量是：
+Ring AllGather 经过 $$p-1$$ 轮，每 rank 的理想线上发送量是：
 
 $$
 V_{\text{allgather}}=\frac{p-1}{p}B
 $$
 
-容易混淆的是 API 视角：若把“每 rank 输入大小”记为 $b$，那么输出为 $pb$，线上发送量为 $(p-1)b$。两种写法完全一致，因为 $B=pb$。
+容易混淆的是 API 视角：若把“每 rank 输入大小”记为 $$b$$，那么输出为 $$pb$$，线上发送量为 $$(p-1)b$$。两种写法完全一致，因为 $$B=pb$$。
 
 AllGather 只拼接，不做求和。它依赖 shard 到 rank 的映射；若模型保存时的 shard order 与新 communicator 的 rank order 不一致，即使 collective 成功返回，重建的 tensor 也可能在语义上错误。
 
 ## ReduceScatter：Partial 变成 Sharded
 
-每个 rank 输入一个完整 shape 的 partial tensor $X_r$，先逐元素归约为：
+每个 rank 输入一个完整 shape 的 partial tensor $$X_r$$，先逐元素归约为：
 
 $$
 Y=\bigoplus_r X_r
 $$
 
-再让 rank $r$ 只保留 $Y_r$：
+再让 rank $$r$$ 只保留 $$Y_r$$：
 
 ```text
 before: every rank owns a full-sized partial contribution, B bytes
@@ -300,7 +300,7 @@ $$
 
 ## All-to-All：Sharded 不是唯一的分片方式
 
-All-to-All 的输入不是“大家各持有完整 tensor 的同一种 contribution”，而是每个 source rank 为每个 destination 准备不同的数据。等长版本中，每个 rank 的发送缓冲区被分成 $p$ 块：
+All-to-All 的输入不是“大家各持有完整 tensor 的同一种 contribution”，而是每个 source rank 为每个 destination 准备不同的数据。等长版本中，每个 rank 的发送缓冲区被分成 $$p$$ 块：
 
 ```text
 source rank i send buffer:
@@ -310,19 +310,19 @@ destination rank j receive buffer:
 [ from rank 0 | from rank 1 | ... | from rank p-1 ]
 ```
 
-若每 rank send buffer 总大小为 $B_{\text{local}}$，每个 peer 块约 $B_{\text{local}}/p$，排除本地块后的理想线上发送量为：
+若每 rank send buffer 总大小为 $$B_{\text{local}}$$，每个 peer 块约 $$B_{\text{local}}/p$$，排除本地块后的理想线上发送量为：
 
 $$
 V_{\text{alltoall}}=\frac{p-1}{p}B_{\text{local}}
 $$
 
-这个公式的系数看起来和 AllGather 相同，但两者的基准大小与数据语义截然不同：AllGather 中 $B$ 是全体 ranks 拼出的**全局逻辑 tensor**，全网要把这一份 $B$ 复制给所有 peers；而 All-to-All 中每个 rank 各自持有独立的 $B_{\text{local}}$，如果把全体 ranks 的输入总和记作 $B_{\text{global}} = p B_{\text{local}}$，则每 rank 线上发送量其实是 $\frac{p-1}{p^2} B_{\text{global}}$。它本质上是一次全局矩阵转置（personalized exchange），评估流量时必须先对齐参考基准。
+这个公式的系数看起来和 AllGather 相同，但两者的基准大小与数据语义截然不同：AllGather 中 $$B$$ 是全体 ranks 拼出的**全局逻辑 tensor**，全网要把这一份 $$B$$ 复制给所有 peers；而 All-to-All 中每个 rank 各自持有独立的 $$B_{\text{local}}$$，如果把全体 ranks 的输入总和记作 $$B_{\text{global}} = p B_{\text{local}}$$，则每 rank 线上发送量其实是 $$\frac{p-1}{p^2} B_{\text{global}}$$。它本质上是一次全局矩阵转置（personalized exchange），评估流量时必须先对齐参考基准。
 
 ## Ragged All-to-All：MoE 的真实输入通常不等长
 
 标准等长 All-to-All 假设所有 source-destination pair 的块大小相同。MoE router 却可能把大量 tokens 发给某个热门 expert，而另一个 expert 几乎没有 token。此时需要 variable-split All-to-All，也就是 MPI 中的 `Alltoallv` 或 PyTorch `all_to_all_single` 的 split-size 形式。
 
-设 $c_{ij}$ 表示 source rank $i$ 发往 destination rank $j$ 的元素数。合法交换必须满足每一对 peers 的发送与接收一致：
+设 $$c_{ij}$$ 表示 source rank $$i$$ 发往 destination rank $$j$$ 的元素数。合法交换必须满足每一对 peers 的发送与接收一致：
 
 $$
 \text{sendcount}_{i\rightarrow j}
@@ -349,34 +349,34 @@ router output
 
 | 操作 | 每 rank 输入 | 结束后的 owner | Ring / 理想化每 rank 线上发送量 |
 | --- | --- | --- | ---: |
-| Broadcast | root 有 $B$ | 所有 ranks 各有 $B$ | 取决于树/环拓扑；全局有效交付下界 $(p-1)B$，root 至少发出 $B$ |
-| Reduce | 每 rank 有 partial $B$ | root 有 reduced $B$ | 取决于树/环拓扑；全局有效汇入下界 $(p-1)B$，root 至少收入 $B$ |
-| AllReduce | 每 rank 有 partial $B$ | 所有 ranks 各有 reduced $B$ | $2(p-1)B/p$ |
-| AllGather | 每 rank 有 shard $B/p$ | 所有 ranks 各有完整 $B$ | $(p-1)B/p$ |
-| ReduceScatter | 每 rank 有 partial $B$ | 每 rank 有 reduced shard $B/p$ | $(p-1)B/p$ |
-| All-to-All | 每 rank 有按目的地切分的 $B_{\text{local}}$ | 每 rank 收到来自各 source 的 $B_{\text{local}}$ | $(p-1)B_{\text{local}}/p$ |
+| Broadcast | root 有 $$B$$ | 所有 ranks 各有 $$B$$ | 取决于树/环拓扑；全局有效交付下界 $$(p-1)B$$，root 至少发出 $$B$$ |
+| Reduce | 每 rank 有 partial $$B$$ | root 有 reduced $$B$$ | 取决于树/环拓扑；全局有效汇入下界 $$(p-1)B$$，root 至少收入 $$B$$ |
+| AllReduce | 每 rank 有 partial $$B$$ | 所有 ranks 各有 reduced $$B$$ | $$2(p-1)B/p$$ |
+| AllGather | 每 rank 有 shard $$B/p$$ | 所有 ranks 各有完整 $$B$$ | $$(p-1)B/p$$ |
+| ReduceScatter | 每 rank 有 partial $$B$$ | 每 rank 有 reduced shard $$B/p$$ | $$(p-1)B/p$$ |
+| All-to-All | 每 rank 有按目的地切分的 $$B_{\text{local}}$$ | 每 rank 收到来自各 source 的 $$B_{\text{local}}$$ | $$(p-1)B_{\text{local}}/p$$ |
 
 表中的 bytes 是理解通信下界的工具，而非 `nccl-tests` 或网卡计数器必然直接显示的数值。不同算法可能让同一字节经过多个物理 hops；多 rail、switch offload、双向链路以及层级化算法也会改变“该除以哪条带宽”。
 
 ## Data Parallel：梯度为什么落到 AllReduce
 
-标准 DDP 在每个 rank 上保留完整参数，并处理不同 mini-batch。若本地梯度为 $g_r$，全局平均梯度为：
+标准 DDP 在每个 rank 上保留完整参数，并处理不同 mini-batch。若本地梯度为 $$g_r$$，全局平均梯度为：
 
 $$
 g=\frac{1}{p}\sum_{r=0}^{p-1}g_r
 $$
 
-AllReduce 让每个 rank 都得到相同 $g$，随后各自运行相同 optimizer update。此处 gradient 在 collective 前是 `Partial`，后是 `Replicated`。
+AllReduce 让每个 rank 都得到相同 $$g$$，随后各自运行相同 optimizer update。此处 gradient 在 collective 前是 `Partial`，后是 `Replicated`。
 
-上式默认每个 rank 的 $g_r$ 使用相同 loss normalization，且包含相同数量的有效样本或 tokens。若 rank $r$ 的有效权重为 $w_r$，sample-wise 或 token-wise 全局平均应是 $\sum_r w_rg_r/\sum_r w_r$，不能无条件把各 rank 的局部平均再等权平均。最后一个不齐的 batch、变长 sequence 和动态丢样本都会触发这条边界。
+上式默认每个 rank 的 $$g_r$$ 使用相同 loss normalization，且包含相同数量的有效样本或 tokens。若 rank $$r$$ 的有效权重为 $$w_r$$，sample-wise 或 token-wise 全局平均应是 $$\sum_r w_rg_r/\sum_r w_r$$，不能无条件把各 rank 的局部平均再等权平均。最后一个不齐的 batch、变长 sequence 和动态丢样本都会触发这条边界。
 
-若全部梯度总大小为 $G$ bytes，Ring AllReduce 的理想每 rank 线上发送量约为：
+若全部梯度总大小为 $$G$$ bytes，Ring AllReduce 的理想每 rank 线上发送量约为：
 
 $$
 2\frac{p-1}{p}G
 $$
 
-实际 DDP 通常不会等 backward 全部结束后才发送一块 $G$。它把 gradients 装入 buckets，当某个 bucket 的参数梯度都 ready 时就发起 collective，与更早层的 backward 计算重叠。bucket 太小会增加 $\alpha$ 与 kernel launch 开销；太大则推迟首个通信，减少 overlap 窗口。
+实际 DDP 通常不会等 backward 全部结束后才发送一块 $$G$$。它把 gradients 装入 buckets，当某个 bucket 的参数梯度都 ready 时就发起 collective，与更早层的 backward 计算重叠。bucket 太小会增加 $$\alpha$$ 与 kernel launch 开销；太大则推迟首个通信，减少 overlap 窗口。
 
 ## FSDP/ZeRO：AllGather 与 ReduceScatter 构成状态生命周期
 
@@ -398,15 +398,15 @@ reduced gradient shard B/p
   → local optimizer update
 ```
 
-上图对应 PyTorch FSDP `FULL_SHARD`、ZeRO-3 一类“forward 后立即释放完整参数”的典型生命周期。忽略预取、重计算和共享参数等额外因素，当完整参数与完整梯度在各自通信 dtype 下都占 $B$ 字节时，两次 AllGather 加一次 ReduceScatter 的理想每 rank 线上发送量可简化为：
+上图对应 PyTorch FSDP `FULL_SHARD`、ZeRO-3 一类“forward 后立即释放完整参数”的典型生命周期。忽略预取、重计算和共享参数等额外因素，当完整参数与完整梯度在各自通信 dtype 下都占 $$B$$ 字节时，两次 AllGather 加一次 ReduceScatter 的理想每 rank 线上发送量可简化为：
 
 $$
 3\frac{p-1}{p}B
 $$
 
-更一般地，令 $B_{\text{param}}$、$B_{\text{grad}}$ 分别表示通信中完整参数、完整梯度的字节数，发送量是 $(p-1)(2B_{\text{param}}+B_{\text{grad}})/p$。例如在混合精度训练中，若 $N$ 个参数以 BF16（2 字节）执行 AllGather、梯度以 FP32（4 字节）执行 ReduceScatter，则括号内为 $2(2N)+4N=8N$ 字节，比误将 BF16 参数大小直接乘 3 算出的 $6N$ 字节多出三分之一；[FSDP2 MixedPrecisionPolicy](https://docs.pytorch.org/docs/main/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.MixedPrecisionPolicy) 正是分别控制 `param_dtype` 与 `reduce_dtype`。
+更一般地，令 $$B_{\text{param}}$$、$$B_{\text{grad}}$$ 分别表示通信中完整参数、完整梯度的字节数，发送量是 $$(p-1)(2B_{\text{param}}+B_{\text{grad}})/p$$。例如在混合精度训练中，若 $$N$$ 个参数以 BF16（2 字节）执行 AllGather、梯度以 FP32（4 字节）执行 ReduceScatter，则括号内为 $$2(2N)+4N=8N$$ 字节，比误将 BF16 参数大小直接乘 3 算出的 $$6N$$ 字节多出三分之一；[FSDP2 MixedPrecisionPolicy](https://docs.pytorch.org/docs/main/distributed.fsdp.fully_shard.html#torch.distributed.fsdp.MixedPrecisionPolicy) 正是分别控制 `param_dtype` 与 `reduce_dtype`。
 
-若配置选择在 forward 后保留完整参数直到 backward 完成（例如 `SHARD_GRAD_OP` / ZeRO-2），就只需一次 AllGather 和一次 ReduceScatter，发送量为 $(p-1)(B_{\text{param}}+B_{\text{grad}})/p$；在两者同精度相等时化为 $2(p-1)B/p$，与 Ring AllReduce 的理想量级相同。代价是完整参数驻留更久、峰值显存更高。FSDP 的目标不是凭空消除通信，而是在通信量和显存之间权衡生命周期，并把 parameters、gradients、optimizer states 的长期 ownership 保持为 sharded。
+若配置选择在 forward 后保留完整参数直到 backward 完成（例如 `SHARD_GRAD_OP` / ZeRO-2），就只需一次 AllGather 和一次 ReduceScatter，发送量为 $$(p-1)(B_{\text{param}}+B_{\text{grad}})/p$$；在两者同精度相等时化为 $$2(p-1)B/p$$，与 Ring AllReduce 的理想量级相同。代价是完整参数驻留更久、峰值显存更高。FSDP 的目标不是凭空消除通信，而是在通信量和显存之间权衡生命周期，并把 parameters、gradients、optimizer states 的长期 ownership 保持为 sharded。
 
 ## Tensor Parallel：Partial Output 为什么需要求和
 
@@ -422,9 +422,9 @@ $$
 Y=\sum_{r=0}^{p-1}Y_r
 $$
 
-因此 $Y_r$ 是 `Partial` 而不是普通 shard，需要 AllReduce 才能恢复每 rank 都可使用的 replicated residual。Attention output projection 也有类似落点。
+因此 $$Y_r$$ 是 `Partial` 而不是普通 shard，需要 AllReduce 才能恢复每 rank 都可使用的 replicated residual。Attention output projection 也有类似落点。
 
-TP collective 频率高，往往一层出现多次，而且处在前向与反向关键路径。即使 activation 比全模型梯度小，频繁的小到中等消息也可能更受 $\alpha$、拓扑和同步等待影响。因此，DP 与 TP 不应只比较“总 bytes”，还要比较 collective 数量、大小分布和是否能 overlap。
+TP collective 频率高，往往一层出现多次，而且处在前向与反向关键路径。即使 activation 比全模型梯度小，频繁的小到中等消息也可能更受 $$\alpha$$、拓扑和同步等待影响。因此，DP 与 TP 不应只比较“总 bytes”，还要比较 collective 数量、大小分布和是否能 overlap。
 
 ## Sequence Parallel：把 AllReduce 的中间状态保留下来
 
@@ -461,15 +461,15 @@ Context Parallel 把输入 sequence 长期切在多个 ranks 上，但 Attention
 
 ## Expert Parallel：从 Assignment 到实际传输布局
 
-在 MoE 中，router 为每个 token 选出 Top-$k$ experts。若一共有 $N_t$ 个 tokens，且每条路由均保留，则逻辑路由数是：
+在 MoE 中，router 为每个 token 选出 Top-$$k$$ experts。若一共有 $$N_t$$ 个 tokens，且每条路由均保留，则逻辑路由数是：
 
 $$
 N_a=N_t\times k
 $$
 
-个 expert assignments，而不是 $N_t$ 个原始 tokens。但逻辑路由数不等于实际跨卡发送的 hidden-state 行数：多个目标 experts 落在同一个 rank 时，dispatcher 可以只传一份 token，再在目标 rank 本地展开；路由到本地 expert 的 token 也不需要跨卡传输。例如一个 token 的 Top-3 experts 都在同一个远端 rank 时，朴素 expert-expanded 路径会发三行，按目标 rank 去重则只需发一行。[DeepEP ElasticHandle](https://github.com/deepseek-ai/DeepEP/blob/main/deep_ep/buffers/elastic.py) 就明确区分了按 rank 去重的 token counts 与按 expert 展开并对齐的 counts。
+个 expert assignments，而不是 $$N_t$$ 个原始 tokens。但逻辑路由数不等于实际跨卡发送的 hidden-state 行数：多个目标 experts 落在同一个 rank 时，dispatcher 可以只传一份 token，再在目标 rank 本地展开；路由到本地 expert 的 token 也不需要跨卡传输。例如一个 token 的 Top-3 experts 都在同一个远端 rank 时，朴素 expert-expanded 路径会发三行，按目标 rank 去重则只需发一行。[DeepEP EPHandle](https://github.com/deepseek-ai/DeepEP/blob/main/deep_ep/buffers/ep.py)（早期 V2 接口为 `ElasticHandle`）就明确区分了按 rank 去重的 token counts 与按 expert 展开并对齐的 counts。
 
-dispatch 把所需 hidden states 交给 expert owners；expert 通过分组矩阵乘（grouped GEMM）计算完成后，combine 再把输出贡献送回原 token owner。设隐藏维度为 $H$、元素占 $d$ 字节，朴素未去重的逻辑负载上界为 $N_t k H d$ bytes；而真实网络传输字节应按实际 layout 的 peer counts、dtype、对齐和 metadata 求和，不能直接用 $N_t k H d$ 代替所有实现的网络流量。
+dispatch 把所需 hidden states 交给 expert owners；expert 通过分组矩阵乘（grouped GEMM）计算完成后，combine 再把输出贡献送回原 token owner。设隐藏维度为 $$H$$、元素占 $$d$$ 字节，朴素未去重的逻辑负载上界为 $$N_t k H d$$ bytes；而真实网络传输字节应按实际 layout 的 peer counts、dtype、对齐和 metadata 求和，不能直接用 $$N_t k H d$$ 代替所有实现的网络流量。
 
 ```text
 source-token layout
@@ -498,7 +498,7 @@ AllReduce 是语义，Ring 和 Tree 是实现算法。库可以根据 message si
 
 | 条件 | 常见倾向 | 原因 |
 | --- | --- | --- |
-| 小消息、rank 多 | Tree/recursive doubling | 减少 $\alpha$ 主导的步骤数 |
+| 小消息、rank 多 | Tree/recursive doubling | 减少 $$\alpha$$ 主导的步骤数 |
 | 大消息、规则拓扑 | Ring/带宽型算法 | 每 rank bytes 接近带宽下界 |
 | 跨节点且层级明显 | Hierarchical | 先节点内归并，再走稀缺的节点间链路 |
 | 不规则 All-to-All | Pairwise/分层/专用交换 | 目的地与大小均不相同 |
@@ -655,35 +655,35 @@ Collective 只完成数据交换，不提供 optimizer step 的 exactly-once。�
 
 ## 性能诊断第二步：区分 Algorithm Bandwidth 与 Bus Bandwidth
 
-若一次 collective 的基准数据量记作 $B$、实测耗时为 $T$，应用层最直观看到的**算法带宽（algorithm bandwidth）**为：
+若一次 collective 的基准数据量记作 $$B$$、实测耗时为 $$T$$，应用层最直观看到的**算法带宽（algorithm bandwidth）**为：
 
 $$
 \text{algbw}=\frac{B}{T}
 $$
 
-但不同 collective 为了交付同一份 $B$，每个 rank 实际推送到互联上的字节数并不相等。例如 AllReduce 每 rank 需要发出约 $2\frac{p-1}{p}B$，而 AllGather 每 rank 只需发出 $\frac{p-1}{p}B$。因此 `nccl-tests` 等基准工具会把 `algbw` 乘以对应操作的通信量系数，换算为规范化的**总线带宽（bus bandwidth，`busbw`）**，以便跨不同 rank 数估算互联硬件的利用率：
+但不同 collective 为了交付同一份 $$B$$，每个 rank 实际推送到互联上的字节数并不相等。例如 AllReduce 每 rank 需要发出约 $$2\frac{p-1}{p}B$$，而 AllGather 每 rank 只需发出 $$\frac{p-1}{p}B$$。因此 `nccl-tests` 等基准工具会把 `algbw` 乘以对应操作的通信量系数，换算为规范化的**总线带宽（bus bandwidth，`busbw`）**，以便跨不同 rank 数估算互联硬件的利用率：
 
-| Collective | `algbw` 中基准 $B$ 的口径 | `busbw` 换算公式（`nccl-tests` 标准） | $p=8$ 时换算因子 |
+| Collective | `algbw` 中基准 $$B$$ 的口径 | `busbw` 换算公式（`nccl-tests` 标准） | $$p=8$$ 时换算因子 |
 | --- | --- | --- | ---: |
-| AllReduce | 每 rank 输入/输出大小 $B$ | $\text{busbw}=\text{algbw}\times \frac{2(p-1)}{p}$ | $1.750$ |
-| AllGather | 输出总大小 $B$（$=p\times b$） | $\text{busbw}=\text{algbw}\times \frac{p-1}{p}$ | $0.875$ |
-| ReduceScatter | 输入总大小 $B$（$=p\times b$） | $\text{busbw}=\text{algbw}\times \frac{p-1}{p}$ | $0.875$ |
-| All-to-All | 每 rank buffer 大小 $B_{\text{local}}$ | $\text{busbw}=\text{algbw}\times \frac{p-1}{p}$ | $0.875$ |
-| Broadcast | 广播 tensor 大小 $B$ | $\text{busbw}=\text{algbw}$ | $1.000$ |
-| Reduce | 归约 tensor 大小 $B$ | $\text{busbw}=\text{algbw}$ | $1.000$ |
+| AllReduce | 每 rank 输入/输出大小 $$B$$ | $$\text{busbw}=\text{algbw}\times \frac{2(p-1)}{p}$$ | $$1.750$$ |
+| AllGather | 输出总大小 $$B$$（$$=p\times b$$） | $$\text{busbw}=\text{algbw}\times \frac{p-1}{p}$$ | $$0.875$$ |
+| ReduceScatter | 输入总大小 $$B$$（$$=p\times b$$） | $$\text{busbw}=\text{algbw}\times \frac{p-1}{p}$$ | $$0.875$$ |
+| All-to-All | 每 rank buffer 大小 $$B_{\text{local}}$$ | $$\text{busbw}=\text{algbw}\times \frac{p-1}{p}$$ | $$0.875$$ |
+| Broadcast | 广播 tensor 大小 $$B$$ | $$\text{busbw}=\text{algbw}$$ | $$1.000$$ |
+| Reduce | 归约 tensor 大小 $$B$$ | $$\text{busbw}=\text{algbw}$$ | $$1.000$$ |
 
-> Broadcast 和 Reduce 的因子为 $1$，是因为无论 $p$ 多大，最慢的一条链路（如 root 的发送/接收端口）至少必须把整块 $B$ 完整发出或收满一次，单卡端口带宽直接构成速度上限。
+> Broadcast 和 Reduce 的因子为 $$1$$，是因为无论 $$p$$ 多大，最慢的一条链路（如 root 的发送/接收端口）至少必须把整块 $$B$$ 完整发出或收满一次，单卡端口带宽直接构成速度上限。
 
-举一个具体算例：在 $p=8$ 卡上执行一次 $B=1\text{ GB}$（按十进制 $10^9$ bytes 计）的 AllReduce，实测耗时 $T=5\text{ ms}$：
+举一个具体算例：在 $$p=8$$ 卡上执行一次 $$B=1\text{ GB}$$（按十进制 $$10^9$$ bytes 计）的 AllReduce，实测耗时 $$T=5\text{ ms}$$：
 
-- 应用视角的算法带宽：$\text{algbw} = 1\text{ GB} / 0.005\text{ s} = 200\text{ GB/s}$；
-- 折算后的总线带宽：$\text{busbw} = 200 \times \frac{2\times 7}{8} = 200 \times 1.75 = 350\text{ GB/s}$。
+- 应用视角的算法带宽：$$\text{algbw} = 1\text{ GB} / 0.005\text{ s} = 200\text{ GB/s}$$；
+- 折算后的总线带宽：$$\text{busbw} = 200 \times \frac{2\times 7}{8} = 200 \times 1.75 = 350\text{ GB/s}$$。
 
-假设单卡单向互联有效带宽标称为 $450\text{ GB/s}$，则本次通信的实际互联利用率约为 $350/450 \approx 77.8\%$；如果误拿 `algbw` 直接对比，就会错误得出“链路只利用了 $44.4\%$”的结论。
+假设单卡单向互联有效带宽标称为 $$450\text{ GB/s}$$，则本次通信的实际互联利用率约为 $$350/450 \approx 77.8\%$$；如果误拿 `algbw` 直接对比，就会错误得出“链路只利用了 $$44.4\%$$”的结论。
 
 比较任意两份带宽报告前，务必统一以下五个口径：
 
-- $B$ 是每 rank 输入、输出，还是全局逻辑 tensor（以及单位是十进制 GB 还是二进制 GiB）；
+- $$B$$ 是每 rank 输入、输出，还是全局逻辑 tensor（以及单位是十进制 GB 还是二进制 GiB）；
 - 报告的是单向、双向（TX+RX 合计）还是整机 aggregate bandwidth；
 - 是否包含 warmup、同步与校验；
 - 是否跨节点以及使用了多少张 NIC；
@@ -706,7 +706,7 @@ Profiler 显示某个 NCCL GPU kernel 持续 5 ms，不代表网络传输独自�
 
 解读这四项指标时要注意两个常见误区：首先，GPU kernel 可能在 CPU launch API 返回前就已经开始执行，因此前三项区间可能重叠，不能简单相加；其次，Queue time 较长未必代表性能异常，它往往只是因为 GPU 正在满载运行其他有效计算。
 
-在建模端到端耗时时，单个 kernel 的执行时长是 $T_{\text{kernel}}=t_{\text{kernel,end}}-t_{\text{kernel,start}}$；而若一次 collective 包含多个 kernel，关心的是从用户发起调用到结果在 GPU 就绪的端到端延迟，则应统计 $T_{\text{call}\to\text{done}}=t_{\text{collective,done}}-t_{\text{call,start}}$。至于训练 step 实际暴露出来的额外通信开销，取决于下游 consumer 何时真正需要这份结果，以及并发计算与通信之间的资源争用（overlap 本身可能因争抢 SM/显存带宽而拉长彼此的 kernel 时长），需要从整体时间线关键路径衡量，而不能简单用 kernel 时长减去一个静态 overlap 比例。
+在建模端到端耗时时，单个 kernel 的执行时长是 $$T_{\text{kernel}}=t_{\text{kernel,end}}-t_{\text{kernel,start}}$$；而若一次 collective 包含多个 kernel，关心的是从用户发起调用到结果在 GPU 就绪的端到端延迟，则应统计 $$T_{\text{call}\to\text{done}}=t_{\text{collective,done}}-t_{\text{call,start}}$$。至于训练 step 实际暴露出来的额外通信开销，取决于下游 consumer 何时真正需要这份结果，以及并发计算与通信之间的资源争用（overlap 本身可能因争抢 SM/显存带宽而拉长彼此的 kernel 时长），需要从整体时间线关键路径衡量，而不能简单用 kernel 时长减去一个静态 overlap 比例。
 
 定位根因时可以按现象分流：若所有 ranks 的通信 kernel 都晚启动，先查 producer/bucket readiness 和启动前的事件依赖；若早到 ranks 的 kernel 已开始、却长时间等待某一个 rank，查计算失衡、dataloader、expert imbalance 或 GPU 降频（throttle）；若大家同时开始且普遍偏慢，再查 topology、contention 与 protocol；若下游出现空洞，则沿 consumer 的事件依赖确认是谁延长了关键路径。
 
@@ -735,12 +735,12 @@ $$
 {\frac{1}{p}\sum_j\sum_i c_{ij}}
 $$
 
-该指标在总通信量大于 0 时有定义（全零通信轮应直接记为 `N/A`，避免出现 $0/0$），且 $c_{ij}$ 必须统一采用实际传输行数或逻辑 assignment 数之一。同时需要注意：按目标 rank 去重后的通信均衡度，反映的是网络接收负载均衡，与单个 expert 上的计算负载均衡属于两个维度。
+该指标在总通信量大于 0 时有定义（全零通信轮应直接记为 `N/A`，避免出现 $$0/0$$），且 $$c_{ij}$$ 必须统一采用实际传输行数或逻辑 assignment 数之一。同时需要注意：按目标 rank 去重后的通信均衡度，反映的是网络接收负载均衡，与单个 expert 上的计算负载均衡属于两个维度。
 
 以及：
 
 - send/recv count matrix 的最大行、最大列和零元素比例；
-- Top-$k$ 后 assignments 数与原 token 数；
+- Top-$$k$$ 后 assignments 数与原 token 数；
 - padding ratio 或 dropped-token count；
 - pack/permute、count exchange、payload exchange、unpack 的分段耗时；
 - dispatch 与 combine 是否对称；

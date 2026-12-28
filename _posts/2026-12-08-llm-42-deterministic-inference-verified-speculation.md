@@ -115,31 +115,31 @@ LLM-42 的巧妙之处在于，它没有试图把批不变算子再手写优化 
 ```text
 非确定性请求 ───────────────────────────────▶ [ 动态连续批处理 Fast Path ] ──▶ 直接输出
                                                     ▲          │
-确定性请求 ──▶ 确定性 Prefill ──▶ 暂存候选 token ─────┘          │ 凑满窗口 W（或遇 EOS 补齐）
+确定性请求 ──▶ 确定性 Prefill ──▶ 暂存候选 token ─────┘          │ 凑满 W-1 个候选（或遇 EOS 补齐到 W）
                                   ▲                             ▼
                                   │ 失配：回滚剩余候选与 KV   [ 固定形状分组验证器 Verifier ]
-                                  └───────────────────────  1. 位置不变算子并行重算 W 步
+                                  └───────────────────────  1. 位置不变算子并行前向 W 步（1 锚点 + W-1 候选）
                                                             2. 用确定性 KV 覆盖快路径 KV！
-                                                            3. 提交匹配前缀 + 第 k+1 个确定 token
+                                                            3. 提交匹配前缀 + 确定位 v_k（全匹配推进 W 个）
 ```
 
 拆开看，DVR 之所以既快又严格正确，依赖三个缺一不可的机制：
 
 ### 1. 提交规则与“必然前向推进”保证
 
-当一条确定性请求在快路径下连续生成了 $$W$$ 个候选 token（如果提前遇到 EOS 结束符，则用 dummy token 把验证输入补齐到固定窗口长度 $$W$$，确保送进验证器的张量形状恒定），验证器就会像执行一次小规模 Prefill 那样，**单次前向并行校验这 $$W$$ 个位置**。
+在确定性 Prefill（或上一轮验证）产出已确定的锚点 token $$t_{\text{prev}}$$ 后，快路径会沿着动态批处理连续生成最多 $$W - 1$$ 个候选 token（如果提前遇到 EOS 结束符，则在验证前用 dummy token 把验证输入补齐到固定窗口长度 $$W$$，确保送进验证器的张量形状恒定）。随后，验证器把 $$1$$ 个已确定锚点与 $$W - 1$$ 个快路径候选拼成长度为 $$W$$ 的固定窗口，像执行一次小规模 Prefill 那样，**单次前向并行输出 $$W$$ 个确定性下一 token 预测**（对应论文 [§4.2](https://arxiv.org/html/2601.17768v2) Fig. 8）。
 
-假设候选序列为 $$[c_0, c_1, \dots, c_{W-1}]$$，验证器在第 $$i$$ 步给出的确定性预测为 $$v_i$$，找到第一个失配下标 $$k$$（若全匹配则 $$k = W$$）：
+假设快路径生成的 $$W - 1$$ 个候选序列为 $$[c_0, c_1, \dots, c_{W-2}]$$，验证器输入长度为 $$W$$ 的序列 $$[t_{\text{prev}}, c_0, \dots, c_{W-2}]$$ 并并行产出 $$W$$ 个确定性预测 $$[v_0, v_1, \dots, v_{W-1}]$$（其中 $$v_i$$ 用于校验 $$c_i$$），找到第一个失配下标 $$k \in \{0, \dots, W - 2\}$$（若全部 $$W - 1$$ 个候选均匹配，则 $$k = W - 1$$）：
 
 - 验证器一次性提交前 $$k$$ 个匹配的候选 token $$c_0, \dots, c_{k-1}$$；
-- 紧接着，**直接追加提交验证器自己在第 $$k$$ 位算出的确定性 token $$v_k$$**（当 $$k < W$$ 时替代失配的 $$c_k$$；当 $$k = W$$ 时就是多赚来的第 $$W+1$$ 个新 token！）；
-- 如果发生了失配（$$k < W$$），立即回滚丢弃 $$c_k, \dots, c_{W-1}$$ 及其对应的快路径 KV 槽位，从第 $$k+1$$ 位重新接入快路径解码。
+- 紧接着，**直接追加提交验证器自己在第 $$k$$ 位算出的确定性 token $$v_k$$**（当 $$k < W - 1$$ 时替代失配的 $$c_k$$；当 $$k = W - 1$$ 时就是全匹配多赚来的奖励 token $$v_{W-1}$$，本轮合计向前推进 $$(W - 1) + 1 = W$$ 个新 token）；
+- 如果发生了失配（$$k < W - 1$$），立即回滚丢弃 $$c_k, \dots, c_{W-2}$$ 及其对应的快路径 KV 槽位，并以刚提交的 $$v_k$$ 作为新的确定性锚点重新接入快路径解码。
 
-这一提交规则带来了一个硬数学保证：**哪怕快路径第 0 个 token 就猜错了（$$k = 0$$），每次验证也严格至少提交 1 个确定性 token（$$v_0$$）**，因此整个协议绝对不会死循环或活锁。
+这一提交规则带来了一个硬数学保证：**哪怕快路径第 0 个候选就猜错了（$$k = 0$$），每次验证也严格至少提交 1 个确定性 token（$$v_0$$）**，因此整个协议绝对不会死循环或活锁。
 
 ### 2. 极易踩坑的正确性不变量：全匹配时也必须覆盖 KV Cache！
 
-初看 DVR，很容易冒出一个“优化冲动”：*既然窗口里的 $$W$$ 个 token 全部和验证器对上了，那快路径刚刚算出来的 KV Cache 是不是直接留着用就行了？*
+初看 DVR，很容易冒出一个“优化冲动”：*既然窗口里的 $$W - 1$$ 个候选 token 全部和验证器对上了，那快路径刚刚算出来的 KV Cache 是不是直接留着用就行了？*
 
 论文 [§4.2](https://arxiv.org/html/2601.17768v2) 给出了极其明确的否定回答：**即使 100% 匹配，验证器也必须用自己刚算出的确定性 KV 覆盖掉快路径写入的 KV Cache 条目！**
 
@@ -161,7 +161,7 @@ LLM-42 的巧妙之处在于，它没有试图把批不变算子再手写优化 
 
 <!-- example: llm42-dvr-simulator -->
 ```javascript
-// 简化 DVR 状态机：演示固定形状验证、强制 KV 覆盖不变量与分组窗口回滚成本
+// 简化 DVR 状态机：演示固定形状验证（1 锚点 + W-1 候选）、强制 KV 覆盖不变量与分组窗口回滚成本
 function simulateDvrRequest({
   totalTokens,
   windowSize,
@@ -178,9 +178,10 @@ function simulateDvrRequest({
   const trace = [];
 
   while (committed < totalTokens) {
-    // 1. 快路径连续解码一个窗口（受剩余需求上限约束，不足部分验证时 pad）
-    const steps = Math.min(windowSize, totalTokens - committed);
+    // 1. 快路径沿当前已确定锚点连续解码至多 W-1 个候选（连同 1 个锚点构成固定验证窗口 W，不足部分验证时 pad）
+    const steps = Math.min(windowSize - 1, totalTokens - committed);
     const candidates = [];
+    const driftBeforePass = kvDrift;
     for (let i = 0; i < steps; i += 1) {
       const pos = committed + i;
       fastDecoded += 1;
@@ -191,7 +192,7 @@ function simulateDvrRequest({
       kvDrift += batchDriftPerStep;
     }
 
-    // 2. 固定形状验证：找最长匹配前缀 k，并必然提交 k 个匹配 + 1 个验证器 token
+    // 2. 固定形状验证（输入长度 W = 1 锚点 + W-1 候选）：找最长匹配前缀 k，并必然提交 k 个匹配 + 1 个验证器 token
     verifyPasses += 1;
     let matchedCount = 0;
     while (matchedCount < candidates.length && candidates[matchedCount].matched) {
@@ -201,16 +202,15 @@ function simulateDvrRequest({
     const rollbackThisPass = candidates.length - matchedCount;
     rolledBack += rollbackThisPass;
 
-    // 核心保证：每次验证至少推进 1 个确定性 token（匹配前缀 + 验证器修正/追加位）
+    // 核心保证：每次验证至少推进 1 个确定性 token（匹配前缀 + 验证器修正/奖励位，全匹配时 (W-1)+1 = W）
     const advance = Math.min(totalTokens - committed, matchedCount + 1);
-    const driftAtCommit = kvDrift;
+    // 回滚时丢弃候选对应的 KV 槽位一并截断，未覆盖模式仅保留已提交匹配步数累积的漂移
+    const driftAtCommit = driftBeforePass + matchedCount * batchDriftPerStep;
     committed += advance;
     trace.push({ pass: verifyPasses, matchedCount, advance, rollbackThisPass, driftAtCommit });
 
     // 核心不变量：验证后必须用确定性 KV 覆盖快路径 KV，将历史漂移清零
-    if (overwriteKv) {
-      kvDrift = 0;
-    }
+    kvDrift = overwriteKv ? 0 : driftAtCommit;
   }
 
   return {
@@ -218,7 +218,7 @@ function simulateDvrRequest({
     fastDecoded,
     rolledBack,
     verifyPasses,
-    recomputeRatio: rolledBack / fastDecoded,
+    recomputeRatio: fastDecoded > 0 ? rolledBack / fastDecoded : 0,
     finalKvDrift: kvDrift,
     trace,
   };
@@ -244,7 +244,7 @@ const groupedSmallWindowRun = simulateDvrRequest({
 });
 ```
 
-跑完这组对比可以一眼看穿两个设计支柱：当第 20 位出现一次失配时，单请求 256 大窗口一次就作废了后面 **236 个**候选 token，而 `W = 32` 的小窗口只作废了 **12 个**（配合 8 请求分组验证照样能凑出 256 token 的计算密集验证批）；而如果把 `overwriteKv` 关掉，高漂移批次在跑完前两个窗口后累积漂移跨过阈值，后续所有位置都会和低漂移批次彻底分叉。
+跑完这组对比可以一眼看穿两个设计支柱：当第 20 位出现一次失配时，单请求 `W = 256` 大窗口（255 个候选）一次就作废了后面 **235 个**候选 token，而 `W = 32` 的小窗口（31 个候选）只作废了 **11 个**（配合 8 请求分组验证照样能凑出 256 token 的计算密集验证批）；而如果把 `overwriteKv` 关掉，高漂移批次在保留前两个窗口未覆盖的隐性漂移后，第 3 个窗口内即跨过阈值，后续所有位置都会和低漂移批次彻底分叉。
 
 ## 四、把推理全链路剩下的确定性漏洞一起堵死
 
@@ -252,13 +252,13 @@ const groupedSmallWindowRun = simulateDvrRequest({
 
 1. **验证阶段的 Attention 切分锁定**：验证器调用 FlashAttention-3 时显式固定 `num_splits = 1`，避免 split-KV 在长短不一的请求上引入额外跨块归约变化。
 2. **多卡 Tensor Parallel 的集合通信**：论文明确指出，常见的 NCCL **Ring AllReduce 既不批不变也不位置不变**（因为环状通信的切片边界与累加顺序会随槽位和通信块对齐变化，相关底层机理可参见 [NCCL 内部协议]({% post_url 2026-09-02-nccl-internals-topology-channel-protocol %}) 与 [GPU 集合通信]({% post_url 2026-08-20-gpu-collective-communication %})）。LLM-42 在多卡验证中改用 **CUDA 13.0+ 的硬件 Multimem / NVLS AllReduce**（利用 NVSwitch 硬件归约保证固定顺序）；在无 NVLS 硬件的拓扑上，则采用固定通道数的 Tree AllReduce。
-3. **非零温度下的随机采样**：很多团队以为只有 `temperature = 0` 才能谈确定性，但评估与 RL 采样经常需要 `temperature > 0` 且可复现。PyTorch 内置的 `torch.multinomial` 在不同批次下不保证严格确定，LLM-42 用带显式随机种子的 **Gumbel-Max 采样（`multinomial_with_seed`）** 取代它：为每个请求和每个 token 位置独立派生伪随机 Gumbel 噪声并做 `argmax`，彻底消除跨请求随机数状态污染。
+3. **非零温度下的随机采样**：很多团队以为只有 `temperature = 0` 才能谈确定性，但评估与 RL 采样经常需要 `temperature > 0` 且可复现。PyTorch 内置的 `torch.multinomial` 在不同批次下不保证严格确定，LLM-42 直接复用 SGLang 引入的、带显式随机种子的 **Gumbel-Max 采样（`multinomial_with_seed`）** 取代它：为每个请求和每个 token 位置独立派生伪随机 Gumbel 噪声并做 `argmax`，彻底消除跨请求随机数状态污染。
 
 ## 五、实测数据与工程适用边界
 
-论文 [§5](https://arxiv.org/html/2601.17768v2) 在 4×H100 PCIe 节点上基于 SGLang `0.5.3rc0`、Llama-3.1-8B（及更大规模多卡配置）进行了系统评估，对照组包括原生非确定性 SGLang（Non-Det）和基于批不变算子的确定性 SGLang（SGLang-Det）：
+论文 [§5](https://arxiv.org/html/2601.17768v2) 在配备 4×H100 PCIe 的实验节点上基于 SGLang `0.5.3rc0` 对单模型 `Llama-3.1-8B-Instruct` 进行了系统评估（论文明确指出受限于 PCIe 平台缺乏 NVLink/NVLS，多卡并行性能的公平评测留作未来工作），对照组包括原生非确定性 SGLang（Non-Det）和基于批不变算子的确定性 SGLang（SGLang-Det）：
 
-| 评测场景（作者报告，Llama-3.1-8B / H100 PCIe） | 非确定性基线（Non-Det） | 批不变基线（SGLang-Det） | LLM-42（分组验证） |
+| 评测场景（作者报告，Llama-3.1-8B-Instruct / H100 PCIe） | 非确定性基线（Non-Det） | 批不变基线（SGLang-Det） | LLM-42（分组验证） |
 | --- | --- | --- | --- |
 | 11 并发中仅 1 条需确定性（混合总吞吐） | 931 tok/s | 415 tok/s（-56%） | **911 tok/s**（2.2× SGLang-Det，距 Non-Det < 3%） |
 | 离线批处理 10% 确定性占比（4096 请求，分组 `8×64`） | 基准最高 | 全程吞吐下降 24%–36% | 比 SGLang-Det 快 **33%**（ShareGPT）至 **48%**（`in=2048, out=256`） |
@@ -270,7 +270,7 @@ const groupedSmallWindowRun = simulateDvrRequest({
 1. **并非跨硬件/跨版本的“绝对确定性”**：与所有基于浮点位置不变性的方案一样，LLM-42 保证的是**在同一硬件架构、同一模型权重、同一算子库与固定验证形状配置下**的比特级可复现；换用不同 GPU 架构或升级底层数学库仍可能改变基线结果。
 2. **极高确定性占比 + 高失配场景的收益收敛**：当集群中几乎 100% 都是确定性流量、且模型分布极度扁平导致回滚率大幅抬升时，验证与回滚开销会侵蚀相对全速运行的优势；不过正如表里 ArXiv 100% 确定性数据所示，实际语言模型的失配率远低于直觉担忧。
 3. **流式首字与提交缓冲**：因为候选 token 要在固定形状验证通过后才算“严格确定地提交”，在极低并发下为了凑齐固定组形状（或触发超时用 dummy 补齐），对外暴露确定性 token 会有窗口级的缓冲平滑，业务侧需要按“流式允许暂缓提交”还是“整段返回”决定接入方式。
-4. **验证范围声明**：上述全部吞吐与延迟数据均归因于 SOSP 2026 原论文报告；本文内嵌的两段 JavaScript 算例运行在 CPU 上，仅用于展示 FP32 非结合律触发的 argmax 翻转与 DVR 状态机/KV 覆盖不变量，不构成 H100 多卡性能复测。
+4. **验证范围声明**：上述全部吞吐与延迟数据均归因于 SOSP 2026 原论文报告；本文内嵌的两段 JavaScript 算例运行在 CPU 上，仅用于展示 FP32 非结合律触发的 argmax 翻转与 DVR 状态机/KV 覆盖不变量，不构成 H100 GPU 性能复测。
 
 ## 参考资料
 

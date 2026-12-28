@@ -148,7 +148,7 @@ A ─ B ───┤            ├─ E
 
 若 C 分支远慢于 D，继续优先执行已经不阻塞 Join 的 D1 后续工作，可能不能缩短 Makespan。
 
-Autellix 的 ATLAS（Adaptive Thread-Level Attained Service）用已观测的最长累计服务路径来近似关键路径（Critical Path）。论文先写出基于父节点的理想递推，落地时则简化为每个 Program 维护一个单标量累计最大值：新 Call 继承当前最大值，完成时尝试用“继承值 + 本次服务量”去更新它，无需 Serving 引擎跟踪完整的 Fork/Join 依赖图。
+Autellix 的 ATLAS（Adaptive Thread-Level Attained Service）用已观测的最长累计服务路径来近似关键路径（Critical Path）。论文先写出基于父节点的理想递推，落地时则简化为每个 Program 维护一个单标量累计最大值：新 Call 继承当前最大值，完成时尝试用“继承值 + 本次服务量”去更新它，无需 Serving 引擎跟踪完整的 Fork/Join 依赖图。因此，ATLAS 对同一个 Program 内的并行分支（如 C 与 D）会赋予相同的关键路径优先级——它主要解决 PLAS 对并行分支简单求和导致的跨 Program 过度惩罚并成组推进并行 Call，而非在单个 Program 内部区分 C 优先于 D。
 
 这种分层界限很清晰：ATLAS 仅凭 Program Identity 与服务量记账即可生效，但无法预知未来哪个分支会成为最长路径；如果系统希望进一步实现显式 Join-aware 调度、截止期传播或分支取消，就需要 Agent Runtime 通过扩展接口显式上报 Thread 与依赖关系。
 

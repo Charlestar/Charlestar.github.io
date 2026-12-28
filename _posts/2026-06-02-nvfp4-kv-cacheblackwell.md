@@ -185,7 +185,7 @@ $$
 
 因此 NVIDIA 介绍通用 NVFP4 格式时常给出“相对 FP16 约 3.5 倍、相对 FP8 约 1.8 倍”的显存缩减，而 KV Cache 专题博文则结合具体实现将其概括为相对 FP8 最高约 50% 的 footprint 降低——这是不同统计口径与底层布局下的近似表达，绝不意味着可以忽略 scale 开销。
 
-容量规划时不要手算 `4/8` 就直接把目标并发翻倍，而应以框架启动时报告的真实 page size、可分配 block 数与 scale buffer 为准；vLLM 当前的 KV cache interface 也正是为 NVFP4 单独计算含 scale 在内的 real page size，而不是把裸 dtype 字节数简单乘以 head dimension。
+容量规划时不要手算 `4/8` 就直接把目标并发翻倍，而应以框架启动时报告的真实 page size、可分配 block 数与 scale buffer 为准；vLLM 当前的 KV Cache interface 也正是为 NVFP4 单独计算含 scale 在内的 real page size，而不是把裸 dtype 字节数简单乘以 head dimension。
 
 ## KV 的写入与读取路径
 
@@ -242,7 +242,7 @@ NVFP4 是为 NVIDIA Blackwell 引入的格式，但 Blackwell 包含不同 compu
 截至 2026-09-03：
 
 - TensorRT-LLM 当前硬件矩阵把 NVFP4 KV Cache 标为支持 Blackwell SM100/SM103，未把 SM120 标为支持；
-- vLLM 当前源码已包含 `nvfp4` KV cache dtype 和专门的 page-size 路径；
+- vLLM 当前源码已包含 `nvfp4` KV Cache dtype 和专门的 page-size 路径；
 - vLLM 的实际执行仍依赖 FlashInfer/TRT-LLM attention kernel 与 GPU 架构，SM120 等路径有单独的支持缺口和演进记录。
 
 因此不能只检查 `torch.cuda.get_device_capability()` 属于 Blackwell，就假设任何 NVFP4 checkpoint 都可运行。兼容矩阵至少包含：
@@ -265,7 +265,7 @@ prefix caching / chunked prefill
 当前 TensorRT-LLM 文档要求先用 NVIDIA Model Optimizer 生成带 NVFP4 KV 配置的 checkpoint，再在运行时选择 `nvfp4` cache：
 
 ```bash
-# 以当前官方示例的约束为准：FP8 weights/activations + NVFP4 KV
+# 在 Model-Optimizer/examples/llm_ptq 目录下执行，以截至 2026-09 的官方标准示例约束为准：FP8 weights/activations + NVFP4 KV
 scripts/huggingface_example.sh \
   --model <model> \
   --quant fp8 \
@@ -284,7 +284,7 @@ llm = LLM(
 )
 ```
 
-当前文档还说明，TensorRT-LLM 在 NVFP4 KV Cache 下要求 FP8 weight/activation quantization，因此不能把这一配置随意套到其他权重精度上。模型支持矩阵也不是全绿；每次升级都应查与所用 revision 对应的 matrix。
+截至 2026-09 的标准示例文档还说明，TensorRT-LLM 在 NVFP4 KV Cache 下要求 FP8 weight/activation quantization（后续版本在 Dense FP4 MLA、NVFP4 MoE 等特定配方上已逐步扩展独立 KV 精度组合），因此不能把这一配置随意套到未验证的其他权重精度上。模型支持矩阵也不是全绿；每次升级都应查与所用 revision 对应的 matrix。
 
 Model Optimizer 可以执行 PTQ（训练后量化，Post-Training Quantization），也支持在精度敏感时继续做 QAT（量化感知训练，Quantization-Aware Training）。对于 KV Cache，校准前向不只决定权重量化尺度，更要覆盖运行时 K/V 的真实统计分布。选错 chat template、截断所有长样本或只覆盖单一领域，都会让校准分布与线上流量脱节。
 

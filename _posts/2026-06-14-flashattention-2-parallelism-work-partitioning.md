@@ -13,7 +13,7 @@ mathjax: true
 tags: [注意力机制, FlashAttention, GPU优化]
 ---
 
-第一代 FlashAttention 已经解决了精确注意力最显眼的 IO 问题：它不再把完整的 $N\times N$ score 和 probability 矩阵写回 HBM，而是分块读取 $Q, K, V$，在片上完成在线 Softmax 和输出累积。
+第一代 FlashAttention 已经解决了精确注意力最显眼的 IO 问题：它不再把完整的 $$N\times N$$ score 和 probability 矩阵写回 HBM，而是分块读取 $$Q, K, V$$，在片上完成在线 Softmax 和输出累积。
 
 算法没有近似，额外显存从二次规模降到线性规模，速度也明显超过物化 attention matrix 的实现。但在 A100 上，它的实际计算吞吐仍显著落后于优化良好的通用矩阵乘法（GEMM）。
 
@@ -37,7 +37,7 @@ block 层：能启动多少 thread blocks，occupancy 是否足够
 warp 层：寄存器、shared memory、同步与数据交换是否高效
 ```
 
-第一代 FlashAttention 主要改变数据流：让 $Q, K, V$ 的 tile 在 SRAM/寄存器中尽可能完成 $QK^T$、Softmax 和 $PV$，从而避免巨大的 HBM 往返。
+第一代 FlashAttention 主要改变数据流：让 $$Q, K, V$$ 的 tile 在 SRAM/寄存器中尽可能完成 $$QK^T$$、Softmax 和 $$PV$$，从而避免巨大的 HBM 往返。
 
 但一个 tile 放进片上之后，仍要回答：
 
@@ -70,7 +70,7 @@ T \approx
 +T_{sync}
 $$
 
-即使 $F_{nonmatmul}\ll F_{matmul}$，只要 $P_{scalar}$ 小得多，第二项仍可能占据明显时间。在线 Softmax 恰好包含 row max、exp、row sum、rescale 等非矩阵操作。
+即使 $$F_{nonmatmul}\ll F_{matmul}$$，只要 $$P_{scalar}$$ 小得多，第二项仍可能占据明显时间。在线 Softmax 恰好包含 row max、exp、row sum、rescale 等非矩阵操作。
 
 所以 FA2 的目标不是机械地减少总 FLOPs，而是尽量减少昂贵的非矩阵 FLOPs，并让剩余工作更连续地喂给 Tensor Core。
 
@@ -82,21 +82,21 @@ $$
 Q,K,V\in\mathbb{R}^{N\times d}
 $$
 
-将 $Q$ 沿序列维分为每块 $B_r$ 行的 $Q_i$，将 $K, V$ 同样沿序列维分为每块 $B_c$ 行的 $K_j, V_j$（在 $N \times N$ 的分数矩阵 $S$ 中分别对应行块与列块）。一个 $Q$ block 要遍历所有可见的 $K/V$ blocks（为书写简洁，下文暂将缩放因子 $1/\sqrt{d}$ 吸收进 $Q_i$ 或分数中）：
+将 $$Q$$ 沿序列维分为每块 $$B_r$$ 行的 $$Q_i$$，将 $$K, V$$ 同样沿序列维分为每块 $$B_c$$ 行的 $$K_j, V_j$$（在 $$N \times N$$ 的分数矩阵 $$S$$ 中分别对应行块与列块）。一个 $$Q$$ block 要遍历所有可见的 $$K/V$$ blocks（为书写简洁，下文暂将缩放因子 $$1/\sqrt{d}$$ 吸收进 $$Q_i$$ 或分数中）：
 
 $$
 S_i^{(j)}=Q_iK_j^T
 $$
 
-然后更新当前行块的最大值 $m_i$、指数和 $\ell_i$ 与输出累积 $O_i$。在线 Softmax 使各 KV tile 的局部统计可以精确合并，而不需要保存完整 $S$。
+然后更新当前行块的最大值 $$m_i$$、指数和 $$\ell_i$$ 与输出累积 $$O_i$$。在线 Softmax 使各 KV tile 的局部统计可以精确合并，而不需要保存完整 $$S$$。
 
-第一代与第二代都建立在这个结构上。FA2 没有把复杂度从 $O(N^2d)$ 变成线性，也没有用稀疏近似；它改变的是循环顺序、状态表示和并行任务边界。
+第一代与第二代都建立在这个结构上。FA2 没有把复杂度从 $$O(N^2d)$$ 变成线性，也没有用稀疏近似；它改变的是循环顺序、状态表示和并行任务边界。
 
 这点很重要：如果把 FA2 解释成一种新的 attention 公式，就会错过它最有价值的系统思想——同一个数学算法，映射到不同硬件层级可以有很大性能差异。
 
 ## 改动一：延迟归一化，减少非矩阵运算
 
-在线 Softmax 在合并一个新 KV block 时，要处理最大值变化带来的 rescale。设此前统计为 $m^{old},\ell^{old},O^{old}$，新 block 的 scores 为 $S$，更新后的最大值为：
+在线 Softmax 在合并一个新 KV block 时，要处理最大值变化带来的 rescale。设此前统计为 $$m^{old},\ell^{old},O^{old}$$，新 block 的 scores 为 $$S$$，更新后的最大值为：
 
 $$
 m^{new}=\max(m^{old},\operatorname{rowmax}(S))
@@ -110,7 +110,7 @@ $$
 +\operatorname{rowsum}(e^{S-m^{new}})
 $$
 
-如果每一轮都像 FlashAttention-1 那样维护已经除以 $\ell$ 的归一化输出 $O^{\text{old}}$，每次合并新块就必须先乘以 $\operatorname{diag}(\ell^{\text{old}})$ 还原、再乘以 $e^{m^{\text{old}}-m^{\text{new}}}$，加上新贡献后再除以 $\operatorname{diag}(\ell^{\text{new}})$，引入大量逐元素标量运算。FA2 改为在循环中只维护未做最终归一化的输出累积 $\widetilde O$：
+如果每一轮都像 FlashAttention-1 那样维护已经除以 $$\ell$$ 的归一化输出 $$O^{\text{old}}$$，每次合并新块就必须先乘以 $$\operatorname{diag}(\ell^{\text{old}})$$ 还原、再乘以 $$e^{m^{\text{old}}-m^{\text{new}}}$$，加上新贡献后再除以 $$\operatorname{diag}(\ell^{\text{new}})$$，引入大量逐元素标量运算。FA2 改为在循环中只维护未做最终归一化的输出累积 $$\widetilde O$$：
 
 $$
 \widetilde O^{\text{new}}
@@ -118,17 +118,17 @@ $$
 +e^{S-m^{\text{new}}}V
 $$
 
-把每轮反复乘除 $\ell$ 的开销全部省掉，直到遍历完所有 KV blocks 后，才统一做一次除法：
+把每轮反复乘除 $$\ell$$ 的开销全部省掉，直到遍历完所有 KV blocks 后，才统一做一次除法：
 
 $$
 O=\operatorname{diag}(\ell)^{-1}\widetilde O
 $$
 
-这些式子对每一行独立应用，初始化为 $m=-\infty,\ell=0,\widetilde O=0$。若当前 tile 中某行没有任何有效 key，应直接保持该行状态，避免计算 $-\infty-(-\infty)$ 导致 `NaN`；首个非空 tile 到来时，旧状态的缩放系数取 0。遍历结束仍无有效 key 的行不能执行除以 0，应按接口约定处理（[FlashAttention README 的 causal 对齐说明](https://github.com/Dao-AILab/flash-attention#21-change-behavior-of-causal-flag)规定全 mask 行输出为 0），重建 $P$ 与 backward 阶段也需对这类空行单独遮蔽。
+这些式子对每一行独立应用，初始化为 $$m=-\infty,\ell=0,\widetilde O=0$$。若当前 tile 中某行没有任何有效 key，应直接保持该行状态，避免计算 $$-\infty-(-\infty)$$ 导致 `NaN`；首个非空 tile 到来时，旧状态的缩放系数取 0。遍历结束仍无有效 key 的行不能执行除以 0，应按接口约定处理（[FlashAttention README 的 causal 对齐说明](https://github.com/Dao-AILab/flash-attention#21-change-behavior-of-causal-flag)规定全 mask 行输出为 0），重建 $$P$$ 与 backward 阶段也需对这类空行单独遮蔽。
 
-这并没有牺牲数值稳定性：最大值变化时，旧累积依然按 $e^{m^{\text{old}}-m^{\text{new}}}$ 缩放，只是把不必在每轮执行的归一化除法推迟到了循环末尾。
+这并没有牺牲数值稳定性：最大值变化时，旧累积依然按 $$e^{m^{\text{old}}-m^{\text{new}}}$$ 缩放，只是把不必在每轮执行的归一化除法推迟到了循环末尾。
 
-另一个细节是反向传播不必同时保存 row max $m$ 和指数和 $\ell$，只需保存合并后的 logsumexp 标量：
+另一个细节是反向传播不必同时保存 row max $$m$$ 和指数和 $$\ell$$，只需保存合并后的 logsumexp 标量：
 
 $$
 L=m+\log\ell
@@ -144,7 +144,7 @@ $$
 
 ## 因果掩码也应在 Tile 层提前判断
 
-对于 causal attention，位置 $i$ 不能读取未来位置 $j>i$。分块后，tile 可分为三类：
+对于 causal attention，位置 $$i$$ 不能读取未来位置 $$j>i$$。分块后，tile 可分为三类：
 
 ```text
 完全在因果边界内：直接计算，不必逐元素检查 mask
@@ -188,13 +188,13 @@ N_{blocks}^{FA2}
 \left\lceil\frac{N}{B_r}\right\rceil
 $$
 
-例如 batch=1、heads=32、sequence=8192、$B_r=128$：
+例如 batch=1、heads=32、sequence=8192、$$B_r=128$$：
 
 $$
 1\times32\times64=2048
 $$
 
-个 row-block 任务，调度器有充足工作分发给 108 个 SM。每个 worker 负责自己的 $Q_i$ 与输出 $O_i$，遍历它能看到的 K/V blocks。
+个 row-block 任务，调度器有充足工作分发给 108 个 SM。每个 worker 负责自己的 $$Q_i$$ 与输出 $$O_i$$，遍历它能看到的 K/V blocks。
 
 ## 为什么 Forward 的 Row Blocks 可以独立
 
@@ -222,7 +222,7 @@ dV=P^TdO,
 \quad dS=P\circ(dP-D)
 $$
 
-这里沿用 $S=QK^T$、$P=\operatorname{softmax}(S)$、$O=PV$ 的单 head 记号，暂略缩放与 dropout。其中的 $D \in \mathbb{R}^{N_q}$ 是 Softmax 反传中每个 query 行的归约标量（注意与单头维度 $d$ 区分）：
+这里沿用 $$S=QK^T$$、$$P=\operatorname{softmax}(S)$$、$$O=PV$$ 的单 head 记号，暂略缩放与 dropout。其中的 $$D \in \mathbb{R}^{N_q}$$ 是 Softmax 反传中每个 query 行的归约标量（注意与单头维度 $$d$$ 区分）：
 
 $$
 D_i=\sum_{j=1}^{N_k}P_{ij}(dP)_{ij}
@@ -240,17 +240,17 @@ dQ=dSK,
 \quad dK=dS^TQ
 $$
 
-若实际定义 $S=\alpha QK^T$（通常 $\alpha=1/\sqrt d$），则这两项分别为 $dQ=\alpha dSK$、$dK=\alpha dS^TQ$；缩放也可由实现吸收到中间梯度中。
+若实际定义 $$S=\alpha QK^T$$（通常 $$\alpha=1/\sqrt d$$），则这两项分别为 $$dQ=\alpha dSK$$、$$dK=\alpha dS^TQ$$；缩放也可由实现吸收到中间梯度中。
 
-FA2 的 backward 让一个 worker 负责 attention matrix 的 column block，也就是一块 K/V。这样它可以在片上累积对应的 $dK_j,dV_j$，避免不同 worker 反复合并这两项。
+FA2 的 backward 让一个 worker 负责 attention matrix 的 column block，也就是一块 K/V。这样它可以在片上累积对应的 $$dK_j,dV_j$$，避免不同 worker 反复合并这两项。
 
-但多个 column workers 都会为同一 $dQ_i$ 贡献一部分：
+但多个 column workers 都会为同一 $$dQ_i$$ 贡献一部分：
 
 $$
 dQ_i=\sum_j dS_i^{(j)}K_j
 $$
 
-于是 $dQ$ 成为跨 workers 的共享归约，需要 atomic add 或等价通信方式。Forward 的 row-block 并行几乎没有跨 block 写冲突，Backward 则必须在更多并行度与 $dQ$ 合并成本之间权衡。
+于是 $$dQ$$ 成为跨 workers 的共享归约，需要 atomic add 或等价通信方式。Forward 的 row-block 并行几乎没有跨 block 写冲突，Backward 则必须在更多并行度与 $$dQ$$ 合并成本之间权衡。
 
 这也是为什么同一 kernel 的前向和反向不应假定使用相同任务划分。要优先让每个 worker 在片上长期持有它负责累积的梯度，同时为不得不共享的量选择可控的归约机制。
 
@@ -258,13 +258,13 @@ $$
 
 Sequence parallelism 产生更多 thread blocks，但线程占用率（occupancy，即 SM 上实际活跃 warp 数占硬件上限的比例）还受每个 block 的资源消耗限制。一个 block 若使用太多寄存器或 shared memory，同一个 SM 上能同时驻留的 blocks 就会减少。
 
-设每个 SM 可用 shared memory 为 $S_{SM}$，一个 block 使用 $S_{block}$，仅从这一项看可驻留 block 数上限为：
+设每个 SM 可用 shared memory 为 $$S_{SM}$$，一个 block 使用 $$S_{block}$$，仅从这一项看可驻留 block 数上限为：
 
 $$
 R_{shared}=\left\lfloor\frac{S_{SM}}{S_{block}}\right\rfloor
 $$
 
-寄存器、最大 threads/warps 与架构限制还会进一步收紧它。增大 $B_r,B_c$ 可以减少 tile 边界和 shared-memory 往返，却会增加片上状态：
+寄存器、最大 threads/warps 与架构限制还会进一步收紧它。增大 $$B_r,B_c$$ 可以减少 tile 边界和 shared-memory 往返，却会增加片上状态：
 
 - Q/K/V tile 更大；
 - score/probability fragment 更大；
@@ -295,7 +295,7 @@ warp 3: Q x K3 -> partial score -> partial O3
 
 因为不同 K slices 都对同一组 output rows 有贡献，各 warp 的 partial outputs 必须汇总。Warp 之间不能只靠各自寄存器完成，需要把中间结果写入 shared memory、同步，再读取和相加。
 
-论文将这种方案称为 **split-K**：各 warp 各自持有沿 key 序列维 $B_c$ 切分的一段 $K/V$ 与局部概率 $P$，而 $B_c$ 恰好是 $P \cdot V$ 矩阵乘法的归约维（类似 GEMM 术语中的 split-K）。因此每个 warp 算出的都只是同一批输出行的局部和，必须通过 shared memory 同步相加才能得到完整输出。
+论文将这种方案称为 **split-K**：各 warp 各自持有沿 key 序列维 $$B_c$$ 切分的一段 $$K/V$$ 与局部概率 $$P$$，而 $$B_c$$ 恰好是 $$P \cdot V$$ 矩阵乘法的归约维（类似 GEMM 术语中的 split-K）。因此每个 warp 算出的都只是同一批输出行的局部和，必须通过 shared memory 同步相加才能得到完整输出。
 
 ### FA2 的 Split-Q
 
@@ -308,7 +308,7 @@ warp 2: Q2 x K -> scores2 -> O2
 warp 3: Q3 x K -> scores3 -> O3
 ```
 
-每个 warp 从 score 到 $PV$ 都拥有自己对应的 output rows，不需要与其他 warp 合并同一 $O$。K/V 会被所有 warps 读取，但可通过 shared memory 共享；关键收益是省掉 partial output 的跨-warp 通信。
+每个 warp 从 score 到 $$PV$$ 都拥有自己对应的 output rows，不需要与其他 warp 合并同一 $$O$$。K/V 会被所有 warps 读取，但可通过 shared memory 共享；关键收益是省掉 partial output 的跨-warp 通信。
 
 对 forward 来说，这种划分让：
 
@@ -428,7 +428,7 @@ FA2 仍是精确 attention，但浮点归约顺序改变会产生数值差异。
 
 ### Backward
 
-分别检查 $dQ,dK,dV$，尤其关注 GQA 共享 K/V heads 的梯度归约。还应测试 deterministic 选项、dropout RNG 一致性和 gradient checkpointing 组合。
+分别检查 $$dQ,dK,dV$$，尤其关注 GQA 共享 K/V heads 的梯度归约。还应测试 deterministic 选项、dropout RNG 一致性和 gradient checkpointing 组合。
 
 ### 模型级
 
@@ -457,11 +457,11 @@ forward / backward / end-to-end scope
 
 ### FLOPs 口径
 
-Causal attention 跳过约半个矩阵。若计算 TFLOP/s 时仍按完整 $N^2$ FLOPs 计数，数字会高估实际执行的有效算术吞吐。论文在 attention microbenchmark 中对 causal FLOPs 除以 2，但模型级算力利用率（MFU，Model FLOPs Utilization）沿用文献常用公式。引用数字时必须说明口径。
+Causal attention 跳过约半个矩阵。若计算 TFLOP/s 时仍按完整 $$N^2$$ FLOPs 计数，数字会高估实际执行的有效算术吞吐。论文在 attention microbenchmark 中对 causal FLOPs 除以 2，但模型级算力利用率（MFU，Model FLOPs Utilization）沿用文献常用公式。引用数字时必须说明口径。
 
 ### Kernel 时间与端到端时间
 
-Attention 快 2 倍不代表模型训练快 2 倍。设 attention 占原总时间比例为 $p$，attention 加速 $s$ 倍，Amdahl 定律给出总加速上限：
+Attention 快 2 倍不代表模型训练快 2 倍。设 attention 占原总时间比例为 $$p$$，attention 加速 $$s$$ 倍，Amdahl 定律给出总加速上限：
 
 $$
 Speedup_{total}
@@ -508,7 +508,7 @@ Kernel 本身很快，但调用前后发生 transpose、contiguous、padding 或
 
 理解优化边界与理解优化手法同样重要，以下几个方面仍需要交由其他机制解决：
 
-- **算法复杂度不变**：FA2 仍计算精确 dense attention，算术复杂度维持 $O(N^2d)$，序列长度翻倍依然会带来接近四倍的计算量增长；
+- **算法复杂度不变**：FA2 仍计算精确 dense attention，算术复杂度维持 $$O(N^2d)$$，序列长度翻倍依然会带来接近四倍的计算量增长；
 - **单卡范围限制**：FA2 优化的是单张 GPU 内的计算调度，跨 GPU 拆分单条超长序列需要交由 Ring Attention 等设备间 sequence parallelism 方案；
 - **KV Cache 体积不变**：FA2 负责提速 attention 计算本身，缩减 decode 阶段的 KV Cache 占用需要依赖 GQA/MQA、MLA 或缓存量化；
 - **硬件与架构演进依赖**：论文中的 A100 利用率依赖特定架构特性与输入 shape；到了新一代 GPU（如 Hopper），异步执行与新型矩阵指令又要求重新设计 kernel 流水线，而非在旧版 CUDA 代码上小修小补。
@@ -529,7 +529,7 @@ Forward 按 Q rows 切后，每个 worker 独立拥有 O rows，减少跨 worker
 
 ### 3. 再检查 reduction 的代价
 
-Backward 的 $dQ$ 无法完全避免跨 column workers 合并，于是要显式评估 atomic 成本，而不是假装所有维度都 embarrassingly parallel。
+Backward 的 $$dQ$$ 无法完全避免跨 column workers 合并，于是要显式评估 atomic 成本，而不是假装所有维度都 embarrassingly parallel。
 
 ### 4. 把并行度与片上资源一起算
 
@@ -551,7 +551,7 @@ FlashAttention-2 没有推翻第一代，而是回答了第一代成功之后才
 2. 除 batch 和 head 外再沿 sequence tiles 分配 thread blocks，让长序列、小 batch 也能填满 SM；
 3. block 内从 split-K 改为 split-Q，让各 warp 拥有独立 output rows，减少 shared-memory 通信与同步。
 
-Forward 按 row blocks 并行，Backward 按 column blocks 并行并处理 $dQ$ 归约，进一步说明“相同数据维度”不一定适合前后向使用同一任务划分。
+Forward 按 row blocks 并行，Backward 按 column blocks 并行并处理 $$dQ$$ 归约，进一步说明“相同数据维度”不一定适合前后向使用同一任务划分。
 
 FA2 的价值不仅是论文报告的速度数字，更在于它把 attention 优化从 IO complexity 推进到 GPU execution mapping：先决定数据怎样分块，再决定 blocks 怎样占满设备，最后决定 warps 怎样少通信地拥有输出。
 

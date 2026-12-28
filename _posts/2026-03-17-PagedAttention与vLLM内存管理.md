@@ -26,15 +26,15 @@ PagedAttention 的出发点不是修改注意力数学公式，而是借鉴操�
 1. **Prefill**：一次处理 prompt 的多个 token，计算它们的隐藏状态与 K/V；
 2. **Decode**：每轮处理一个或少量新 token，新 Query 读取全部历史 K/V。
 
-如果没有 KV Cache，生成第 $t$ 个 token 时就要重新为前 $t-1$ 个 token 计算 K/V。缓存避免了这部分重复工作，但需要在每层保留历史状态。
+如果没有 KV Cache，生成第 $$t$$ 个 token 时就要重新为前 $$t-1$$ 个 token 计算 K/V。缓存避免了这部分重复工作，但需要在每层保留历史状态。
 
-设层数为 $L$、序列长度为 $S$、KV head 数为 $H_{kv}$、单头维度（head dimension）为 $d_h$，每个元素占 $b$ 字节，单条序列的 KV Cache 主体容量约为：
+设层数为 $$L$$、序列长度为 $$S$$、KV head 数为 $$H_{kv}$$、单头维度（head dimension）为 $$d_h$$，每个元素占 $$b$$ 字节，单条序列的 KV Cache 主体容量约为：
 
 $$
 M_{KV}=2LSH_{kv}d_hb
 $$
 
-其中系数 $2$ 对应 Key 与 Value 两份张量。以一个 32 层、$H_{kv}=8$、$d_h=128$、BF16（$b=2$ 字节）的模型为例，单个 token 就要占 $2\times32\times8\times128\times2 = 128\text{ KiB}$，一条 8192 token 的长序列仅缓存本身就消耗 $1\text{ GiB}$。缓存随序列长度线性增长，服务端又必须同时容纳大量并发请求，因此真正制约吞吐的往往不是单条序列能否放下，而是在目标延迟下显存池里能并发装下多少 token。
+其中系数 $$2$$ 对应 Key 与 Value 两份张量。以一个 32 层、$$H_{kv}=8$$、$$d_h=128$$、BF16（$$b=2$$ 字节）的模型为例，单个 token 就要占 $$2\times32\times8\times128\times2 = 128\text{ KiB}$$，一条 8192 token 的长序列仅缓存本身就消耗 $$1\text{ GiB}$$。缓存随序列长度线性增长，服务端又必须同时容纳大量并发请求，因此真正制约吞吐的往往不是单条序列能否放下，而是在目标延迟下显存池里能并发装下多少 token。
 
 ## 连续分配为什么浪费显存
 
@@ -78,7 +78,7 @@ physical pool:  ...[3]...[7].........[19]...
 
 当第 11、12 个 token（下标 10、11）作为模型输入进入前向计算时，它们的 K/V 会直接填入物理块 3 剩下的两个空槽；直到处理第 13 个输入 token（下标 12）之前，引擎才需要申请一块新的物理块。需要注意，这里统计的是**已经过模型前向计算并写入 K/V 的位置**——刚采样出来、尚未送入下一轮 forward 的最新输出 token 还没有生成对应的 K/V；实际引擎也常会提前为下一轮或推测解码（speculative decoding）预留新块。采用分页后，请求既不必在到达时预知最终长度，也不要求新块与旧块在物理显存中相邻。
 
-由于最后一个逻辑块通常不会刚好填满，分页并非绝对零浪费。若每个 block 容纳 $B_s$ 个 token，单条序列尾部最多浪费 $B_s-1$ 个 token 槽位；与按最大上下文整段预留相比，内部碎片被严格收敛在一个 block 以内。
+由于最后一个逻辑块通常不会刚好填满，分页并非绝对零浪费。若每个 block 容纳 $$B_s$$ 个 token，单条序列尾部最多浪费 $$B_s-1$$ 个 token 槽位；与按最大上下文整段预留相比，内部碎片被严格收敛在一个 block 以内。
 
 ## Block 中实际保存什么
 
@@ -165,13 +165,13 @@ Continuous batching 允许每个调度 step 移除已完成请求，再加入等
 
 很多服务请求共享长 system prompt、工具定义或同一文档。相同前缀的 K/V 与后续采样参数无关，可以被复用，从而省掉重复 prefill。
 
-vLLM 的哈希式前缀缓存把第 $i$ 个 block 的身份定义为一个链式哈希（以固定的初始种子 $H_0$ 为起点）：
+vLLM 的哈希式前缀缓存把第 $$i$$ 个 block 的身份定义为一个链式哈希（以固定的初始种子 $$H_0$$ 为起点）：
 
 $$
 H_i=\operatorname{hash}(H_{i-1},\ \text{tokens}_i,\ \text{extra})
 $$
 
-把父块哈希 $H_{i-1}$ 编入当前块哈希，就能保证此前整条前缀链完全一致；$\text{tokens}_i$ 是当前块内的 token 序列，$\text{extra}$ 则纳入其他同样会影响 K/V 数值的上下文信息，如 LoRA adapter 标识、多模态输入哈希或缓存隔离盐值（cache salt）。
+把父块哈希 $$H_{i-1}$$ 编入当前块哈希，就能保证此前整条前缀链完全一致；$$\text{tokens}_i$$ 是当前块内的 token 序列，$$\text{extra}$$ 则纳入其他同样会影响 K/V 数值的上下文信息，如 LoRA adapter 标识、多模态输入哈希或缓存隔离盐值（cache salt）。
 
 经典同构 attention 的实现通常只在完整物理 block 边界命中。设 block size 为 4：
 
@@ -197,11 +197,11 @@ Request B: [A B C D] [E F G X] [...]
 当分支需要在尚未填满的共享尾块中各自写入不同 token 时，系统才触发 **Copy-on-Write（写时复制）**：为新分支分配一块独立物理块并拷入已有前缀内容，随后各自写入自己的新 token；此前已经填满且只读的历史块则继续零拷贝共享：
 
 ```text
-Before diverge (block 2 refcount = 2):
+Before diverge (physical block 3 refcount = 2):
   Branch 1: logical [0, 1, 2] ──► physical [7, 19, 3]  ("... I J _ _")
   Branch 2: logical [0, 1, 2] ──► physical [7, 19, 3]
 
-After Branch 2 writes token K (Copy-on-Write on tail block):
+After Branch 1 writes X and Branch 2 writes K (Copy-on-Write on physical block 3):
   Branch 1: logical [0, 1, 2] ──► physical [7, 19, 3]  ("... I J X _")
   Branch 2: logical [0, 1, 2] ──► physical [7, 19, 25] ("... I J K _")
 ```
@@ -243,7 +243,7 @@ block 越小：
 
 混合短 prompt/短输出与长 prompt/长输出，逐步提高并发，记录：
 
-- GPU KV cache usage；
+- GPU KV Cache usage；
 - waiting/running request 数；
 - preemption 或 recomputation 次数；
 - TTFT（首 token 延迟）与 TPOT（每输出 token 延迟）；

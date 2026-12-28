@@ -23,14 +23,14 @@ FlashInfer 的 Sorting-Free Sampling 换了一个视角：**采样最终只需�
 
 ## 采样流水线究竟在计算什么
 
-模型对词表中的 $V$ 个候选 token 输出未归一化打分（logits）$z_i$。应用温度系数 $T > 0$（$T \to 0^+$ 趋近于贪心解码）后得到概率分布：
+模型对词表中的 $$V$$ 个候选 token 输出未归一化打分（logits）$$z_i$$。应用温度系数 $$T > 0$$（$$T \to 0^+$$ 趋近于贪心解码）后得到概率分布：
 
 $$
 p_i
 = \frac{\exp(z_i/T)}{\sum_j\exp(z_j/T)}
 $$
 
-随后过滤器定义一个允许集合 $S$，最终目标分布为：
+随后过滤器定义一个允许集合 $$S$$，最终目标分布为：
 
 $$
 \tilde p_i
@@ -41,27 +41,27 @@ $$
 \end{cases}
 $$
 
-Sampling kernel 的合同是从 $\tilde p$ 采出一个 token。排序只是一种构造 $S$ 的手段，并不是输出要求。
+Sampling kernel 的合同是从 $$\tilde p$$ 采出一个 token。排序只是一种构造 $$S$$ 的手段，并不是输出要求。
 
 ### Top-k
 
-令 $S_k$ 是概率最大的 $k$ 个 token：
+令 $$S_k$$ 是概率最大的 $$k$$ 个 token：
 
 $$
 S_k=\operatorname{TopK}(p,k)
 $$
 
-最终只在 $S_k$ 内按原概率比例采样。$k=1$ 等价于 greedy 的候选集合，$k=V$ 则不做过滤。
+最终只在 $$S_k$$ 内按原概率比例采样。$$k=1$$ 等价于 greedy 的候选集合，$$k=V$$ 则不做过滤。
 
 ### Top-p
 
-将 $V$ 个概率按从大到小排列，记 1-indexed 顺序统计量为：
+将 $$V$$ 个概率按从大到小排列，记 1-indexed 顺序统计量为：
 
 $$
 p_{(1)}\ge p_{(2)}\ge\cdots\ge p_{(V)}
 $$
 
-Top-p（nucleus sampling，核采样）取累计概率首次达到阈值 $p_{\text{nucleus}}$ 的最小前缀：
+Top-p（nucleus sampling，核采样）取累计概率首次达到阈值 $$p_{\text{nucleus}}$$ 的最小前缀：
 
 $$
 m
@@ -76,7 +76,7 @@ $$
 
 ### Min-p
 
-Min-p 不看累计和，而是相对最大概率设置动态门槛（$p_{\text{base}} \in (0, 1]$）：
+Min-p 不看累计和，而是相对最大概率设置动态门槛（$$p_{\text{base}} \in (0, 1]$$）：
 
 $$
 S_{\text{min-p}}
@@ -90,10 +90,10 @@ $$
 常见的 `top_k_first` 语义是：
 
 1. 先保留 top-k；
-2. 将这 $k$ 项重新归一化，再计算累计概率并应用 top-p；
+2. 将这 $$k$$ 项重新归一化，再计算累计概率并应用 top-p；
 3. 对最终集合归一化采样。
 
-`joint` 则不在中间重新归一化，而是直接在原始概率上同时要求候选满足 top-k 与 top-p 条件（即在 rejection 每一轮联合检验两个过滤条件）。两者的候选集合并不总是相同，因此服务配置、回归测试和缓存 key 都应记录 `filter_apply_order`，而不能只记录 $k, p$ 两个参数。
+`joint` 则不在中间重新归一化，而是直接在原始概率上同时要求候选满足 top-k 与 top-p 条件（即在 rejection 每一轮联合检验两个过滤条件）。两者的候选集合并不总是相同，因此服务配置、回归测试和缓存 key 都应记录 `filter_apply_order`，而不能只记录 $$k, p$$ 两个参数。
 
 用一个简单的 4-token 分布对比就能看清差别：
 
@@ -107,11 +107,11 @@ prob : .40  .30  .20  .10
 - **`top_k_first`**：先保留 top-2 得到 `{A: 0.40, B: 0.30}`（总和 0.70），重新归一化为 `{A: 4/7 ≈ 0.571, B: 3/7 ≈ 0.429}`；此时仅 A 的概率就已经超过 `0.5`，最终**只保留 `{A}`**。
 - **`joint`**（基于原始概率联合过滤）：top-2 为 `{A, B}`；原始分布上 A 单独为 `0.40 < 0.5`，加上 B 后达到 `0.70 >= 0.5`，因此 top-p 同样为 `{A, B}`，最终**保留 `{A, B}`**（再按 `4/7` 与 `3/7` 归一化采样）。
 
-可见即便 $k$ 和 $p$ 完全相同，是否先做归一化也会直接改变可采集合与最终分布。
+可见即便 $$k$$ 和 $$p$$ 完全相同，是否先做归一化也会直接改变可采集合与最终分布。
 
 ## 传统排序路径为什么昂贵
 
-下面的伪码明确采用 `top_k_first`：输入是一行合法的归一化概率，$1\le k\le V$，$0<\text{top\_p}\le1$。先把 Top-k 集合归一化，再保留累计质量首次达到或超过阈值的最小前缀：
+下面的伪码明确采用 `top_k_first`：输入是一行合法的归一化概率，$$1\le k\le V$$，$$0<\text{top\_p}\le1$$。先把 Top-k 集合归一化，再保留累计质量首次达到或超过阈值的最小前缀：
 
 ```python
 sorted_probs, sorted_idx = sort(probs, descending=True)
@@ -132,14 +132,14 @@ token_id = sorted_idx[sampled_sorted_index]
 
 这个示意实现直接把采样得到的排序位置映射回 token ID，不必恢复整张词表 mask；只有在需要输出原词表顺序的过滤概率时才做逆映射。上述伪码对应的是 `top_k_first` 语义，边界同分（ties）行为以及 `joint` 模式的具体规则，实际接入时应结合 FlashInfer 的[采样算法说明](https://flashinfer.ai/2025/03/10/sampling.html)与[组合采样接口](https://docs.flashinfer.ai/generated/flashinfer.sampling.top_k_top_p_sampling_from_probs.html)核对。
 
-对词表大小 $V$，全排序通常需要 $O(V\log V)$ 工作以及多轮全局内存交换。即使 radix sort 的渐进形式不同，它仍会为了得到完整顺序搬运远多于“一个样本”所需的数据。
+对词表大小 $$V$$，全排序通常需要 $$O(V\log V)$$ 工作以及多轮全局内存交换。即使 radix sort 的渐进形式不同，它仍会为了得到完整顺序搬运远多于“一个样本”所需的数据。
 
 GPU 上额外问题包括：
 
 - 小 batch 时可并行的 row 数少；
 - sort、cumsum、mask 与 multinomial 之间有多个 launch；
 - 中间 tensor 多次写入 HBM；
-- 每请求不同 $k,p$ 造成动态控制；
+- 每请求不同 $$k,p$$ 造成动态控制；
 - 每步都在 latency-critical decode path 重复。
 
 Sorting-free 的目标不是证明排序永远慢，而是让采样成本更接近“扫描并选一个 token”，而不是“把整个词表排好再选一个 token”。
@@ -152,19 +152,19 @@ $$
 u\sim \operatorname{Uniform}(0,1)
 $$
 
-按 0-indexed token ID（$0, \dots, V-1$）定义前缀和（prefix sum）：
+按 0-indexed token ID（$$0, \dots, V-1$$）定义前缀和（prefix sum）：
 
 $$
 F_j=\sum_{i=0}^{j}p_i
 $$
 
-找到第一个满足 $F_j>u$ 的位置 $j$。该位置对应的半开区间 $[F_{j-1}, F_j)$（记 $F_{-1}=0$）长度恰好为 $p_j$，且严格大于号自动跳过所有 $p_j=0$ 的项，因此：
+找到第一个满足 $$F_j>u$$ 的位置 $$j$$。该位置对应的半开区间 $$[F_{j-1}, F_j)$$（记 $$F_{-1}=0$$）长度恰好为 $$p_j$$，且严格大于号自动跳过所有 $$p_j=0$$ 的项，因此：
 
 $$
 \Pr(\text{sample}=j)=p_j
 $$
 
-在 GPU 上，FlashInfer 让一个 thread block 处理一条概率分布，借助 CUB（CUDA UnBound，NVIDIA 并行原语库）的 block reduce/scan 原语并行求和。当词表长度 $V$ 大于单次处理的 tile 时，按块顺序扫描：
+在 GPU 上，FlashInfer 让一个 thread block 处理一条概率分布，借助 CUB（CUDA UnBound，NVIDIA 并行原语库）的 block reduce/scan 原语并行求和。当词表长度 $$V$$ 大于单次处理的 tile 时，按块顺序扫描：
 
 ```text
 running_sum = 0
@@ -176,13 +176,13 @@ for tile in vocabulary:
     running_sum += tile_sum
 ```
 
-一旦累计质量跨过 $u$ 即可提前终止，不必每次都扫描完整词表。
+一旦累计质量跨过 $$u$$ 即可提前终止，不必每次都扫描完整词表。
 
 ## 如何在不知道 top-k 边界时拒绝错误样本
 
-Top-k 采样的难点在于：不排序时，第 $k$ 大概率的阈值 $\tau_k$ 是未知的。FlashInfer 的思路是动态维护并逐步抬高一个下界阈值 pivot $\tau$。
+Top-k 采样的难点在于：不排序时，第 $$k$$ 大概率的阈值 $$\tau_k$$ 是未知的。FlashInfer 的思路是动态维护并逐步抬高一个下界阈值 pivot $$\tau$$。
 
-每一轮只在所有满足 $p_i > \tau$ 的候选 token 中按原概率比例做逆变换采样（实现中只需把均匀随机数缩放到 $u \cdot S(\tau)$，其中 $S(\tau)=\sum_{i:p_i>\tau} p_i$ 可在上一轮归约校验时顺带算出，无需额外遍历归一化）。抽到样本 $j$ 后检验它是否合法：若属于目标集合，直接接受并返回；否则把它的概率 $p_j$ 设为新的更高 pivot，下一轮自动排除所有不高于 $p_j$ 的 token。
+每一轮只在所有满足 $$p_i > \tau$$ 的候选 token 中按原概率比例做逆变换采样（实现中只需把均匀随机数缩放到 $$u \cdot S(\tau)$$，其中 $$S(\tau)=\sum_{i:p_i>\tau} p_i$$ 可在上一轮归约校验时顺带算出，无需额外遍历归一化）。抽到样本 $$j$$ 后检验它是否合法：若属于目标集合，直接接受并返回；否则把它的概率 $$p_j$$ 设为新的更高 pivot，下一轮自动排除所有不高于 $$p_j$$ 的 token。
 
 ```text
 round 1: pivot = 0
@@ -196,23 +196,23 @@ round 3: pivot = p[r2]
 ```
 
 不同过滤器只需替换合法性判定：
-- **Top-k**：统计严格大于当前 pivot $\tau = p_j$ 的 token 数量，少于 $k$ 个即接受；
-- **Top-p**：计算严格大于当前 pivot $\tau = p_j$ 的累计质量 $q = \sum_{i:p_i>\tau} p_i$；若 $q \ge p_{\text{nucleus}}$，说明前序概率之和已达到阈值、当前样本在 nucleus 之外，予以拒绝；若 $q < p_{\text{nucleus}}$，则样本落在所需的最小前缀内，予以接受；
-- **Min-p**：直接检查 $p_j \ge p_{\text{base}} \cdot \max_i p_i$。
+- **Top-k**：统计严格大于当前 pivot $$\tau = p_j$$ 的 token 数量，少于 $$k$$ 个即接受；
+- **Top-p**：计算严格大于当前 pivot $$\tau = p_j$$ 的累计质量 $$q = \sum_{i:p_i>\tau} p_i$$；若 $$q \ge p_{\text{nucleus}}$$，说明前序概率之和已达到阈值、当前样本在 nucleus 之外，予以拒绝；若 $$q < p_{\text{nucleus}}$$，则样本落在所需的最小前缀内，予以接受；
+- **Min-p**：直接检查 $$p_j \ge p_{\text{base}} \cdot \max_i p_i$$。
 
 这些迭代轮次全部融合在单个 CUDA kernel 内完成，避免了 CPU 反复发起多轮 kernel launch。
 
 ## 拒绝采样为什么不会改变 top-k 分布
 
-为了看清核心机理，下面在有限词表、已排除零概率项、$1 \le k \le V$ 且 top-k 边界没有同分（ties）的设定下做推导（边界同分需要结合后文的 tie-break 规则处理）。在这一前提下，任何被拒绝的样本都严格低于第 $k$ 大概率，因此抬高 pivot 永远不会误删真正的 top-k 候选。
+为了看清核心机理，下面在有限词表、已排除零概率项、$$1 \le k \le V$$ 且 top-k 边界没有同分（ties）的设定下做推导（边界同分需要结合后文的 tie-break 规则处理）。在这一前提下，任何被拒绝的样本都严格低于第 $$k$$ 大概率，因此抬高 pivot 永远不会误删真正的 top-k 候选。
 
-设真正的 top-k 集合为 $T$，其总概率质量为：
+设真正的 top-k 集合为 $$T$$，其总概率质量为：
 
 $$
 Z=\sum_{j\in T}p_j
 $$
 
-在当前 pivot $\tau$ 下，仍可能被抽到的非 top-k 质量记作：
+在当前 pivot $$\tau$$ 下，仍可能被抽到的非 top-k 质量记作：
 
 $$
 W(\tau)
@@ -225,7 +225,7 @@ $$
 S(\tau)=Z+W(\tau)
 $$
 
-对任意 $j\in T$，本轮直接抽中并接受它的概率是 $p_j/S(\tau)$；抽到坏样本 $r \notin T$ 时将其拒绝、把 pivot 抬高到 $p_r$ 并进入下一轮。设从当前阈值 $\tau$ 出发最终返回 $j$ 的概率为 $Q_j(\tau)$，则满足递推关系：
+对任意 $$j\in T$$，本轮直接抽中并接受它的概率是 $$p_j/S(\tau)$$；抽到坏样本 $$r \notin T$$ 时将其拒绝、把 pivot 抬高到 $$p_r$$ 并进入下一轮。设从当前阈值 $$\tau$$ 出发最终返回 $$j$$ 的概率为 $$Q_j(\tau)$$，则满足递推关系：
 
 $$
 Q_j(\tau)
@@ -234,7 +234,7 @@ Q_j(\tau)
 \frac{p_r}{S(\tau)}Q_j(p_r)
 $$
 
-当 $\tau$ 增大到不低于所有非 top-k 概率时，剩余坏质量 $W(\tau)=0$、$S(\tau)=Z$，边界情形直接给出 $Q_j(\tau)=p_j/Z$。由于每次拒绝都会使 pivot 严格增大（$p_r > \tau$），顺着有限个坏概率值从大到小反向归纳，将 $Q_j(p_r)=p_j/Z$ 代入递推式即得唯一解：
+当 $$\tau$$ 增大到不低于所有非 top-k 概率时，剩余坏质量 $$W(\tau)=0$$、$$S(\tau)=Z$$，边界情形直接给出 $$Q_j(\tau)=p_j/Z$$。由于每次拒绝都会使 pivot 严格增大（$$p_r > \tau$$），顺着有限个坏概率值从大到小反向归纳，将 $$Q_j(p_r)=p_j/Z$$ 代入递推式即得唯一解：
 
 $$
 Q_j(\tau)
@@ -250,7 +250,7 @@ $$
 
 ## 单 pivot 的尾延迟问题
 
-单 pivot 方案在常见分布上通常几轮就能收敛，但在最坏情况下，它的轮数上界随词表规模 $V$ 线性增长：在前述无同分前提下，每次拒绝至少淘汰当前这个非 top-k 项，至多经历 $V-k$ 次拒绝后再接受 1 次，最坏需要 $V-k+1$ 轮。对于十几万词表的大模型，如果连续抽到仅比当前 pivot 略高的尾部坏 token，搜索区间会收缩得非常缓慢。
+单 pivot 方案在常见分布上通常几轮就能收敛，但在最坏情况下，它的轮数上界随词表规模 $$V$$ 线性增长：在前述无同分前提下，每次拒绝至少淘汰当前这个非 top-k 项，至多经历 $$V-k$$ 次拒绝后再接受 1 次，最坏需要 $$V-k+1$$ 轮。对于十几万词表的大模型，如果连续抽到仅比当前 pivot 略高的尾部坏 token，搜索区间会收缩得非常缓慢。
 
 这会导致平均 kernel latency 看起来很理想，少数请求却因为多轮重试拖出长尾，直接拉高 TPOT（单 token 生成延迟）的 P99。在线 serving 系统对尾延迟非常敏感。
 
@@ -258,10 +258,10 @@ $$
 
 ## Dual Pivot 怎样收缩范围
 
-先定义一个随阈值 $x$ 单调不减（从 0 跃变到 1）的合法性指示函数 $f(x)$：
+先定义一个随阈值 $$x$$ 单调不减（从 0 跃变到 1）的合法性指示函数 $$f(x)$$：
 
-- 对 top-k：$f(x) = \mathbf{1}\!\left[\lvert\{i : p_i > x\}\rvert < k\right]$（严格高于 $x$ 的候选不足 $k$ 个）；
-- 对 top-p：$f(x) = \mathbf{1}\!\left[\sum_{i:p_i>x} p_i < p_{\text{nucleus}}\right]$（严格高于 $x$ 的累计概率低于核阈值）。
+- 对 top-k：$$f(x) = \mathbf{1}\!\left[\lvert\{i : p_i > x\}\rvert < k\right]$$（严格高于 $$x$$ 的候选不足 $$k$$ 个）；
+- 对 top-p：$$f(x) = \mathbf{1}\!\left[\sum_{i:p_i>x} p_i < p_{\text{nucleus}}\right]$$（严格高于 $$x$$ 的累计概率低于核阈值）。
 
 算法维护一对概率上下界：
 
@@ -269,7 +269,7 @@ $$
 \text{low}\leftarrow 0,\qquad \text{high}\leftarrow\max_i p_i
 $$
 
-如果初始就有 $f(0)=1$（说明全部正概率 token 本身都合法，无需过滤），第一轮采样出的任意正概率 token 都会直接通过并返回。否则整个搜索过程始终维持不变量：
+如果初始就有 $$f(0)=1$$（说明全部正概率 token 本身都合法，无需过滤），第一轮采样出的任意正概率 token 都会直接通过并返回。否则整个搜索过程始终维持不变量：
 
 $$
 f(\text{low})=0,\qquad f(\text{high})=1
@@ -277,9 +277,9 @@ $$
 
 每一轮按四步执行：
 
-1. 在所有满足 $p_i > \text{low}$ 的候选中做逆变换采样，得到 token $j$；
-2. 令 $\text{pivot}_1 = p_j$ 并检验 $f(\text{pivot}_1)$；
-3. 若 $f(\text{pivot}_1) = 0$，由 $f$ 的单调性与 $f(\text{high})=1$ 必有 $\text{pivot}_1 < \text{high}$，于是取中点 $\text{pivot}_2 = (\text{pivot}_1 + \text{high})/2$；
+1. 在所有满足 $$p_i > \text{low}$$ 的候选中做逆变换采样，得到 token $$j$$；
+2. 令 $$\text{pivot}_1 = p_j$$ 并检验 $$f(\text{pivot}_1)$$；
+3. 若 $$f(\text{pivot}_1) = 0$$，由 $$f$$ 的单调性与 $$f(\text{high})=1$$ 必有 $$\text{pivot}_1 < \text{high}$$，于是取中点 $$\text{pivot}_2 = (\text{pivot}_1 + \text{high})/2$$；
 4. 根据两个 pivot 的检验结果更新区间：
 
 ```text
@@ -293,9 +293,9 @@ f(pivot1) = 0, f(pivot2) = 0
   -> low = pivot2
 ```
 
-注意两条关键性质：第一，只有在 $f(x)=0$ 时才会把 $\text{low}$ 抬高到 $x$，这意味着新的 $\text{low}$ 仍然严格低于所有合法 token 的概率，绝不会误删任何目标集合成员，因此前述递推归纳依然成立，输出分布保持精确不变；第二，只要本轮未接受，无论落在后两种情况的哪一种，新的不确定区间长度都等于 $(\text{high} - \text{pivot}_1)/2 < (\text{high} - \text{low})/2$，至少缩小一半。
+注意两条关键性质：第一，只有在 $$f(x)=0$$ 时才会把 $$\text{low}$$ 抬高到 $$x$$，这意味着新的 $$\text{low}$$ 仍然严格低于所有合法 token 的概率，绝不会误删任何目标集合成员，因此前述递推归纳依然成立，输出分布保持精确不变；第二，只要本轮未接受，无论落在后两种情况的哪一种，新的不确定区间长度都等于 $$(\text{high} - \text{pivot}_1)/2 < (\text{high} - \text{low})/2$$，至少缩小一半。
 
-当区间宽度收缩到小于边界处合法项与非法项之间的概率间隔（最坏受限于浮点数的最小可区分尺度 $\epsilon$）时，所有非法 token 都已被 $\text{low}$ 排除，下一轮必能直接命中合法样本。因此，最坏迭代轮数从与词表大小相关的 $O(V)$ 降为仅与浮点精度相关的：
+当区间宽度收缩到小于边界处合法项与非法项之间的概率间隔（最坏受限于浮点数的最小可区分尺度 $$\epsilon$$）时，所有非法 token 都已被 $$\text{low}$$ 排除，下一轮必能直接命中合法样本。因此，最坏迭代轮数从与词表大小相关的 $$O(V)$$ 降为仅与浮点精度相关的：
 
 $$
 O\left(\log\frac{1}{\epsilon}\right)
@@ -320,10 +320,10 @@ P(A)=\frac{0.35}{0.63},\qquad
 P(B)=\frac{0.28}{0.63}
 $$
 
-初始化 $\text{low}=0, \text{high}=0.35$。第一轮在全部候选上采样，假设运气不好抽到 D（$0.12$）：
+初始化 $$\text{low}=0, \text{high}=0.35$$。第一轮在全部候选上采样，假设运气不好抽到 D（$$0.12$$）：
 
-- **单 pivot 路径**：检查严格大于 $0.12$ 的 token 有 `{A, B, C}` 共 3 个（$\ge 2$），拒绝 D 并把 $\text{low}$ 提高到 $0.12$，排除了 D 和 E；但下一轮仍可能抽到 C（$0.18$），再把 $\text{low}$ 抬到 $0.18$ 后才只剩 `{A, B}`。
-- **Dual Pivot 路径**：发现 $f(0.12)=0$ 后，顺手测试中点 $\text{pivot}_2 = (0.12 + 0.35)/2 = 0.235$。严格大于 $0.235$ 的 token 为 `{A, B}`，数量为 2（不小于 $k=2$），所以 $f(0.235)=0$，算法直接把 $\text{low}$ 一步跨到 $0.235$——C、D、E 在同一轮被全部排除，下一轮直接在 `{A, B}` 中按 `0.35 : 0.28` 采样并必然接受。
+- **单 pivot 路径**：检查严格大于 $$0.12$$ 的 token 有 `{A, B, C}` 共 3 个（$$\ge 2$$），拒绝 D 并把 $$\text{low}$$ 提高到 $$0.12$$，排除了 D 和 E；但下一轮仍可能抽到 C（$$0.18$$），再把 $$\text{low}$$ 抬到 $$0.18$$ 后才只剩 `{A, B}`。
+- **Dual Pivot 路径**：发现 $$f(0.12)=0$$ 后，顺手测试中点 $$\text{pivot}_2 = (0.12 + 0.35)/2 = 0.235$$。严格大于 $$0.235$$ 的 token 为 `{A, B}`，数量为 2（不小于 $$k=2$$），所以 $$f(0.235)=0$$，算法直接把 $$\text{low}$$ 一步跨到 $$0.235$$——C、D、E 在同一轮被全部排除，下一轮直接在 `{A, B}` 中按 `0.35 : 0.28` 采样并必然接受。
 
 实际 GPU kernel 并不会先排序来判断 D 或 C 是否在前 2 名，而是直接在片上归约统计“严格大于 pivot 的 token 个数与概率和”，用一次遍历完成判定与区间收缩。
 
@@ -403,7 +403,7 @@ step t:   row 0 -> request A
 step t+1: row 0 -> request B
 ```
 
-B 意外继承 A 的随机状态。正确设计应让每个 sequence/request 持有 seed/counter，再在形成 batch 时收集到对应 row。Beam、parallel samples 和 speculative decoding 还需要为每个分支划分不重叠的 counter 空间。
+B 意外继承 A 的随机状态。正确设计应让每个 sequence/request 持有独立的 seed/offset，再在形成 batch 时收集到对应 row。Beam、parallel samples 和 speculative decoding 还需要为每个分支划分不重叠的 counter 空间。需要特别注意一条底层实现边界：FlashInfer 默认采样 kernel 会把输出 row index 喂入 Philox PRNG 的 subsequence 参数，因此即便每条请求持有各自的 `(seed, offset)` tensor，也只能防止跨请求串用，而**不保证 batch 槽位重排后的逐样本输出不变（非 batch-invariant）**；若业务要求同一请求落入不同 batch 槽位时抽样序列严格一致，必须显式启用对应接口的 `batch_invariant=True` 路径（按所装版本文档核对支持范围）。
 
 FlashInfer 的 `indices` 参数允许多个输出映射到同一行概率分布，这对 parallel sampling 很有用；但 RNG 仍要按输出实例独立推进，不能因为共享 probs 就共享同一随机样本。
 
@@ -413,10 +413,10 @@ FlashInfer 的 `indices` 参数允许多个输出映射到同一行概率分布�
 
 ### 精确枚举目标分布
 
-使用很小的词表，手工计算 top-k/top-p/min-p 过滤后的 $\tilde p$。覆盖：
+使用很小的词表，手工计算 top-k/top-p/min-p 过滤后的 $$\tilde p$$。覆盖：
 
-- $k=1$ 与 $k=V$；
-- $p$ 接近 0 与 $p=1$；
+- $$k=1$$ 与 $$k=V$$；
+- $$p$$ 接近 0 与 $$p=1$$；
 - 最大概率已经超过 top-p；
 - 大量相同概率；
 - top-k-first 与 joint；
@@ -428,7 +428,7 @@ FlashInfer 的 `indices` 参数允许多个输出映射到同一行概率分布�
 
 ### 比较经验分布
 
-重复采样得到频率 $\hat p$，使用 total variation distance：
+重复采样得到频率 $$\hat p$$，使用 total variation distance：
 
 $$
 \operatorname{TVD}(\tilde p,\hat p)
@@ -439,7 +439,7 @@ $$
 
 ### 重放与批次重排
 
-分别验证：相同状态可重放、offset 按实现约定推进而不复用随机数区间、batch row 重排不会串用每个 request 的 RNG 流、CUDA Graph replay 时 seed tensor 能生效。独立随机样本仍可能选中相同 token，不能用“输出必须不同”判断 offset 是否正确。
+分别验证：相同状态可重放、offset 按实现约定推进而不复用随机数区间、batch row 重排不会串用每个 request 的 RNG 流（若需验证严格跨槽位输出一致，应在 `batch_invariant=True` 路径下测试，默认路径因将 row index 纳入 Philox subsequence 会随槽位变化）、CUDA Graph replay 时 seed tensor 能生效。独立随机样本仍可能选中相同 token，不能用“输出必须不同”判断 offset 是否正确。
 
 ## 性能测试需要构造不同概率形状
 

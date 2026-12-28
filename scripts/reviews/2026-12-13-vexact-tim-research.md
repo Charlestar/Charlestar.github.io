@@ -13,4 +13,4 @@
 | GRPO 下 Bypass 失效：分子与反向梯度 $$\nabla_\theta \log \pi_\theta^{\mathrm{train}}$$ 仍落在训练侧数值地形，GSM8K 前 10 步验证中有 `17.3%` 的 Token 概率更新方向与优势符号相反（VeXact 为 `0%`） | §4.1 “Why bypass also fails” | 说明仅传回采样端分母不能消除分子端数值地形错位。 |
 | 算法事后补偿消融：修正比 $$r_{\mathrm{corr}} = \pi_{\mathrm{old}}^{\mathrm{train}} / \pi_{\mathrm{old}}^{\mathrm{rollout}}$$ 驱动的序列拒绝优于 $$r_{\mathrm{ppo}}$$；联合 Token 级截断重要性采样（TIS）与 $$r_{\mathrm{corr}}$$ 序列拒绝最贴近 VeXact | §4.2 公式 (6)–(7)、Figure 6 | 事后补偿会丢弃已生成样本，且需与异步 RL 中的策略陈旧度（Staleness）区分治理；实验主要在数学推理集上完成。 |
 
-原创 CPU 算例：`scripts/reviews/vexact-tim-examples.mjs` 直接提取正文 `vexact-tim-diagnostics` 运行，验证权重同步初态下 Recomputation `K3 === 0` 的监控盲区、VeXact 零失配下三种损失严格相等、未裁剪区域内 `TIS` 对真实采样分母目标的精确代数还原、正向尖刺截断以及累积失配轨迹拒绝。未运行 VeRL、FSDP 或 vLLM 多卡训练。
+原创 CPU 算例：`scripts/reviews/vexact-tim-examples.mjs` 直接提取正文 `vexact-tim-diagnostics` 运行，验证权重同步初态下 Recomputation `K3 === 0` 的监控盲区、VeXact 零失配下三种损失严格相等、正文正向单点尖刺场景（$$\delta_t = +0.95$$）下 Token 级 TIS 截断对未截断重要度权重的压平、未裁剪区域内 `TIS` 对真实采样分母目标的精确代数还原，以及累积失配轨迹拒绝。未运行 VeRL、FSDP 或 vLLM 多卡训练。

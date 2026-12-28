@@ -43,8 +43,11 @@ const owHigh = evalDvr('runWithOverwriteHighDrift');
 const noOwHigh = evalDvr('runNoOverwriteHighDrift');
 
 // With mandatory KV overwrite, low-drift and high-drift dynamic batches produce identical commit traces.
+// Also verify fixed window semantics: W=32 has 1 anchor + 31 candidates, so a full match advances 32 tokens.
 assert.equal(owLow.committed, 96);
 assert.equal(owHigh.committed, 96);
+assert.equal(owLow.trace[0].matchedCount, 31);
+assert.equal(owLow.trace[0].advance, 32);
 assert.equal(owLow.verifyPasses, owHigh.verifyPasses);
 assert.equal(owLow.rolledBack, owHigh.rolledBack);
 assert.deepEqual(
@@ -54,19 +57,21 @@ assert.deepEqual(
 assert.equal(owLow.finalKvDrift, 0);
 assert.equal(owHigh.finalKvDrift, 0);
 
-// Without KV overwrite, hidden drift accumulates across matched windows and causes later divergence!
+// Without KV overwrite, rollback truncates discarded candidate drift (pass 2 keeps 31 + 8 = 39 steps -> 0.468),
+// and hidden drift still accumulates across matched steps to cause later divergence in pass 3!
 assert.equal(noOwHigh.committed, 96);
+assert.ok(Math.abs(noOwHigh.trace[1].driftAtCommit - 39 * 0.012) < 1e-12);
 assert.ok(noOwHigh.rolledBack > owHigh.rolledBack, 'Disabling KV overwrite must trigger extra drift rollbacks');
 assert.ok(noOwHigh.verifyPasses > owHigh.verifyPasses, 'Disabling KV overwrite must increase verify passes');
 assert.ok(noOwHigh.finalKvDrift >= 0.5);
 
-// Verify grouped small window (W=32) vs single-request large window (W=256) on the exact same mismatch at pos=20.
+// Verify grouped small window (W=32, 31 candidates) vs single-request large window (W=256, 255 candidates) at pos=20.
 const bigW = evalDvr('bigWindowRun');
 const smallW = evalDvr('groupedSmallWindowRun');
 assert.equal(bigW.committed, 256);
 assert.equal(smallW.committed, 256);
-assert.equal(bigW.rolledBack, 236); // 256 - 20 discarded in one pass
-assert.equal(smallW.rolledBack, 12); // 32 - 20 discarded in one pass
+assert.equal(bigW.rolledBack, 235); // (256 - 1) - 20 discarded in one pass
+assert.equal(smallW.rolledBack, 11); // (32 - 1) - 20 discarded in one pass
 assert.ok(bigW.recomputeRatio > 0.45 && smallW.recomputeRatio < 0.06);
 
 // Adversarial worst-case check: every single token mismatches on fast path -> still guaranteed >= 1 committed token/pass!
@@ -84,6 +89,6 @@ for (const step of adversarial.trace) {
 
 console.log(
   `LLM-42 examples passed: FP32 split-K argmax flip confirmed (${div.seqToken} vs ${div.splitKToken}), `
-  + `DVR KV-overwrite invariance & divergence counterexample verified, big-window (${bigW.rolledBack}) vs `
-  + `small-window (${smallW.rolledBack}) rollbacks and adversarial >=1 token/pass progress verified. CPU reference only.`,
+  + `DVR (1 anchor + W-1 candidates) KV-overwrite invariance & rollback-truncated drift counterexample verified, `
+  + `big-window (${bigW.rolledBack}) vs small-window (${smallW.rolledBack}) rollbacks and adversarial >=1 token/pass progress verified. CPU reference only.`,
 );

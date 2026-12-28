@@ -364,7 +364,7 @@ MoE 的 expert routing 通常不产生像 attention KV 那样跨 token 长期保
 
 ### 先验证算法正确性
 
-在单 GPU 或最小 EP 拓扑上，用很小的请求集对比 target-only。固定 seed，覆盖 greedy、temperature、top-p、EOS 和不同 draft length。若方法使用专家预算，明确把它归入 approximate 组，并单独跑质量回归。
+在单 GPU 或最小 EP 拓扑上，用很小的请求集对比 target-only，覆盖 greedy、temperature、top-p、EOS 和不同 draft length：其中 greedy 路径用于逐 token 一致性对照，而随机采样（temperature / top-p）应在可控小词表或大样本重复实验上做分布统计检验，而非依赖固定 seed 要求逐 token 完全复现。若方法使用专家预算，明确把它归入 approximate 组，并单独跑质量回归。
 
 ### 再测候选行为
 
@@ -495,5 +495,5 @@ MoE 推测解码对工作负载尤其敏感。至少要覆盖：
 - [MoE-Spec: Expert Budgeting for Efficient Speculative Decoding](https://arxiv.org/abs/2602.16052)
 - [SpecMoE: Self-Assisted Speculative Decoding](https://arxiv.org/abs/2604.10152)
 - [Less Experts, Faster Decoding（EcoSpec）](https://arxiv.org/abs/2607.12696)
-- [SGLang Expert Parallelism 文档](https://github.com/sgl-project/sglang/blob/main/docs/advanced_features/expert_parallelism.md)
-- [SGLang Speculative Decoding 文档](https://github.com/sgl-project/sglang/blob/main/docs_new/docs/advanced_features/speculative_decoding.mdx)
+- [SGLang Expert Parallelism 文档](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/expert_parallelism.mdx)
+- [SGLang Speculative Decoding 文档](https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/speculative_decoding.mdx)

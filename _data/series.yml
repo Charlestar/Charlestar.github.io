@@ -2,13 +2,13 @@
   order: 10
   title: Attention 与长上下文
   short_title: Attention
-  description: 从 IO-aware 精确注意力出发，理解 KV 头共享、跨设备长序列计算与稀疏注意力。
+  description: 从位置编码与 IO-aware 精确注意力出发，理解 KV 压缩、跨设备长序列、Mamba-2 状态空间、稀疏注意力，以及 FA4 与 FP4 硬件协同演进。
 
 - id: kv-cache-memory
   order: 20
   title: KV Cache 与内存系统
   short_title: KV Cache
-  description: 沿着缓存的生成、分配、复用、迁移和量化路径，理解 LLM Serving 的状态管理。
+  description: 沿着缓存的生成、分配、复用、选择、迁移、量化与分离式跨请求隔离路径，理解 LLM Serving 的状态管理与安全边界。
 
 - id: serving-scheduling
   order: 30
@@ -20,7 +20,7 @@
   order: 40
   title: 推测解码
   short_title: 推测解码
-  description: 从无损接受与校正出发，追踪 EAGLE、量化自推测和动态验证的发展路径。
+  description: 从无损接受与校正出发，追踪 EAGLE、量化自推测、并行块扩散草稿、动态验证以及 SSD 异步推测缓存的发展路径。
 
 - id: moe-communication
   order: 50
@@ -36,9 +36,9 @@
 
 - id: gpu-runtime-precision
   order: 70
-  title: GPU Kernel、编译器与低精度
+  title: GPU Kernel、编译器与运行时
   short_title: GPU Runtime
-  description: 从执行图、编译器和 kernel 组合深入采样、GPU 执行与生产性能验证；模型量化另有独立系列。
+  description: 从性能模型、执行图、编译器和 kernel 融合深入显存分配、采样、算子验证与生产级细粒度观测；模型量化另有独立系列。
 
 - id: distributed-training
   order: 80
@@ -50,7 +50,7 @@
   order: 90
   title: 模型服务能力与 Agent Infra
   short_title: Agent Infra
-  description: 连接 Adapter、多模态编码、结构化生成、工具协议和可恢复的 Agent 工作流。
+  description: 连接 Tokenizer、多模态编码、结构化生成、Adapter、工具协议与可恢复 Agent 工作流，并延伸至 Jev 决策模型与 RSI 递归自我改进。
 
 - id: model-quantization
   order: 100

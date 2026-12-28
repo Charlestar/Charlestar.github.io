@@ -15,7 +15,7 @@ tags: [推理调度, GPU优化, LLM推理]
 
 LLM serving 的 GPU 每执行完一个 decode step，CPU 都要处理采样结果、更新请求状态、分配 KV slot（KV Cache 显存槽位）、组织下一批 metadata，再发起下一轮模型计算。如果这些动作完全串行，哪怕每轮 CPU 只停顿几毫秒，数百个输出 token 累积后也会形成明显的 GPU 空洞。
 
-异步连续批处理试图把这段空洞隐藏起来：GPU 正在执行 step $t$ 时，CPU 和 worker 同时准备 step $t+1$。听起来只是“双缓冲”，实际难点却在于下一步依赖当前采样结果：哪个请求已经生成 EOS（End-of-Sequence 结束符）、哪个要继续、哪个 token 要写入哪个 KV 位置，都可能尚未确定。
+异步连续批处理试图把这段空洞隐藏起来：GPU 正在执行 step $$t$$ 时，CPU 和 worker 同时准备 step $$t+1$$。听起来只是“双缓冲”，实际难点却在于下一步依赖当前采样结果：哪个请求已经生成 EOS（End-of-Sequence 结束符）、哪个要继续、哪个 token 要写入哪个 KV 位置，都可能尚未确定。
 
 所以这项优化的核心不是“多开一个 CUDA stream”，而是重新划分哪些状态可以提前准备、哪些必须等待，以及允许多少未结算 token 同时在流水线中飞行。
 
@@ -62,7 +62,7 @@ step m: [E, F, C, D]
 9. repeat
 ```
 
-把每步粗略分为 CPU 准备 $C_t$、GPU 执行 $G_t$ 和 CPU 收尾 $F_t$，同步时间线为：
+把每步粗略分为 CPU 准备 $$C_t$$、GPU 执行 $$G_t$$ 和 CPU 收尾 $$F_t$$，同步时间线为：
 
 ```text
 time ─────────────────────────────────────────────────────►
@@ -84,25 +84,25 @@ GPU:      [     G0     ][     G1     ][     G2     ]
 CPU: [C0] [ prepare C1 ][F0 + prep C2][F1 + prep C3]
 ```
 
-step 0 启动后，host 不再等待完整 GPU 执行完毕，而是立刻准备下一批能提前确定的部分；当 $G_0$ 结束时，CPU 在 GPU 执行 $G_1$ 的间隙完成 $F_0$ 收尾并准备 $C_2$。只有当 $G_0$ 的结果真正影响 $C_1$ 时，才用最小范围的 event/future 建立依赖，其余工作持续重叠。
+step 0 启动后，host 不再等待完整 GPU 执行完毕，而是立刻准备下一批能提前确定的部分；当 $$G_0$$ 结束时，CPU 在 GPU 执行 $$G_1$$ 的间隙完成 $$F_0$$ 收尾并准备 $$C_2$$。只有当 $$G_0$$ 的结果真正影响 $$C_1$$ 时，才用最小范围的 event/future 建立依赖，其余工作持续重叠。
 
-设稳态下每步的 CPU 准备、GPU 执行与 CPU 收尾平均耗时分别为 $C$、$G$、$F$。同步循环每步耗时近似为三者串行相加：
+设稳态下每步的 CPU 准备、GPU 执行与 CPU 收尾平均耗时分别为 $$C$$、$$G$$、$$F$$。同步循环每步耗时近似为三者串行相加：
 
 $$
 T_{\text{sync}} \approx C + G + F
 $$
 
-流水线重叠后，稳态每步间隔取决于 CPU 与 GPU 两级中较慢的那一级，再加上无法隐藏的同步与排队开销 $T_{\text{unhidden}}$：
+流水线重叠后，稳态每步间隔取决于 CPU 与 GPU 两级中较慢的那一级，再加上无法隐藏的同步与排队开销 $$T_{\text{unhidden}}$$：
 
 $$
 T_{\text{async}} \approx \max(G,\ C + F) + T_{\text{unhidden}}
 $$
 
-这个关系点出了异步调度的直觉与上限：当 GPU 单步耗时 $G$ 明显长于 CPU 侧总工作量 $C+F$ 时，CPU 开销几乎可以被完全盖住；反之若 CPU 本身比 GPU 更慢，GPU 依然要等 CPU，优化重点就应转向精简 host 侧调度与准备开销。
+这个关系点出了异步调度的直觉与上限：当 GPU 单步耗时 $$G$$ 明显长于 CPU 侧总工作量 $$C+F$$ 时，CPU 开销几乎可以被完全盖住；反之若 CPU 本身比 GPU 更慢，GPU 依然要等 CPU，优化重点就应转向精简 host 侧调度与准备开销。
 
 ## 下一步究竟依赖当前步的什么
 
-假设 request A、B、C 正在 decode。step $t$ 的目标模型和 sampler 尚未完成时，CPU 已经知道：
+假设 request A、B、C 正在 decode。step $$t$$ 的目标模型和 sampler 尚未完成时，CPU 已经知道：
 
 - 三个请求当前的上下文长度；
 - 每个请求的最大长度与优先级；
@@ -133,7 +133,7 @@ batch t+1: scheduled/reserved, waiting or being prepared
 
 这会引入 **in-flight state（在途状态）**。对于 request A，可能已经为未来 token 预留了 KV slot，但当前 token 是否正式提交还未知。因此 cache manager 必须把这些预留 slot 视为已占用，既防止被其他请求重复分配，也避免按“已处理长度”过早释放滑动窗口 block。
 
-容量估算因而不再只看单个 `max_num_batched_tokens`。若流水线中最多有 $N_f$ 个并发 batch，每批最多 $B_{\text{tok}}$ 个 token，运行时需要为在途未结算的总 token 数 $N_{\text{inflight}}$ 留出上界：
+容量估算因而不再只看单个 `max_num_batched_tokens`。若流水线中最多有 $$N_f$$ 个并发 batch，每批最多 $$B_{\text{tok}}$$ 个 token，运行时需要为在途未结算的总 token 数 $$N_{\text{inflight}}$$ 留出上界：
 
 $$
 N_{\text{inflight}} \le N_f \times B_{\text{tok}}
@@ -143,9 +143,9 @@ $$
 
 ## 一步延迟的终止会发生什么
 
-假设 A 在 step $t$ 生成 EOS，但 step $t+1$ 已经将 A 调度进另一个 in-flight batch。系统有几种选择：
+假设 A 在 step $$t$$ 生成 EOS，但 step $$t+1$$ 已经将 A 调度进另一个 in-flight batch。系统有几种选择：
 
-1. 在 $t+1$ 启动前拿到终止信号，将 A 从 metadata 中移除；
+1. 在 $$t+1$$ 启动前拿到终止信号，将 A 从 metadata 中移除；
 2. 允许一次可控的多算，但不提交 EOS 后的 token；
 3. 在 GPU 上用 active mask 让后续位置失效；
 4. 让 scheduling 保守地不超过剩余长度边界。
@@ -233,7 +233,7 @@ Host↔Device 传输要与计算可靠重叠，host buffer 通常需要 page-loc
 
 ### Engine 异步
 
-Scheduler/worker 在 GPU 执行 step $t$ 时准备 step $t+1$，使用 batch queue、future 与 in-flight state。这是本文的核心。
+Scheduler/worker 在 GPU 执行 step $$t$$ 时准备 step $$t+1$$，使用 batch queue、future 与 in-flight state。这是本文的核心。
 
 ### Device 异步
 
@@ -271,7 +271,7 @@ GPU forward -> GPU sampling -> GPU input update -> next forward
 
 ## 与推测解码组合为什么更复杂
 
-普通 decode 每请求每步通常提交 1 个 token。而在推测解码中，若草稿阶段每轮提出 $k$ 个候选 token，目标模型并行验证后可能提交 $1$ 到 $k+1$ 个 token（全部拒绝时由目标模型纠正产出 1 个，全部接受时外加 1 个奖励 token 共 $k+1$ 个），直到验证完成前无法得知准确长度。
+普通 decode 每请求每步通常提交 1 个 token。而在推测解码中，若草稿阶段每轮提出 $$k$$ 个候选 token，目标模型并行验证后可能提交 $$1$$ 到 $$k+1$$ 个 token（全部拒绝时由目标模型纠正产出 1 个，全部接受时外加 1 个奖励 token 共 $$k+1$$ 个），直到验证完成前无法得知准确长度。
 
 异步 scheduler 若提前准备下一轮，需要为变长结果预留：
 
@@ -324,7 +324,7 @@ GPU gaps: no kernels active intervals
 
 应回答：
 
-- $G_t$ 执行时，CPU 是否真的在准备 step $t+1$；
+- $$G_t$$ 执行时，CPU 是否真的在准备 step $$t+1$$；
 - 下一轮 kernel 是否紧接上一轮，还是仍有空洞；
 - host 在哪里等待，等待哪个 event；
 - 多 stream 是否真实 overlap，还是资源饱和后串行；
@@ -337,7 +337,7 @@ GPU gaps: no kernels active intervals
 
 需要系统覆盖跨 step 状态变化：
 
-1. A 在 $t$ 生成 EOS，B 继续，C 在 $t+1$ 加入；
+1. A 在 $$t$$ 生成 EOS，B 继续，C 在 $$t+1$$ 加入；
 2. B 在 in-flight 时被取消；
 3. KV pool 接近满载，D 需要抢占；
 4. prefix hit 让某请求跳过部分 prefill；
@@ -346,7 +346,7 @@ GPU gaps: no kernels active intervals
 7. CUDA Graph buffer 重用后 request 行发生变化；
 8. 任一步注入异常并恢复。
 
-对每个请求核对：输出 token、scheduled/computed/committed length、KV block 所有权、streamed count 和最终释放次数。与同步基线的 greedy token 序列对比，是发现竞态的有效手段。
+对每个请求核对：输出 token、scheduled/materialized/committed length、KV block 所有权、streamed count 和最终释放次数。与同步基线的 greedy token 序列对比，是发现竞态的有效手段。
 
 ## 什么时候收益有限
 

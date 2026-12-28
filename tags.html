@@ -17,7 +17,8 @@ permalink: /tags/
     {% for tag_meta in site.data.tags %}
     {% assign tag_posts = site.tags[tag_meta.id] %}
     {% if tag_posts and tag_posts.size > 0 %}
-    <a href="#{{ tag_meta.id | url_encode }}"><span>{{ tag_meta.id }}</span><small>{{ tag_posts.size }}</small></a>
+    {% assign tag_anchor = tag_meta.id | normalize_whitespace | replace: ' ', '-' %}
+    <a href="#{{ tag_anchor | url_encode }}"><span>{{ tag_meta.id }}</span><small>{{ tag_posts.size }}</small></a>
     {% endif %}
     {% endfor %}
   </nav>
@@ -26,7 +27,8 @@ permalink: /tags/
     {% for tag_meta in site.data.tags %}
     {% assign tag_posts = site.tags[tag_meta.id] %}
     {% if tag_posts and tag_posts.size > 0 %}
-    <section class="topic-group" id="{{ tag_meta.id }}">
+    {% assign tag_anchor = tag_meta.id | normalize_whitespace | replace: ' ', '-' %}
+    <section class="topic-group" id="{{ tag_anchor | escape }}">
       <div class="topic-group-heading">
         <h2>{{ tag_meta.id }}</h2><span>{{ tag_posts.size }} 篇</span>
       </div>

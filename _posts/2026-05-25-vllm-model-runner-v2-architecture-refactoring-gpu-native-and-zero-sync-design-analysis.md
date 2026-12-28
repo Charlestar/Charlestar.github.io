@@ -66,7 +66,7 @@ Scheduler 负责策略与 KV 资源，ModelRunner 负责把策略落实为 tenso
 
 ## 为什么 V1 需要 persistent batch
 
-Continuous batching 的相邻两步通常非常相似。假设 step $N$ 中有 128 个 decode 请求，step $N+1$ 只完成 3 个、加入 5 个。若每轮从 Python request object 重建整个 block table 和 sampling tensor，绝大多数工作是在复制未变化状态。
+Continuous batching 的相邻两步通常非常相似。假设 step $$N$$ 中有 128 个 decode 请求，step $$N+1$$ 只完成 3 个、加入 5 个。若每轮从 Python request object 重建整个 block table 和 sampling tensor，绝大多数工作是在复制未变化状态。
 
 Persistent batch 维护长期 tensor，只写增量：
 
@@ -161,7 +161,7 @@ small CPU diff + GPU-resident state
 
 ## Async-first 的真实约束
 
-异步调度让 CPU 在 GPU 执行 step $N$ 时准备 $N+1$：
+异步调度让 CPU 在 GPU 执行 step $$N$$ 时准备 $$N+1$$：
 
 ```text
 time ─────────────────────────────────────>
@@ -268,14 +268,14 @@ CPU staged writes
 
 ### Gumbel-max 避免显式概率采样
 
-记经 temperature 缩放与 top-k/top-p 过滤后的 logits 为 $z_i$，按 $\mathrm{softmax}(z)$ 分布采样的结果可以用 Gumbel-max 技巧直接得到：
+记经 temperature 缩放与 top-k/top-p 过滤后的 logits 为 $$z_i$$，按 $$\mathrm{softmax}(z)$$ 分布采样的结果可以用 Gumbel-max 技巧直接得到：
 
 $$
 y = \arg\max_i (z_i + g_i),
 \qquad g_i \sim \mathrm{Gumbel}(0, 1)
 $$
 
-其中标准 Gumbel 噪声由开区间 $(0, 1)$ 上的均匀随机数生成：
+其中标准 Gumbel 噪声由开区间 $$(0, 1)$$ 上的均匀随机数生成：
 
 $$
 g_i = -\log(-\log u_i), \qquad u_i \sim \mathrm{Uniform}(0, 1)
@@ -289,9 +289,9 @@ $$
 
 若用户只请求 top-5 logprobs，V1 风格路径可能先算出完整词表的 logprobs，再做 top-k，从而产生 `[num_tokens, vocab_size]` 的巨大中间张量。
 
-MRV2 改为先从 logits 中选出 top-k token，再利用恒等式 $\log p_k = z_k - \log \sum_j e^{z_j}$ 只为选中项计算 logprob，显著压低峰值显存。长 prompt 的 prompt logprobs 还支持更细粒度 chunking，避免一次物化全 prompt × vocab 的中间矩阵。
+MRV2 改为先从 logits 中选出 top-k token，再利用恒等式 $$\log p_k = z_k - \log \sum_j e^{z_j}$$ 只为选中项计算 logprob，显著压低峰值显存。长 prompt 的 prompt logprobs 还支持更细粒度 chunking，避免一次物化全 prompt × vocab 的中间矩阵。
 
-需要注意：严格的 logprob 依然依赖全词表 softmax 归一化分母（即每个 token 一个标量 $\mathrm{logsumexp}(z)$）；这一优化省掉的是保存完整 `[num_tokens, vocab_size]` 归一化结果，而不是省略分母计算。
+需要注意：严格的 logprob 依然依赖全词表 softmax 归一化分母（即每个 token 一个标量 $$\mathrm{logsumexp}(z)$$）；这一优化省掉的是保存完整 `[num_tokens, vocab_size]` 归一化结果，而不是省略分母计算。
 
 ### `idx_mapping` 连接 speculative logits 与 request state
 

@@ -17,7 +17,7 @@ vLLM、SGLang 与 TensorRT-LLM 能把一组 GPU 上的模型执行得很快，�
 
 NVIDIA Dynamo 位于这层。它不是另一个 attention kernel，也不是要替换现有 inference engine；它把不同 backend 变成可发现、可路由、可分离、可扩缩和可恢复的分布式推理系统。引擎继续负责模型 forward、Paged KV Cache、continuous batching 与 sampling，Dynamo 负责跨实例的 request、control 和 state 协作。
 
-2025 年最初发布时，Dynamo 的核心被概括为 Planner、Smart Router、Distributed KV Cache Manager 与高速传输库 NIXL（NVIDIA Inference Transfer Library）。此后开源项目持续演进，陆续引入 Kubernetes Operator、KV Block Manager（KVBM）、更多路由/部署模式与故障处理能力。具体自定义资源定义（CRD）字段与命令会随版本迭代，但底层的架构问题相对稳定。
+2025 年最初发布时，Dynamo 的核心被概括为 Planner、Smart Router、Distributed KV Cache Manager 与高速传输库 NIXL（NVIDIA Inference Transfer Library）。此后开源项目持续演进，陆续引入 Kubernetes Operator、KV Block Manager（KVBM）、更多路由/部署模式与故障处理能力。本文以 **Dynamo v1.0–v1.4** 的组件命名与架构为分析基线（需注意 v1.5+ 已弃用 KVBM 并计划在后续版本移除，同时将配置寻优工具 AIConfigurator 更名为 AISimulate）；具体自定义资源定义（CRD）字段、组件演进与命令请以目标发行版文档为准，但底层的架构问题相对稳定。
 
 与其按组件清单逐项罗列功能，不如沿一条请求经过的三条路径来理解 Dynamo：
 
@@ -132,13 +132,13 @@ client → Gateway → EPP worker selection → Frontend sidecar → workers
 
 ## Smart Router 的目标不是“命中最长前缀”
 
-对请求 $r$ 与候选 worker $i$，设：
+对请求 $$r$$ 与候选 worker $$i$$，设：
 
-- $P_r$ 为请求 prompt 的 block 总数；
-- $H_{ri}$ 为 worker $i$ 上已命中的可复用前缀 block 数（因此未命中量为 $P_r - H_{ri}$）；
-- $\widehat{\text{DecodeLoad}}_i$ 为该 worker 当前预估的活跃 decode 负载；
-- $\widehat{\text{Queue}}_i$ 为其排队等待负载；
-- $w_p, w_d, w_q$ 为对应各项的代价权重（在异构集群中，各项负载通常会先按 worker 容量与算力规格归一化）。
+- $$P_r$$ 为请求 prompt 的 block 总数；
+- $$H_{ri}$$ 为 worker $$i$$ 上已命中的可复用前缀 block 数（因此未命中量为 $$P_r - H_{ri}$$）；
+- $$\widehat{\text{DecodeLoad}}_i$$ 为该 worker 当前预估的活跃 decode 负载；
+- $$\widehat{\text{Queue}}_i$$ 为其排队等待负载；
+- $$w_p, w_d, w_q$$ 为对应各项的代价权重（在异构集群中，各项负载通常会先按 worker 容量与算力规格归一化）。
 
 可以构造简化的路由代价函数：
 
@@ -261,7 +261,7 @@ NIXL 负责显存数据搬运，Dynamo 与 engine connector 负责同步这些�
 
 ## KVBM 在 Engine Cache 之上补什么
 
-Inference engine 已经有自己的 GPU KV block manager。Dynamo KVBM（KV Block Manager）的目标是把 block 生命周期扩展到更广的 memory hierarchy 与共享场景：
+Inference engine 已经有自己的 GPU KV block manager。在本文基线 v1.0–v1.4 中，Dynamo KVBM（KV Block Manager，v1.5+ 已进入弃用周期）的目标是把 block 生命周期扩展到更广的 memory hierarchy 与共享场景：
 
 ```text
 attention hot path
@@ -291,15 +291,15 @@ KVBM 关心：
 
 ## 多层 KV 的价值与代价
 
-从慢速存储层取回 KV 并不是无代价的：系统需要先查索引（$T_{\text{lookup}}$），再从远端/SSD/CPU 拉取块数据（$T_{\text{load}}$），最后载入 GPU HBM（$T_{\text{onboard}}$），才能省下前缀重算。
+从慢速存储层取回 KV 并不是无代价的：系统需要先查索引（$$T_{\text{lookup}}$$），再从远端/SSD/CPU 拉取块数据（$$T_{\text{load}}$$），最后载入 GPU HBM（$$T_{\text{onboard}}$$），才能省下前缀重算。
 
-设请求有 $H$ 个可复用前缀 token 和 $U$ 个未计算后缀 token，令 $f(H,U)$ 表示在固定模型、硬件与批次条件下，已有 $H$ 个前缀 KV 时计算 $U$ 个新 token 的增量 prefill 时间。完全重算与复用前缀后的计算耗时分别是：
+设请求有 $$H$$ 个可复用前缀 token 和 $$U$$ 个未计算后缀 token，令 $$f(H,U)$$ 表示在固定模型、硬件与批次条件下，已有 $$H$$ 个前缀 KV 时计算 $$U$$ 个新 token 的增量 prefill 时间。完全重算与复用前缀后的计算耗时分别是：
 
 $$
 f(0,H+U),\qquad f(H,U)
 $$
 
-注意，复用省下的时间是 $f(0,H+U)-f(H,U)$，而不是孤立计算前 $H$ 个 token 的时间 $f(0,H)$——因为后缀 query 在做注意力计算时，仍然要读取历史 $H$ 个 token 的 K/V。在两路径排队时间相同、且 $T_{\text{load}}$ 与 $T_{\text{onboard}}$ 对应互不重叠的搬运阶段时，只有满足：
+注意，复用省下的时间是 $$f(0,H+U)-f(H,U)$$，既不同于孤立计算前 $$H$$ 个 token 的时间 $$f(0,H)$$，也并非把后缀当成从零开始的独立短 prompt（即 $$f(H,U)\neq f(0,U)$$）：一方面，后缀 query 在做注意力计算时仍要读取历史 $$H$$ 个 token 的 K/V，解释了为何 $$f(H,U)\neq f(0,U)$$；另一方面，按标准稠密因果注意力对数算，全算与复用后的交叉项 $$HU$$ 在差值中恰好抵消，真正导致 $$f(0,H+U)-f(H,U)\neq f(0,H)$$ 的原因是固定启动开销在差值中抵消、增量阶段额外的历史 KV 访存/重放开销，以及不同序列长度下 GEMM 与注意力 kernel 形状的非可加性。在两路径排队时间相同、且 $$T_{\text{load}}$$ 与 $$T_{\text{onboard}}$$ 对应互不重叠的搬运阶段时，只有满足：
 
 $$
 T_{\text{lookup}}+T_{\text{load}}+T_{\text{onboard}}+f(H,U)<f(0,H+U)
@@ -366,13 +366,13 @@ $$
 
 其中：
 
-- $\lambda_t$：当前窗口的请求到达率；
-- $E[\text{ISL}_t], E[\text{OSL}_t]$：输入/输出序列长度统计特征；
-- $Q_{P,t}$：prefill 队列与待算 token 工作量；
-- $U_{\text{KV},D,t}$：decode 池活跃 KV 显存利用率；
-- $\text{TTFT}_t, \text{ITL}_t$：实测 SLO 延迟反馈。
+- $$\lambda_t$$：当前窗口的请求到达率；
+- $$E[\text{ISL}_t], E[\text{OSL}_t]$$：输入/输出序列长度统计特征；
+- $$Q_{P,t}$$：prefill 队列与待算 token 工作量；
+- $$U_{\text{KV},D,t}$$：decode 池活跃 KV 显存利用率；
+- $$\text{TTFT}_t, \text{ITL}_t$$：实测 SLO 延迟反馈。
 
-Planner 可以结合预部署 profile 与配置寻优工具 AIConfigurator 提供的性能模型来评估不同拓扑，再用在线观测误差持续校正预测。目标不是把所有 GPU 推到 100% 利用率，而是在 SLA 达标与资源成本之间取得平衡。
+Planner 可以结合预部署 profile 与配置寻优工具 AIConfigurator（v1.5+ 已更名为 AISimulate）提供的性能模型来评估不同拓扑，再用在线观测误差持续校正预测。目标不是把所有 GPU 推到 100% 利用率，而是在 SLA 达标与资源成本之间取得平衡。
 
 ## 扩缩容延迟让控制器必须预测
 

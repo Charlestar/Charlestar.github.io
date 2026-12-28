@@ -65,7 +65,7 @@ tags: [分布式推理, 分离式推理, KV Cache]
 
 一个严谨的系统工程师立刻会追问：**把原本不走计算网和 DE 内存的历史 KV 绕一圈，会不会把 CNIC（PCIe 侧）或者宿主机半双工 DRAM 带宽先撑爆？**
 
-论文 [§4.2](https://arxiv.org/html/2602.21548v2) 给出了漂亮的闭式推导。设集群有 $$P$$ 台 Prefill 节点、$$D$$ 台 Decode 节点；每台节点配 $$g$$ 张 GPU，每张 GPU 配 1 张带宽为 $$B$$ 的计算网卡（因此单机计算网总带宽为 $$gB$$）；每台节点的存储网卡总带宽记为 $$sB$$（通常整机 1 张同速存储网卡即 $$s = 1 \le g$$），单机宿主机 DRAM 半双工总带宽记为 $$M$$。
+论文 [§4.2](https://arxiv.org/html/2602.21548v2) 给出了漂亮的闭式推导。设集群有 $$P$$ 台 Prefill 节点、$$D$$ 台 Decode 节点；每台节点配 $$g$$ 张 GPU，且每张 GPU 对应 1 个推理引擎（共 $$Pg$$ 个 PE、$$Dg$$ 个 DE，组成 $$PDg^2$$ 个 `(PE, DE)` 对），每张 GPU 配 1 张带宽为 $$B$$ 的计算网卡（因此单机计算网总带宽为 $$gB$$）；每台节点的存储网卡总带宽记为 $$sB$$（通常整机 1 张同速存储网卡即 $$s = 1 \le g$$），单机宿主机 DRAM 半双工总带宽记为 $$M$$。
 
 假设调度器把所有 $$P + D$$ 台机器的存储读带宽全部打满且均匀分摊：
 
@@ -76,7 +76,7 @@ $$
 \frac{P}{D} \ge \frac{s}{g - s}
 $$
 
-- **DE 侧 CNIC（PCIe 方向）**：读流量约束 $$\frac{s}{g}\left(\frac{P}{D} + 2\right)B \le B$$ 给出 $$\frac{P}{D} \le \frac{g - 2s}{s}$$；写流量约束 $$(2T_p + T_c)Pg \le B$$ 给出更紧的上界：
+- **DE 侧 CNIC（PCIe 方向）**：读流量约束 $$\frac{s}{g}\left(\frac{P}{D} + 2\right)B \le B$$ 给出 $$\frac{P}{D} \le \frac{g - 2s}{s}$$；写流量约束 $$(2T_p + T_c)Pg \le B$$ 给出上界（在常见的 $$g > 3s$$ 拓扑下它比读约束更紧；当 $$2s \le g < 3s$$ 时则由读约束主导，因此下方公式 9 同时保留两项）：
 
 $$
 \frac{P}{D} \le \frac{g - s}{2s}
@@ -104,11 +104,11 @@ $$
 
 ## 三、CNIC-Centric 流量管理：为什么连本机 H2D 拷贝都要“绕道”计算网卡
 
-理论总带宽够用，不代表直接发包就不会出事。在 MoE 大模型推理中，计算网和 PCIe 总线上时刻穿插着极其延迟敏感的集合通信（如 [DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 的专家并行 AllToAll、张量并行的 ReduceScatter/AllGather），这些通信往往以**亚毫秒级突发（sub-millisecond bursts）**出现。
+理论总带宽够用，不代表直接发包就不会出事。在 MoE 大模型推理中，计算网和 PCIe 总线上时刻穿插着极其延迟敏感的集合通信（如 [DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 的专家并行 All-to-All、张量并行的 ReduceScatter/AllGather），这些通信往往以**亚毫秒级突发（sub-millisecond bursts）**出现。
 
 如果按常规做法，用 `cudaMemcpyAsync`（CUDA Copy Engine）或 GPUDirect Storage（GDS）在宿主机内存/存储与 GPU HBM 之间直接搬运大体量 KV Cache，会立刻撞上两个底层硬件死穴（论文 [§5](https://arxiv.org/html/2602.21548v2)）：
 
-1. **PCIe 总线没有硬件 QoS 优先级**：现有 GPU 不支持对不同来源的 PCIe 事务做服务质量（QoS）仲裁，一旦 Copy Engine 正在 PCIe 上大口吞吐 KV 块，亚毫秒级的 AllToAll 集合通信就会在 PCIe 链路上被迎面堵住，直接拉爆 TPOT（每输出 token 延迟），而且软件限速器根本来不及在亚毫秒间隙里切分流量。
+1. **PCIe 总线没有硬件 QoS 优先级**：现有 GPU 不支持对不同来源的 PCIe 事务做服务质量（QoS）仲裁，一旦 Copy Engine 正在 PCIe 上大口吞吐 KV 块，亚毫秒级的 All-to-All 集合通信就会在 PCIe 链路上被迎面堵住，直接拉爆 TPOT（每输出 token 延迟），而且软件限速器根本来不及在亚毫秒间隙里切分流量。
 2. **小块下发开销偏高**：逐层流式 Prefill 会把 KV 切成大量细粒度 `Layer Block`。实测单次调用 `cudaMemcpyAsync` 的驱动提交开销高达 **5–7 μs**，大量小块连续提交时 CPU 调度损耗显著。
 
 DualPath 给出了一个非常硬核的生产级解法——**以计算网卡为中心的数据面（CNIC-Centric Traffic Manager）**：**废除 Copy Engine 和 GDS 直通，强制所有进出 GPU HBM 的 KV 流量（甚至包括同一台机器内从本地 DRAM 到本地 GPU 的 H2D / D2H 拷贝！）全部通过该 GPU 配对的 CNIC 以 GPUDirect RDMA Write 完成**。
@@ -128,11 +128,11 @@ DualPath 给出了一个非常硬核的生产级解法——**以计算网卡为
   - $$C_1$$（过载桶，`tok > beta`）：暂停派单；
   - $$C_2$$（磁盘空闲且未过载，`read_q <= alpha` 且 `tok <= beta`）：**最高优先级**，优先挑其中 `tok` 最小的 PE 派单，防止该节点的存储网卡断流闲置；
   - $$C_3$$（磁盘繁忙但未过载，`read_q > alpha` 且 `tok <= beta`）：仅当 $$C_2$$ 为空时才从中挑 `tok` 最小的 PE。
-- **DE 两阶段选择与双路径决策**：跨组按最小总 `tok` 均衡网卡与计算压力；组内先按剩余 HBM 估算可容纳集合并算出高负载水位线 $$Z = 1.05 \times \text{平均预期 token}$$，优先往低于 $$Z$$ 且并发序列数 `seq` 最少的 DE 派单以降低抢占风险。选定 `(PE, DE)` 后，**直接对比两边节点的磁盘 `read_q`，谁的读盘队列更短就从哪条路径加载 KV**！
+- **DE 两阶段选择与双路径决策**：第一阶段跨组按最小总 `tok` 选出 DE 组以均衡网卡与计算压力；第二阶段在组内先按剩余 HBM 过滤可容纳集合，算出高负载水位线 $$Z = 1.05 \times \text{平均预期 token}$$，优先从满足 $$\text{tok}_e + \text{len}(r) \le Z$$ 的低负载组中挑并发序列数 `seq` 最少的 DE 均衡请求数，仅当无满足者时才回退至高负载组选最小 `tok` 以降低抢占风险。选定 `(PE, DE)` 后，**直接对比两边节点的磁盘 `read_q`，谁的读盘队列更短就从哪条路径加载 KV**！
 
 ### 2. 引擎内调度（Intra-Engine）：按计算配额二分切分 Chunked Prefill
 
-在 MLA + DP Attention + EP MoE 架构下，每张 Prefill GPU 各自独立跑不同请求的 Attention，却必须在进入 MoE FFN 的 AllToAll 之前同步汇合——如果 0 号卡分到的请求需要重算很多 token，1 号卡全是高命中短追加，1 号卡就会在栅栏前白白空等出大量 GPU 气泡。
+在 MLA + DP Attention + EP MoE 架构下，每张 Prefill GPU 各自独立跑不同请求的 Attention，却必须在进入 MoE FFN 的 All-to-All 之前同步汇合——如果 0 号卡分到的请求需要重算很多 token，1 号卡全是高命中短追加，1 号卡就会在栅栏前白白空等出大量 GPU 气泡。
 
 DualPath 为每个前向批次设定了一个统一的**注意力计算时间配额（Compute Quota）**：按 FIFO 往批次里塞请求 `(cached, bsz)` 时，实时拟合预测该层的注意力耗时；一旦整条塞入超出配额，立即对新追加长度 `bsz` 做**二分查找（Binary Search）**，切出能恰好填平剩余配额的子块 $$bsz'$$ 执行 [Chunked Prefill]({% post_url 2026-06-06-chunked-prefill-long-prompt-scheduling %})，从而把同一组内所有 GPU 的 Attention 执行耗时对齐在同一条水平线上。
 
@@ -180,6 +180,7 @@ function scheduleDualPathRequest(requestTokens, pEngines, dEngines, alpha, beta)
 
   // 优先选 C2（短读盘队列节点）中未完成 token 最少的 PE
   const chosenPe = pool.reduce((best, e) => (e.tok < best.tok ? e : best), pool[0]);
+  // 简化演示：此处按 §6.1 Phase 1 选最小 tok 的 DE（省略组内按 tok_e + len(r) <= Z 优先最小 seq 的 Phase 2）
   const chosenDe = dEngines.reduce((best, e) => (e.tok < best.tok ? e : best), dEngines[0]);
 
   // 比较选定 PE 与 DE 所在节点的磁盘读队列，择短者发起存储读取
@@ -244,7 +245,7 @@ const scheduleDemo = scheduleDualPathRequest(
 
 论文 [§7](https://arxiv.org/html/2602.21548v2) 在物理隔离双网的 Hopper GPU 集群（每节点 8 张 Hopper GPU + 8 张 400 Gbps IB 计算网卡 + 1 张直连无内存缓存 3FS 的 400 Gbps 存储网卡，融合 FlashMLA、DeepGEMM 与 DeepEP 算子栈）上评测了三款模型——**DeepSeek-V3.2 660B**（默认 `2P4D`）、内部同架构缩比模型 **DS 27B**（`1P1D`）以及稠密 GQA 模型 **Qwen2.5-32B**（`1P2D`）：
 
-- **离线批量推理（对应 RL Agent Rollout 阶段）**：在 DS 660B 上，DualPath 相比同栈单路径基线（Basic）将端到端作业完成时间（JCT）吞吐最高提升了 **1.87×**，且在大批量长轨迹下**性能几乎贴合完全跳过磁盘与跨节点 KV 拷贝的零 I/O 理想上界（Oracle）**；在 `1P1D` 的 DS 27B 上也取得了最高 **1.78×** 的提升（受限于 `1P1D` 下存储总网卡数减半，距 Oracle 仍有 `1.09–1.85×` 差距，恰好印证了存储总带宽的决定性作用）。
+- **离线批量推理（对应 RL Agent Rollout 阶段）**：在 DS 660B 上，DualPath 相比同栈单路径基线（Basic）将端到端作业完成时间（JCT）吞吐最高提升了 **1.87×**，且在大批量长轨迹下**性能几乎贴合完全跳过磁盘与跨节点 KV 拷贝的零 I/O 理想上界（Oracle）**；在 `1P1D` 的 DS 27B 上也取得了最高 **1.78×** 的提升（受限于 `1P1D` 仅有 2 张存储网卡、单 PE 至多聚合 `2×` 存储带宽——弱于 `2P4D` 的 6 张总网卡与 `3×` 聚合倍率，叠加 27B 计算更快，距 Oracle 仍有 `1.09–1.85×` 差距，恰好印证了存储总带宽的决定性作用）。
 - **在线多轮 Agent 服务（SLO：`TTFT ≤ 4 s`、`TPOT ≤ 50 ms`）**：在不违背首字与逐字延迟 SLO 的前提下，DualPath 将在线服务可持续吞吐平均提升了 **1.96×**，大幅压缩了 TTFT 分解中“排队等待读取 KV Cache”的大头耗时，同时得益于 CNIC 虚拟通道 99% 高优仲裁，TPOT 几乎零退化。
 
 在将 DualPath 的设计经验迁移到自有集群前，同样需要看清四条工程边界：

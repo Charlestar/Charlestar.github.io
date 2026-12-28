@@ -33,7 +33,7 @@ route
 
 ## EP 与 TP、DP 切分的对象不同
 
-假设一层有 $E$ 个 experts，expert parallel size 为 $P_e$。在 $E$ 能被 $P_e$ 整除的均匀放置下，每个 EP rank 保存：
+假设一层有 $$E$$ 个 experts，expert parallel size 为 $$P_e$$。在 $$E$$ 能被 $$P_e$$ 整除的均匀放置下，每个 EP rank 保存：
 
 $$
 E_{local} = \frac{E}{P_e}
@@ -92,7 +92,7 @@ $$
 N_a = N_t \times k
 $$
 
-其中 $N_t$ 是进入 MoE layer 的 token 数，$k$ 是 Top-$k$。
+其中 $$N_t$$ 是进入 MoE layer 的 token 数，$$k$$ 是 Top-$$k$$。
 
 rank 0 上的 `t0` 有一份留给本地 expert 1，另一份发到 rank 3 的 expert 6；`t1` 则分别发往 rank 2 和 rank 3。其他 ranks 做相同处理。dispatch 后，数据按 owner 重组：
 
@@ -111,7 +111,7 @@ router 的输出通常是形如 `[num_tokens, top_k]` 的 expert id 和权重。
 
 ### 统计目的 rank
 
-若 experts 从 0 开始按顺序均匀分配到 0 至 $P_e-1$ 号 rank，expert $e$ 的 owner 可以写成：
+若 experts 从 0 开始按顺序均匀分配到 0 至 $$P_e-1$$ 号 rank，expert $$e$$ 的 owner 可以写成：
 
 $$
 \operatorname{owner}(e)
@@ -148,48 +148,48 @@ dispatch payload
 
 规则的 All-to-All 假定每个 source 发给每个 destination 相同数量的数据。MoE 的路由完全由输入决定，更贴近 **All-to-All-v**（variable-size All-to-All，变长全对全通信）：任意一对 rank 之间的收发量都可以各不相同。
 
-可以把一轮通信的路由分布写成 $P_e \times P_e$ 的 count matrix：
+可以把一轮通信的路由分布写成 $$P_e \times P_e$$ 的 count matrix：
 
 $$
 C_{ij} = \text{rank }i\text{ 发往 rank }j\text{ 的 assignment 数}
 $$
 
-理想均匀路由下，按 assignment 展开的 $C_{ij}$ 均值约为 $N_a/P_e^2$；而实际线上经常出现某一列显著偏大，说明该 destination rank 持有了热点 experts。它不仅要接收更多数据，还要执行更大的 expert GEMM，从而拉慢所有等待它的 source ranks。
+理想均匀路由下，按 assignment 展开的 $$C_{ij}$$ 均值约为 $$N_a/P_e^2$$；而实际线上经常出现某一列显著偏大，说明该 destination rank 持有了热点 experts。它不仅要接收更多数据，还要执行更大的 expert GEMM，从而拉慢所有等待它的 source ranks。
 
-这里需要把“逻辑工作量”和“实际传输行数”分开看：$C_{ij}$ 统计的是逻辑 expert assignments；当同一个 token 选中的多个 experts 恰好位于同一 destination rank 时，DeepEP 或 Flex 一类路由感知 dispatcher 可以只发一份 hidden state，到达目的端后再展开给这些本地 experts。
+这里需要把“逻辑工作量”和“实际传输行数”分开看：$$C_{ij}$$ 统计的是逻辑 expert assignments；当同一个 token 选中的多个 experts 恰好位于同一 destination rank 时，DeepEP 或 Flex 一类路由感知 dispatcher 可以只发一份 hidden state，到达目的端后再展开给这些本地 experts。
 
 通信开始前往往还需要一轮 count exchange 或对等同步，让接收端提前确定 buffer 布局。专用 dispatcher 会尽量把元数据交换、payload 传输、GPU 侧同步与 permutation 融合在一条流水线里，以压缩动态变长带来的额外往返。
 
 ## 按 Assignment 展开估算通信量与去重修正
 
-设隐藏维度（hidden size）为 $H$，传输精度每元素占 $b$ bytes，每 token 激活 Top-$k$ 个专家。如果按每个 assignment 独立展开 hidden state，一次 dispatch 的逻辑隐藏状态字节数为：
+设隐藏维度（hidden size）为 $$H$$，传输精度每元素占 $$b$$ bytes，每 token 激活 Top-$$k$$ 个专家。如果按每个 assignment 独立展开 hidden state，一次 dispatch 的逻辑隐藏状态字节数为：
 
 $$
 V_{dispatch} \approx N_t \times k \times H \times b
 $$
 
-如果 combine 阶段也以相同字节宽度 $b$ 逐 assignment 返回 expert output，两次往返的逻辑隐藏状态总字节数约为：
+如果 combine 阶段也以相同字节宽度 $$b$$ 逐 assignment 返回 expert output，两次往返的逻辑隐藏状态总字节数约为：
 
 $$
 V_{roundtrip}
 \approx 2N_tkHb
 $$
 
-并非所有 assignment 都要跨卡传输。若路由与放置近似均匀，留在本地 rank 的比例约为 $1/P_e$，于是按 assignment 展开估算的跨 rank 逻辑数据量约为：
+并非所有 assignment 都要跨卡传输。若路由与放置近似均匀，留在本地 rank 的比例约为 $$1/P_e$$，于是按 assignment 展开估算的跨 rank 逻辑数据量约为：
 
 $$
 V_{network}
 \approx 2N_tkHb\left(1-\frac{1}{P_e}\right)
 $$
 
-上式刻画的是按 assignment 展开的容量基线，而非物理链路的精确字节数：同目的地去重会降低实际发送量，而元数据、内存对齐与跨节点分层转发则会增加链路流量。若 dispatcher 对同一 token 命中同一远端 rank 的多个专家做去重，令 $D_t$ 表示 token $t$ 命中的不同远端 destination rank 集合，那么 dispatch 实际跨网传输的 hidden-state 主体字节更接近：
+上式刻画的是按 assignment 展开的容量基线，而非物理链路的精确字节数：同目的地去重会降低实际发送量，而元数据、内存对齐与跨节点分层转发则会增加链路流量。若 dispatcher 对同一 token 命中同一远端 rank 的多个专家做去重，令 $$D_t$$ 表示 token $$t$$ 命中的不同远端 destination rank 集合，那么 dispatch 实际跨网传输的 hidden-state 主体字节更接近：
 
 $$
 V_{dispatch,network}
 \approx H b\sum_t \lvert D_t \rvert
 $$
 
-而不是固定的 $N_tkHb$。同理，反方向若先在目的 rank 对同一 token 的本地专家输出做局部加权归约，combine 也能享受到同样的去重缩减。在隐藏状态主体之外，真实链路流量还包含：
+而不是固定的 $$N_tkHb$$。同理，反方向若先在目的 rank 对同一 token 的本地专家输出做局部加权归约，combine 也能享受到同样的去重缩减。在隐藏状态主体之外，真实链路流量还包含：
 
 - expert id、offset 和 router weight；
 - padding 或内存对齐（alignment）开销；
@@ -200,7 +200,7 @@ $$
 
 ### 一个数值例子
 
-设一轮有 $N_t = 2{,}048$ 个 token，Top-2（$k=2$），hidden size $H = 7{,}168$，dispatch 使用 FP8（1 byte/元素），combine 使用 BF16（2 bytes/元素）。按 $1\text{ MB}=10^6\text{ B}$、$1\text{ MiB}=2^{20}\text{ B}$ 换算：
+设一轮有 $$N_t = 2{,}048$$ 个 token，Top-2（$$k=2$$），hidden size $$H = 7{,}168$$，dispatch 使用 FP8（1 byte/元素），combine 使用 BF16（2 bytes/元素）。按 $$1\text{ MB}=10^6\text{ B}$$、$$1\text{ MiB}=2^{20}\text{ B}$$ 换算：
 
 $$
 V_{dispatch}
@@ -226,13 +226,13 @@ $$
 y_t = \sum_{j=1}^{k} p_{t,j}\,E_{e_{t,j}}(x_t)
 $$
 
-其中 $e_{t,j}$ 是 token $t$ 选中的第 $j$ 个专家编号，$p_{t,j}$ 是对应的路由权重，$E_{e_{t,j}}(x_t)$ 为该专家计算出的输出向量。
+其中 $$e_{t,j}$$ 是 token $$t$$ 选中的第 $$j$$ 个专家编号，$$p_{t,j}$$ 是对应的路由权重，$$E_{e_{t,j}}(x_t)$$ 为该专家计算出的输出向量。
 
 combine handle 通常需要保存：
 
 - assignment 在 dispatch buffer 中的位置；
 - source rank 与 source token index；
-- Top-$k$ slot；
+- Top-$$k$$ slot；
 - 每个 expert 的 token count；
 - router weight，或能重新取得它的索引；
 - padding/无效 token mask。
@@ -253,13 +253,13 @@ DeepEP 的接口就让 dispatch 返回可供 combine 使用的 handle，并暴�
 | All-to-All | 只把 assignment 发给 owner | 避免大部分无关 token | 动态 count、permute 与同步复杂 |
 | Flex/专用 dispatcher | 按路由发送并融合多级传输 | 可针对跨节点和低延迟优化 | 与硬件、runtime 和版本绑定更深 |
 
-当 EP 很小、Top-$k$ 很大，或 token batch 极小时，AllGather 凭借规则的通信形状与低同步开销反而可能占优；当 experts 众多、跨节点通信昂贵时，按路由发送的 All-to-All 或专用 dispatcher 通常更合理。Megatron Core 文档也同时保留 AllGather、All-to-All 和 Flex dispatcher，并按 EP 规模与跨节点场景区分适用范围。
+当 EP 很小、Top-$$k$$ 很大，或 token batch 极小时，AllGather 凭借规则的通信形状与低同步开销反而可能占优；当 experts 众多、跨节点通信昂贵时，按路由发送的 All-to-All 或专用 dispatcher 通常更合理。Megatron Core 文档也同时保留 AllGather、All-to-All 和 Flex dispatcher，并按 EP 规模与跨节点场景区分适用范围。
 
 因此，选型应以目标 workload 下的实测端到端 layer time 为准，而不必先入为主地把 MoE 通信和某一种 collective 绑定。
 
 ## EP size 不是越大越好
 
-增大 $P_e$ 会降低每张 GPU 保存的 expert 权重：
+增大 $$P_e$$ 会降低每张 GPU 保存的 expert 权重：
 
 $$
 M_{expert,local}
@@ -300,7 +300,7 @@ ETP shards that expert's matrices inside the group
 Attention 适合的切分与 experts 适合的切分不一定相同：
 
 - Attention 需要考虑 head 数、KV heads 与长上下文；
-- MoE 需要考虑 expert 数、Top-$k$、grouped GEMM 和 All-to-All；
+- MoE 需要考虑 expert 数、Top-$$k$$、grouped GEMM 和 All-to-All；
 - 高 TP 可能有利于放下 Attention 权重，却把 expert GEMM 切得过小；
 - 高 EP 能分散 experts，却不直接降低 KV Cache。
 
@@ -335,7 +335,7 @@ source GPU
 
 ### Prefill
 
-一次 forward 包含较多输入 token，dispatch payload 较大，expert GEMM 的行数（$m$ 维）也更饱满：
+一次 forward 包含较多输入 token，dispatch payload 较大，expert GEMM 的行数（$$m$$ 维）也更饱满：
 
 - 更接近带宽受限的大消息通信；
 - count 交换与 kernel launch 的固定成本容易摊薄；
@@ -359,13 +359,13 @@ Decode dispatcher 更关注 latency，常采用低延迟专用 kernel、固定�
 
 ## 负载倾斜同时放大计算和通信尾延迟
 
-设本轮非空 batch 共有 $N_a>0$ 个 assignments，expert $e$ 收到 $n_e$ 个，平均值为 $\bar n=N_a/E$。专家级不均衡比（expert imbalance）定义为：
+设本轮非空 batch 共有 $$N_a>0$$ 个 assignments，expert $$e$$ 收到 $$n_e$$ 个，平均值为 $$\bar n=N_a/E$$。专家级不均衡比（expert imbalance）定义为：
 
 $$
 I_e = \frac{\max_e n_e}{\bar n}
 $$
 
-但 EP 同步真正等待的是每个 rank，而单张 rank 通常持有多个 experts。记 rank $r$ 持有的专家集合为 $\mathcal E_r$，该 rank 的总负载为：
+但 EP 同步真正等待的是每个 rank，而单张 rank 通常持有多个 experts。记 rank $$r$$ 持有的专家集合为 $$\mathcal E_r$$，该 rank 的总负载为：
 
 $$
 L_r = \sum_{e\in\mathcal E_r} n_e
@@ -377,9 +377,9 @@ $$
 I_r = \frac{\max_r L_r}{N_a/P_e}
 $$
 
-expert 级指标看似平稳，并不保证 rank 级均衡：只要两个次热点 experts 恰好落在同一张 GPU 上，该卡就会成为拖累全组的慢节点（straggler）。反过来，为热点专家创建冗余副本并在副本间分流，可以有效压低 $I_r$，但会带来额外权重显存与副本管理成本。
+expert 级指标看似平稳，并不保证 rank 级均衡：只要两个次热点 experts 恰好落在同一张 GPU 上，该卡就会成为拖累全组的慢节点（straggler）。反过来，为热点专家创建冗余副本并在副本间分流，可以有效压低 $$I_r$$，但会带来额外权重显存与副本管理成本。
 
-推理 runtime 必须严格遵守 checkpoint 的 router 打分与 Top-$k$ 选择，不能为了均衡擅自把 token 改派给其他逻辑专家。实际可用的系统手段包括等价副本分流、拓扑感知放置、请求混批以及利用模型既有的路由约束。
+推理 runtime 必须严格遵守 checkpoint 的 router 打分与 Top-$$k$$ 选择，不能为了均衡擅自把 token 改派给其他逻辑专家。实际可用的系统手段包括等价副本分流、拓扑感知放置、请求混批以及利用模型既有的路由约束。
 
 ## 通信与计算怎样重叠
 
@@ -427,7 +427,7 @@ local expert weights
 
 动态分配这些 buffer 会引入 allocator 抖动，也难以被 CUDA Graph 捕获。工程实现常按最大 token 数或分桶 shape 预分配，再用 valid count 控制实际工作。
 
-buffer 上界不能只用 `max_num_sequences`。Prefill 一条请求可能贡献许多 token，Top-$k$ 又把 assignment 放大 $k$ 倍，还要考虑最坏路由倾斜。若为每个 expert 按全局最坏值分配，内存会极度浪费；若只按平均值分配，热点会溢出。需要在容量因子、动态 buffer、chunking 与拒绝策略之间取舍。
+buffer 上界不能只用 `max_num_sequences`。Prefill 一条请求可能贡献许多 token，Top-$$k$$ 又把 assignment 放大 $$k$$ 倍，还要考虑最坏路由倾斜。若为每个 expert 按全局最坏值分配，内存会极度浪费；若只按平均值分配，热点会溢出。需要在容量因子、动态 buffer、chunking 与拒绝策略之间取舍。
 
 ## 正确性检查比性能调优更早
 
@@ -435,7 +435,7 @@ EP 的常见错误不是直接 crash，而是 token 被静默串位。上线性�
 
 ### Assignment 守恒
 
-在不允许 dropping、且每个 token 恰好选择 $k$ 个有效专家的模型中，逻辑分配总数必须守恒：
+在不允许 dropping、且每个 token 恰好选择 $$k$$ 个有效专家的模型中，逻辑分配总数必须守恒：
 
 $$
 \sum_r N_{send,r}
@@ -443,7 +443,7 @@ $$
 =N_tk
 $$
 
-其中 $N_{send,r}$、$N_{recv,r}$ 统计的是各 rank 发出与接收的**逻辑 expert assignments**（包含留在本卡执行的部分），而非物理网络包数或去重后的 hidden-state 行数；若存在 padding、`-1` 无效 slot 或可变 Top-$k$，则改为统计实际有效路由项的总和。同一 token 命中同一远端 rank 时的 hidden-state 去重优化，在目的端展开后同样满足这一逻辑守恒。
+其中 $$N_{send,r}$$、$$N_{recv,r}$$ 统计的是各 rank 发出与接收的**逻辑 expert assignments**（包含留在本卡执行的部分），而非物理网络包数或去重后的 hidden-state 行数；若存在 padding、`-1` 无效 slot 或可变 Top-$$k$$，则改为统计实际有效路由项的总和。同一 token 命中同一远端 rank 时的 hidden-state 去重优化，在目的端展开后同样满足这一逻辑守恒。
 
 ### Expert 所有权一致
 
@@ -451,7 +451,7 @@ $$
 
 ### Combine 归位一致
 
-每个 source token 的最终输出恰好聚合了 $k$ 份逻辑专家贡献；逆置换（inverse permutation）与 Top-$k$ slot 必须一一对应，不可重复累加或遗漏。如果目的 rank 先对同源 token 做了局部加权归约再回传，物理返回行数可以少于 $k$，但合并后的逻辑贡献仍保持完整等价。
+每个 source token 的最终输出恰好聚合了 $$k$$ 份逻辑专家贡献；逆置换（inverse permutation）与 Top-$$k$$ slot 必须一一对应，不可重复累加或遗漏。如果目的 rank 先对同源 token 做了局部加权归约再回传，物理返回行数可以少于 $$k$$，但合并后的逻辑贡献仍保持完整等价。
 
 ### 单卡参考对齐
 
@@ -462,7 +462,7 @@ $$
 - 极端 expert 倾斜；
 - 空 expert；
 - token 数不是 alignment 倍数；
-- Top-1、Top-2 和模型实际 Top-$k$；
+- Top-1、Top-2 和模型实际 Top-$$k$$；
 - padding、capacity 与无效 token；
 - 多节点和 rank 重排。
 
@@ -512,7 +512,7 @@ actual overlap interval
 SM, HBM, NVLink and NIC utilization
 ```
 
-测试矩阵应分开扫 token batch、EP size、Top-$k$、节点数与通信 dtype。报告峰值带宽时，要说明是 logical bandwidth 还是物理 NIC bytes；包含本地 traffic 的逻辑值不能直接与网卡线速比较。
+测试矩阵应分开扫 token batch、EP size、Top-$$k$$、节点数与通信 dtype。报告峰值带宽时，要说明是 logical bandwidth 还是物理 NIC bytes；包含本地 traffic 的逻辑值不能直接与网卡线速比较。
 
 ## 选择并行配置的一条推导路径
 
@@ -523,7 +523,7 @@ SM, HBM, NVLink and NIC utilization
 3. 检查单 expert 是否仍需 ETP，若能放下则先比较 ETP=1；
 4. 为 Attention 独立选择 TP/CP，不强迫 MoE 沿用相同切分；
 5. 把 EP group 映射到 NVLink domain，记录何时必须跨节点；
-6. 用实际路由 trace 计算 $C_{ij}$、$I_e$ 和 $I_r$；
+6. 用实际路由 trace 计算 $$C_{ij}$$、$$I_e$$ 和 $$I_r$$；
 7. 分别测 Prefill 和 Decode 的 dispatch/GEMM/combine；
 8. 若通信主导，再比较 AllGather、All-to-All 与专用 dispatcher；
 9. 若 straggler 主导，先处理 expert placement/replica 与请求混批；
@@ -543,7 +543,7 @@ Expert Parallel 通过“每个 rank 只保存部分 experts”解决 MoE 权重
 4. Prefill 需要吞吐路径，Decode 需要低延迟路径，不能用同一组大 batch 数据下结论；
 5. dispatch handle、路由元数据与 inverse permutation 的正确性先于任何带宽优化。
 
-下一层优化才是选择具体通信库。知道 payload 怎样形成、哪些元数据必须保存、瓶颈来自跨节点还是 rank 倾斜之后，才能理解 DeepEP 一类 dispatcher 为什么要同时重写 permutation、通知、RDMA 与 combine，而不是简单封装一次 collective。
+理解了 payload 怎样形成、哪些元数据必须保存、瓶颈来自跨节点还是 rank 倾斜之后，可以继续沿着同系列的 [MoE 推理优化全景]({% post_url 2026-05-13-MoE推理优化全景指南 %}) 梳理系统级权衡，通过 [EPLB]({% post_url 2026-07-20-moe-expert-load-balancing-eplb %}) 化解物理负载倾斜，再深入 [DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 一类专用 dispatcher——理解它为什么要同时重写 permutation、通知、RDMA 与 combine，而不是简单封装一次 collective。
 
 ## 参考资料
 

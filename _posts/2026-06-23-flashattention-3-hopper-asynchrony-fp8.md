@@ -20,7 +20,7 @@ Hopper 架构在数据搬运与矩阵计算上引入了两项关键异步硬件�
 - **TMA（Tensor Memory Accelerator，张量内存加速器）**：以硬件引擎异步把多维张量块（tile）从高带宽显存（HBM）搬入片上共享内存（shared memory，SMEM），自动处理地址计算与边界检查；
 - **WGMMA（Warpgroup Matrix Multiply-Accumulate）**：让一个 warpgroup（连续 4 个 warp，共 128 个线程）异步发起更大尺寸的 Tensor Core 矩阵乘加，并可直接从共享内存读取操作数。
 
-如果注意力 kernel 仍然沿用“加载 K/V → 等待 → 算 $QK^T$ → 等待 → Softmax → 算 $PV$”的串行节奏，这些异步硬件大部分时间都会处于空等状态。论文报告 FA2 在 H100 上仅达到约 35% 的理论算力利用率，说明核心瓶颈已从单纯的显存访存（IO）和并行度，进一步转向**依赖链与流水线调度**。
+如果注意力 kernel 仍然沿用“加载 K/V → 等待 → 算 $$QK^T$$ → 等待 → Softmax → 算 $$PV$$”的串行节奏，这些异步硬件大部分时间都会处于空等状态。论文报告 FA2 在 H100 上仅达到约 35% 的理论算力利用率，说明核心瓶颈已从单纯的显存访存（IO）和并行度，进一步转向**依赖链与流水线调度**。
 
 FlashAttention-3（FA3）围绕 Hopper 执行模型重构了注意力 kernel，构建出三层异步重叠：producer warp 专门发起 TMA 预取，consumer warpgroup 专门负责 WGMMA 与 Softmax；两个 consumer warpgroup 交替让 Tensor Core 与特殊函数单元同时忙碌；单个 warpgroup 内部则跨 KV block 重排指令以填补局部气泡。此外，FA3 面向 FP8 Tensor Core 引入了分块量化（block quantization）与非相干处理（incoherent processing），在追求吞吐翻倍的同时控制低精度误差。
 
@@ -32,9 +32,9 @@ FA2 继承了 FlashAttention 的核心片上数据流：
 
 1. 将当前 Q tile 驻留在片上寄存器/共享内存中；
 2. 逐块从 HBM 读取 K、V tiles；
-3. 计算局部注意力分数 $S = QK^T$；
+3. 计算局部注意力分数 $$S = QK^T$$；
 4. 用 online Softmax 增量更新行最大值、指数和与未归一化输出；
-5. 全程不在 HBM 中物化完整的 $N \times N$ 注意力矩阵（$N$ 为序列长度）。
+5. 全程不在 HBM 中物化完整的 $$N \times N$$ 注意力矩阵（$$N$$ 为序列长度）。
 
 在此基础上，FA2 沿 query 序列维度分配更多线程块，并在块内采用 split-Q 策略，让不同 warp 各自负责独立的输出行，从而减少共享内存中的跨 warp 归约。
 
@@ -43,7 +43,7 @@ FA2 继承了 FlashAttention 的核心片上数据流：
 - FP16 矩阵乘（Tensor Core）理论峰值约 **989 TFLOPS**；
 - `exp` 等超越函数对应的特殊函数单元（SFU / MUFU，Multi-Function Unit）理论吞吐仅约 **3.9 TFLOPS**。
 
-我们可以直接算一笔账：对头维度（head dimension）$d = 128$ 的前向传播，$QK^T$ 与 $PV$ 两次矩阵乘合计需要 $4N^2 d = 512N^2$ 次浮点运算（FLOPs），而 Softmax 中的指数运算约有 $N^2$ 次。也就是说，矩阵乘的工作量是 `exp` 操作数的 **512 倍**，但 Tensor Core 的硬件吞吐也高达 SFU 的约 **256 倍**（$989 / 3.9 \approx 254$）。两者一除，数量极少的 `exp` 仍可能消耗相当于矩阵乘一半的时钟周期。
+我们可以直接算一笔账：对头维度（head dimension）$$d = 128$$ 的前向传播，$$QK^T$$ 与 $$PV$$ 两次矩阵乘合计需要 $$4N^2 d = 512N^2$$ 次浮点运算（FLOPs），而 Softmax 中的指数运算约有 $$N^2$$ 次。也就是说，矩阵乘的工作量是 `exp` 操作数的 **512 倍**，但 Tensor Core 的硬件吞吐也高达 SFU 的约 **256 倍**（$$989 / 3.9 \approx 254$$）。两者一除，数量极少的 `exp` 仍可能消耗相当于矩阵乘一半的时钟周期。
 
 这就暴露出一个由硬件进步催生的新矛盾：
 
@@ -118,7 +118,7 @@ consumer:             compute 0    | compute 1    | compute 2
 
 Producer 通过 TMA 将未来的 K/V tiles 持续预取到共享内存的**环形缓冲区（circular buffer）**中，consumer 则顺序处理已经就绪的缓冲区槽位（stage）。只要单次计算时间长于单次搬运时间，后续 tile 在被需要之前就已经抵达片上，HBM 访问延迟便被隐藏起来。
 
-具体来说，FA3 维护包含 $s$ 个 stage 的环形缓冲区，第 $j$ 个 KV tile 映射到槽位：
+具体来说，FA3 维护包含 $$s$$ 个 stage 的环形缓冲区，第 $$j$$ 个 KV tile 映射到槽位：
 
 ```text
 stage index = j mod s
@@ -147,7 +147,7 @@ Producer 写入前等待 `empty` barrier，TMA 完成后触发 `full` barrier；
 
 ### Circular Buffer 为什么不能无限加深
 
-增加缓冲区级数 $s$ 能掩盖更长的 HBM 延迟，但代价是线性增长的共享内存占用。设单个 K/V tile 包含 $B_c$ 个 token，Key 与 Value 的头维度分别为 $d_K, d_V$，单个元素占 $\mathrm{bytes}$ 字节，则环形缓冲区体积约为：
+增加缓冲区级数 $$s$$ 能掩盖更长的 HBM 延迟，但代价是线性增长的共享内存占用。设单个 K/V tile 包含 $$B_c$$ 个 token，Key 与 Value 的头维度分别为 $$d_K, d_V$$，单个元素占 $$\mathrm{bytes}$$ 字节，则环形缓冲区体积约为：
 
 $$
 S_{\mathrm{buffer}}
@@ -179,7 +179,7 @@ $$
 \mathrm{GEMM}_1: O \mathrel{+}= PV
 $$
 
-对同一个 tile 而言，Softmax 必须等 $\mathrm{GEMM}_0$ 算出分数 $S$，而 $\mathrm{GEMM}_1$ 又必须等 Softmax 算出概率权重 $P$，这条串行依赖本身无法打破。
+对同一个 tile 而言，Softmax 必须等 $$\mathrm{GEMM}_0$$ 算出分数 $$S$$，而 $$\mathrm{GEMM}_1$$ 又必须等 Softmax 算出概率权重 $$P$$，这条串行依赖本身无法打破。
 
 但两个 consumer warpgroup 处理的是彼此独立的 Q tile 工作。FA3 通过显式 barrier 错开两者的发射相位，使其形成如下的 **ping-pong（乒乓）调度**：
 
@@ -195,7 +195,7 @@ $$
 
 两组角色像打乒乓球一样交替切换：当一组在 SFU 上做指数与行归约时，另一组正好喂饱 Tensor Core，使两类硬件单元并行运转。
 
-论文指出，真实执行时间线并不会像示意图那样严丝合缝，但在 $d = 128$、序列长度 8192 的一组前向测试中，加入 ping-pong 调度将吞吐从约 570 TFLOPS 提升至约 620–640 TFLOPS。这表明它是有效的增量加速手段，而非 FA3 性能提升的唯一来源。
+论文指出，真实执行时间线并不会像示意图那样严丝合缝，但在 $$d = 128$$、序列长度 8192 的一组前向测试中，加入 ping-pong 调度将吞吐从约 570 TFLOPS 提升至约 620–640 TFLOPS。这表明它是有效的增量加速手段，而非 FA3 性能提升的唯一来源。
 
 ### Ping-Pong 和 Producer-Consumer 的区别
 
@@ -210,9 +210,9 @@ Producer 只管预取 K/V，不碰 Softmax；ping-pong 只协调两个计算组�
 
 ## 第三层重叠：单个 Warpgroup 内跨迭代 Pipeline
 
-即使在单个 consumer warpgroup 内部，依然可以利用 WGMMA 的异步发射特性，跨相邻的 KV block 重排部分操作，把一次迭代的 $PV$ 与下一次迭代的 Softmax 重叠起来。
+即使在单个 consumer warpgroup 内部，依然可以利用 WGMMA 的异步发射特性，跨相邻的 KV block 重排部分操作，把一次迭代的 $$PV$$ 与下一次迭代的 Softmax 重叠起来。
 
-回顾单个 KV block $j$ 的逻辑步骤：
+回顾单个 KV block $$j$$ 的逻辑步骤：
 
 ```text
 S_j = Q K_j^T
@@ -220,7 +220,7 @@ P_j = local_softmax_and_rescale(S_j)
 O   = O + P_j V_j
 ```
 
-同一块 $j$ 内的依赖不可跨越；但在处理完块 $j$ 的 Softmax 后——此时概率块 $P_j$ 已就绪，且输出累加器 $O$ 已按行最大值 $m_j$ 完成重缩放——我们可以在寄存器中多保留一份缓冲区，构造出如下的两级跨迭代流水（对应论文 §3.2）：
+同一块 $$j$$ 内的依赖不可跨越；但在处理完块 $$j$$ 的 Softmax 后——此时概率块 $$P_j$$ 已就绪，且输出累加器 $$O$$ 已按行最大值 $$m_j$$ 完成重缩放——我们可以在寄存器中多保留一份缓冲区，构造出如下的两级跨迭代流水（对应论文 §3.2）：
 
 ```text
 稳态入口：P_j 已就绪，输出累加器 O 已按 m_j 重缩放
@@ -232,9 +232,9 @@ O   = O + P_j V_j
   6. 用 exp(m_j - m_(j+1)) 重缩放 O_j，为下一轮累加 P_(j+1) V_(j+1) 做好准备 -> 进入 j+1 迭代
 ```
 
-这里有一个精巧的顺序细节：之所以**先提交 $QK_{j+1}$、再提交 $PV_j$**，是因为 Hopper 的 WGMMA 等待指令按先进先出（FIFO）顺序追踪未完成组数。只需等待“仅剩 1 个未完成组”，就能确保 $QK_{j+1}$ 已落地从而立刻启动 $\text{softmax}_{j+1}$，同时让排在后面的 $PV_j$ 继续在 Tensor Core 上运行。
+这里有一个精巧的顺序细节：之所以**先提交 $$QK_{j+1}$$、再提交 $$PV_j$$**，是因为 Hopper 的 WGMMA 等待指令按先进先出（FIFO）顺序追踪未完成组数。只需等待“仅剩 1 个未完成组”，就能确保 $$QK_{j+1}$$ 已落地从而立刻启动 $$\text{softmax}_{j+1}$$，同时让排在后面的 $$PV_j$$ 继续在 Tensor Core 上运行。
 
-示意图省去了首块初始化与末块排空（prologue/epilogue），其本质是用当前块的 $PV_j$ 与下一块的 Softmax 重叠，而非跳过依赖提前读取未完成的 $QK$，也不意味着同一 Tensor Core 能无限制并发两次矩阵乘。额外代价是需要更多寄存器来同时存放不同流水阶段的分数与概率片段。
+示意图省去了首块初始化与末块排空（prologue/epilogue），其本质是用当前块的 $$PV_j$$ 与下一块的 Softmax 重叠，而非跳过依赖提前读取未完成的 $$QK$$，也不意味着同一 Tensor Core 能无限制并发两次矩阵乘。额外代价是需要更多寄存器来同时存放不同流水阶段的分数与概率片段。
 
 更重要的是，任何指令重排都必须严格守住 online Softmax 的数学不变量：一旦新块刷新了行最大值，旧累加器必须按精确比例重缩放后再接入下一轮累加。异步 kernel 的真正难点往往不在于多写几条异步指令，而在于证明每一次 wait、barrier、rescale 与缓冲区复用的组合仍等价于精确注意力。
 
@@ -262,13 +262,13 @@ online-softmax output state -> 最终写回 HBM
 
 1. **Producer-Consumer**：用当前计算隐藏下一块的 HBM → SMEM 搬运延迟；
 2. **双 Consumer Ping-Pong**：用一组的 Tensor Core 矩阵乘隐藏另一组的 Softmax 延迟；
-3. **Warpgroup 内跨迭代流水**：用当前块的 $PV$ 重叠下一块的 Softmax，压缩组内局部等待。
+3. **Warpgroup 内跨迭代流水**：用当前块的 $$PV$$ 重叠下一块的 Softmax，压缩组内局部等待。
 
 三者共享同一组稀缺片上资源：共享内存、寄存器、barrier、warp 槽位与指令发射带宽。加深某一层流水可能缓解单点等待，却也可能因寄存器压力拖低整体 occupancy，因此最终参数配置必须结合硬件性能计数器与端到端耗时综合权衡。
 
 ### Online Softmax 仍是精确合并的核心
 
-尽管 FA3 的异步调度远比 FA2 复杂，但数学结果与精确注意力完全一致。设总共有 $T$ 个 KV tile，对每个 query row，处理第 $j$ 个分数块 $S_j$ 时按行递推维护三个状态：
+尽管 FA3 的异步调度远比 FA2 复杂，但数学结果与精确注意力完全一致。设总共有 $$T$$ 个 KV tile，对每个 query row，处理第 $$j$$ 个分数块 $$S_j$$ 时按行递推维护三个状态：
 
 $$
 m_j = \max(m_{j-1}, \operatorname{rowmax}(S_j))
@@ -282,15 +282,15 @@ $$
 \widetilde O_j = e^{m_{j-1}-m_j}\widetilde O_{j-1} + e^{S_j-m_j}V_j
 $$
 
-遍历完所有 $T$ 个块后做一次最终归一化：
+遍历完所有 $$T$$ 个块后做一次最终归一化：
 
 $$
 O = \widetilde O_T / \ell_T
 $$
 
-其中每行初始化为 $m_0 = -\infty, \ell_0 = 0, \widetilde O_0 = 0$，且 $S_j$ 已包含注意力缩放系数与 mask。这里有两处必须守住的边界细节：
+其中每行初始化为 $$m_0 = -\infty, \ell_0 = 0, \widetilde O_0 = 0$$，且 $$S_j$$ 已包含注意力缩放系数与 mask。这里有两处必须守住的边界细节：
 
-- **全 mask 行保护**：若某个 tile 的某一行完全被屏蔽（$\operatorname{rowmax}(S_j) = -\infty$），应直接跳过统计更新，避免 $(-\infty) - (-\infty)$ 产生 `NaN` 污染流水线；首个有效 tile 到来时，旧状态缩放系数自然为 0；若整行全局皆为空，则按接口约定输出零向量，避免执行 $0/0$。
+- **全 mask 行保护**：若某个 tile 的某一行完全被屏蔽（$$\operatorname{rowmax}(S_j) = -\infty$$），应直接跳过统计更新，避免 $$(-\infty) - (-\infty)$$ 产生 `NaN` 污染流水线；首个有效 tile 到来时，旧状态缩放系数自然为 0；若整行全局皆为空，则按接口约定输出零向量，避免执行 $$0/0$$。
 - **计算可跳、同步不可跳**：跳过数值空行的算术更新时，对应 TMA 与 WGMMA 缓冲区的等待、释放和 barrier 阶段翻转仍须严格配对，否则其他线程会被永久卡死。
 
 在 FP16/BF16 路径中，Softmax 重缩放与输出累加依然保留 FP32 关键状态，因此 FA3 的数值精度与 FA2 处于同一量级，明显优于把中间量留在低精度的朴素实现。归根结底，“执行顺序异步”并不意味着“数学合并顺序可以随意打乱”：WGMMA 可以延迟完成，Softmax 可以与独立工作交错，但行统计的逻辑合并顺序始终严格可追踪。
@@ -305,13 +305,13 @@ $$
 q = q.to(torch.float8_e4m3fn)
 ```
 
-Hopper 的 FP8 WGMMA 对操作数在共享内存和寄存器中的排布（layout）有严格要求。注意力的第一次矩阵乘 $QK^T$ 与第二次矩阵乘 $PV$ 对 $P$ 和 $V$ 的行列主序要求并不天然匹配：如果先在 kernel 外部显式转置 $V$，就会多出一次完整的 HBM 读写，往往直接抵消 FP8 带来的计算增益。
+Hopper 的 FP8 WGMMA 对操作数在共享内存和寄存器中的排布（layout）有严格要求。注意力的第一次矩阵乘 $$QK^T$$ 与第二次矩阵乘 $$PV$$ 对 $$P$$ 和 $$V$$ 的行列主序要求并不天然匹配：如果先在 kernel 外部显式转置 $$V$$，就会多出一次完整的 HBM 读写，往往直接抵消 FP8 带来的计算增益。
 
-FA3 选择在 kernel 内部完成 $V$ tile 的就地转置（in-kernel transpose），同时利用寄存器重排与共享内存写出布局，让概率块 $P$ 的列置换与 $V$ 的对应行置换严格对齐——只要相乘两侧施加相同置换，乘积 $PV$ 的数学结果就保持不变。这体现出低精度优化的一条共性规律：理论峰值翻倍不会自动转化为端到端翻倍，若布局转换无法融合进片上流水，额外的显存流量就会立刻成为新瓶颈。
+FA3 选择在 kernel 内部完成 $$V$$ tile 的就地转置（in-kernel transpose），同时利用寄存器重排与共享内存写出布局，让概率块 $$P$$ 的列置换与 $$V$$ 的对应行置换严格对齐——只要相乘两侧施加相同置换，乘积 $$PV$$ 的数学结果就保持不变。这体现出低精度优化的一条共性规律：理论峰值翻倍不会自动转化为端到端翻倍，若布局转换无法融合进片上流水，额外的显存流量就会立刻成为新瓶颈。
 
 ### Block Quantization 为什么优于 Per-Tensor Scale
 
-FP8 E4M3 的动态范围与有效尾数位数都很紧。如果采用全局量化（per-tensor quantization），整个 $Q$ 只共享一个缩放因子：
+FP8 E4M3 的动态范围与有效尾数位数都很紧。如果采用全局量化（per-tensor quantization），整个 $$Q$$ 只共享一个缩放因子：
 
 $$
 s_Q = \frac{\max\lvert Q\rvert}{q_{\max}}
@@ -322,45 +322,45 @@ Q_q = \operatorname{cast}_{\mathrm{E4M3}}(Q / s_Q), \qquad
 \widehat Q = s_Q Q_q
 $$
 
-这里 $q_{\max} = 448$ 是 E4M3 的最大有限正值（详见 [NVIDIA FP8 primer](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html)），$\operatorname{cast}_{\mathrm{E4M3}}$ 表示按最近值舍入并有限值饱和到 E4M3 可表示浮点值，$\widehat Q$ 为反量化近似（若整块全零则令 scale 为 1、量化结果为 0，避免除以零；实际 kernel 的舍入与溢出策略仍需按具体实现核对）。
+这里 $$q_{\max} = 448$$ 是 E4M3 的最大有限正值（详见 [NVIDIA FP8 primer](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html)），$$\operatorname{cast}_{\mathrm{E4M3}}$$ 表示按最近值舍入并有限值饱和到 E4M3 可表示浮点值，$$\widehat Q$$ 为反量化近似（若整块全零则令 scale 为 1、量化结果为 0，避免除以零；实际 kernel 的舍入与溢出策略仍需按具体实现核对）。
 
-与定点数不同，浮点格式的相邻间隔随指数动态变化。当少数离群值（outlier）撑大了整个张量的 $s_Q$ 时，其余数值较小的块会被压入精度骤降的次正规数（subnormal）区间甚至直接下溢归零；反之，如果整张张量本身都落在正常数范围内，单纯更换缩放因子并不自动提升相对精度，因此收益与真实分布高度相关。
+与定点数不同，浮点格式的相邻间隔随指数动态变化。当少数离群值（outlier）撑大了整个张量的 $$s_Q$$ 时，其余数值较小的块会被压入精度骤降的次正规数（subnormal）区间甚至直接下溢归零；反之，如果整张张量本身都落在正常数范围内，单纯更换缩放因子并不自动提升相对精度，因此收益与真实分布高度相关。
 
-FA3 本身就按 $B_r \times d$（Query 行块）和 $B_c \times d$（Key/Value 列块，$d$ 为头维度）切分计算，正好顺势为每一块保存独立的缩放因子 $s_{Q_i}, s_{K_j}, s_{V_j}$。计算局部注意力分数块时再乘回标量缩放（设 $\alpha$ 为注意力缩放系数，如 $1/\sqrt{d_K}$）：
+FA3 本身就按 $$B_r \times d$$（Query 行块）和 $$B_c \times d$$（Key/Value 列块，$$d$$ 为头维度）切分计算，正好顺势为每一块保存独立的缩放因子 $$s_{Q_i}, s_{K_j}, s_{V_j}$$。计算局部注意力分数块时再乘回标量缩放（设 $$\alpha$$ 为注意力缩放系数，如 $$1/\sqrt{d_K}$$）：
 
 $$
 S_{ij} = \alpha (s_{Q_i} s_{K_j}) (Q_{q,i} K_{q,j}^T)
 $$
 
-在第二阶段计算 $PV$ 时，未归一化权重 $e^{S_{ij}-m_i}$ 天然落在 $[0, 1]$ 区间，可直接按固定上界缩放到 E4M3，再与 $V_j$ 的块缩放因子 $s_{V_j}$ 合并还原。与 $N \times N$ 的注意力计算量相比，每块多存一个标量 scale 的存储与带宽开销微乎其微，却能把局部动态范围显著收紧。更进一步，block scale 统计还可与前置的 RoPE（旋转位置编码）kernel 融合——若 RoPE 本身受显存带宽限制，在同一次显存读写中顺带完成分块统计与 FP8 写出，几乎不会拉长关键路径。
+在第二阶段计算 $$PV$$ 时，未归一化权重 $$e^{S_{ij}-m_i}$$ 天然落在 $$[0, 1]$$ 区间，可直接按固定上界缩放到 E4M3，再与 $$V_j$$ 的块缩放因子 $$s_{V_j}$$ 合并还原。与 $$N \times N$$ 的注意力计算量相比，每块多存一个标量 scale 的存储与带宽开销微乎其微，却能把局部动态范围显著收紧。更进一步，block scale 统计还可与前置的 RoPE（旋转位置编码）kernel 融合——若 RoPE 本身受显存带宽限制，在同一次显存读写中顺带完成分块统计与 FP8 写出，几乎不会拉长关键路径。
 
 ### Incoherent Processing 如何摊平离群值
 
 分块量化能把离群值的影响限制在单个块内，但如果几乎每个块的固定几个通道（channel）都存在极端大幅值，量化误差依然会居高不下。
 
-FA3 的解法是**非相干处理（incoherent processing）**：在量化前，给 $Q, K \in \mathbb{R}^{N \times d}$ 右乘同一个随机正交矩阵 $M \in \mathbb{R}^{d \times d}$：
+FA3 的解法是**非相干处理（incoherent processing）**：在量化前，给 $$Q, K \in \mathbb{R}^{N \times d}$$ 右乘同一个随机正交矩阵 $$M \in \mathbb{R}^{d \times d}$$：
 
 $$
 Q' = QM, \quad K' = KM
 $$
 
-由于正交矩阵满足 $MM^T = I$，量化前的注意力分数保持严格不变：
+由于正交矩阵满足 $$MM^T = I$$，量化前的注意力分数保持严格不变：
 
 $$
 Q'K'^T = (QM)(KM)^T = QMM^TK^T = QK^T
 $$
 
-变化发生在数值分布上：随机正交旋转把集中在少数坐标上的尖锐离群值“打散”到全部 $d$ 个维度，使典型输入的最大幅值下降，从而更均衡地利用 FP8 的表示范围（注：这是统计意义上的改善，并不保证任意单个输入向量的最大绝对值都必然下降）。
+变化发生在数值分布上：随机正交旋转把集中在少数坐标上的尖锐离群值“打散”到全部 $$d$$ 个维度，使典型输入的最大幅值下降，从而更均衡地利用 FP8 的表示范围（注：这是统计意义上的改善，并不保证任意单个输入向量的最大绝对值都必然下降）。
 
-为了避免稠密矩阵乘法带来的 $O(d^2)$ 开销，论文用**随机 $\pm 1$ 对角矩阵与归一化 Hadamard 矩阵**的组合构造 $M$，借助快速 Hadamard 变换把每个 token 的变换复杂度降至 $O(d \log d)$。工程实现上要注意两点：一是必须采用归一化形式以保证 $MM^T = I$，且常规快速 Hadamard 算法要求 $d$ 为 2 的幂（非 2 的幂维度需明确分块或 padding 方案）；二是若与 RoPE 融合，必须**先施加 RoPE 再乘正交矩阵 $M$**（两者不可交换），同时保持原有注意力缩放系数不变。
+为了避免稠密矩阵乘法带来的 $$O(d^2)$$ 开销，论文用**随机 $$\pm 1$$ 对角矩阵与归一化 Hadamard 矩阵**的组合构造 $$M$$，借助快速 Hadamard 变换把每个 token 的变换复杂度降至 $$O(d \log d)$$。工程实现上要注意两点：一是必须采用归一化形式以保证 $$MM^T = I$$，且常规快速 Hadamard 算法要求 $$d$$ 为 2 的幂（非 2 的幂维度需明确分块或 padding 方案）；二是若与 RoPE 融合，必须**先施加 RoPE 再乘正交矩阵 $$M$$**（两者不可交换），同时保持原有注意力缩放系数不变。
 
-简言之，“incoherent” 既不是把注意力随机化，也不是近似丢弃信息；它只是给 $Q$ 和 $K$ 同步换了一套更均匀的坐标系，避免量化误差被个别尖峰通道支配。
+简言之，“incoherent” 既不是把注意力随机化，也不是近似丢弃信息；它只是给 $$Q$$ 和 $$K$$ 同步换了一套更均匀的坐标系，避免量化误差被个别尖峰通道支配。
 
 ### 为什么 V 不使用同样的 Q/K 成对抵消
 
-$Q$ 和 $K$ 的正交旋转之所以零成本抵消，是因为它们在点积中以 $(QM)(KM)^T$ 成对出现。而 $V$ 出现在 $O = PV$ 中，若仅对 $V$ 右乘 $M$，输出 $O$ 也会随之旋转，事后必须再乘 $M^T$ 才能还原，增加了额外计算与布局约束。
+$$Q$$ 和 $$K$$ 的正交旋转之所以零成本抵消，是因为它们在点积中以 $$(QM)(KM)^T$$ 成对出现。而 $$V$$ 出现在 $$O = PV$$ 中，若仅对 $$V$$ 右乘 $$M$$，输出 $$O$$ 也会随之旋转，事后必须再乘 $$M^T$$ 才能还原，增加了额外计算与布局约束。
 
-因此，FA3 对低精度 $V$ 主要依靠 block scaling 与满足 WGMMA 要求的片内转置，而 incoherent processing 的核心推导面向 $QK^T$ 分数计算。弄清每个代数变换在何处能够抵消，就能避免把方案误解为“Q、K、V 全都做了无痛随机旋转”。
+因此，FA3 对低精度 $$V$$ 主要依靠 block scaling 与满足 WGMMA 要求的片内转置，而 incoherent processing 的核心推导面向 $$QK^T$$ 分数计算。弄清每个代数变换在何处能够抵消，就能避免把方案误解为“Q、K、V 全都做了无痛随机旋转”。
 
 ### FP8 Attention 是一条混合精度路径
 
@@ -398,7 +398,7 @@ FA3 论文在 H100 80GB SXM5 上给出了一组代表性实测数据：
 
 ### 用 Amdahl 定律估算模型级收益
 
-若原模型单步耗时中注意力占比为 $p$，FA3 相对旧 kernel 加速 $s$ 倍，其余部分保持不变，则端到端理论加速比为：
+若原模型单步耗时中注意力占比为 $$p$$，FA3 相对旧 kernel 加速 $$s$$ 倍，其余部分保持不变，则端到端理论加速比为：
 
 $$
 \mathrm{Speedup}_{\mathrm{total}} = \frac{1}{(1 - p) + p / s}
@@ -436,7 +436,7 @@ $$
 
 ### 确认运行时是否真正命中 FA3
 
-即使安装了支持包，运行时是否真正调度到 FA3 也受多重条件约束：GPU 架构算力版本（compute capability）、CUDA/驱动/PyTorch 与编译器版本、头维度组合（含 $d_K$ 与 $d_V$）、精度与特性开关（causal、dropout、window、softcap）、变长打包（varlen）与 paged KV 布局、张量 stride、包版本（FA2、FA3 beta 或后续统一实现）以及上层框架的后端优先级。
+即使安装了支持包，运行时是否真正调度到 FA3 也受多重条件约束：GPU 架构算力版本（compute capability）、CUDA/驱动/PyTorch 与编译器版本、头维度组合（含 $$d_K$$ 与 $$d_V$$）、精度与特性开关（causal、dropout、window、softcap）、变长打包（varlen）与 paged KV 布局、张量 stride、包版本（FA2、FA3 beta 或后续统一实现）以及上层框架的后端优先级。
 
 官方仓库的 `hopper/` 实现最初面向 H100/H800 与 CUDA 12.3+，随后仍在主分支持续扩展架构与功能支持，因此不应把某条旧安装命令视作永久契约。更稳妥的确认流程包括：
 
@@ -454,8 +454,8 @@ $$
 异步流水的竞争缺陷往往具有偶发性，仅跑一个 8K × 128 的前向基准不足以支撑生产上线。测试矩阵应主动覆盖四类边界：
 
 - **Tile 尾部与形状边界**：序列长度非 `BLOCK_M` / `BLOCK_N` 整数倍、多种头维度（64/96/128/192/256）、Q 与 K 不等长、causal 对角块，以及 varlen 打包中的极短序列与空有效区间。
-- **流水线与环形缓冲区状态**：KV tile 总数少于、恰好等于以及远大于缓冲区级数 $s$（多次绕回），覆盖 persistent CTA 切换任务与 barrier 阶段翻转。
-- **数值路径与精度消融**：FP16/BF16 对照 FP32 参考，FP8 路径下 per-tensor、block scale 与 incoherent processing 的逐项消融，人工注入离群值测试，前向与反向梯度（$dQ, dK, dV$），以及不同随机正交符号矩阵下的一致性。
+- **流水线与环形缓冲区状态**：KV tile 总数少于、恰好等于以及远大于缓冲区级数 $$s$$（多次绕回），覆盖 persistent CTA 切换任务与 barrier 阶段翻转。
+- **数值路径与精度消融**：FP16/BF16 对照 FP32 参考，FP8 路径下 per-tensor、block scale 与 incoherent processing 的逐项消融，人工注入离群值测试，前向与反向梯度（$$dQ, dK, dV$$），以及不同随机正交符号矩阵下的一致性。
 - **并发与图捕获**：多 CUDA stream 并发、CUDA Graph 捕获与回放、TP/CP 通信重叠、连续变 shape 调用以及长时间压力测试，用于暴露偶发的 barrier 或 buffer 数据竞争。
 
 ### 用 Profiler 验证三层流水是否成立
@@ -503,7 +503,7 @@ TFLOPS formula and causal FLOPs convention
 
 明确 FA3 解决了什么，同样要清楚它把哪些问题留给了系统中的其他层次：
 
-- **计算复杂度不变**：FA3 仍是精确稠密注意力的高性能实现，计算量保持 $O(N^2 d)$；若要突破二次复杂度，需转向稀疏注意力或线性/状态空间结构。
+- **计算复杂度不变**：FA3 仍是精确稠密注意力的高性能实现，计算量保持 $$O(N^2 d)$$；若要突破二次复杂度，需转向稀疏注意力或线性/状态空间结构。
 - **强绑定硬件执行模型**：TMA 与 WGMMA 异步流水依赖 Hopper 及支持对应特性的新硬件，无法在旧架构上自动生效。
 - **单卡内核与多卡并行互补**：超长上下文突破单卡显存或算力上限时，仍需结合 Ring Attention 或 Context Parallel 跨设备切分。
 - **推理场景需按形状适配**：训练与长 prefill 的高利用率不会自动迁移到单 token decode，线上服务需按阶段选择专用 kernel。
@@ -531,9 +531,9 @@ FlashAttention-3 应对的是一个由硬件算力跃升催生的新瓶颈：当
 
 1. **Producer-Consumer 重叠**：producer warp 用 TMA 将未来 K/V 预取进环形共享内存缓冲区，consumer warpgroup 专注 WGMMA 计算，把显存搬运与片上计算并行；
 2. **双 Consumer Ping-Pong**：两个 consumer warpgroup 交替错峰，让一组的 Softmax（SFU）与另一组的矩阵乘（Tensor Core）同时运转；
-3. **组内跨迭代流水**：利用 WGMMA 的异步提交与 FIFO 等待机制，让当前块的 $PV$ 与下一块的 Softmax 重叠。
+3. **组内跨迭代流水**：利用 WGMMA 的异步提交与 FIFO 等待机制，让当前块的 $$PV$$ 与下一块的 Softmax 重叠。
 
-在 FP8 路径上，FA3 通过片内 $V$ 转置与布局对齐打通原生 WGMMA 吞吐，再借助分块量化缩小局部动态范围，并用快速随机 Hadamard 正交变换在保持 $QK^T$ 精确不变的前提下摊平离群值，让 FP8 注意力真正兼具速度与精度。
+在 FP8 路径上，FA3 通过片内 $$V$$ 转置与布局对齐打通原生 WGMMA 吞吐，再借助分块量化缩小局部动态范围，并用快速随机 Hadamard 正交变换在保持 $$QK^T$$ 精确不变的前提下摊平离群值，让 FP8 注意力真正兼具速度与精度。
 
 放到 Attention 与长上下文演进脉络中，可以看到清晰的层次推进：
 

@@ -34,7 +34,7 @@ Meta 在 [2026 年 10 月的工程文章](https://engineering.fb.com/2026/10/12/
 
 如果分别做 $$r$$ 次和 $$s$$ 次，且两者均为非负整数，可行条件为 $$2r\leq 6$$、$$r+2s\leq 8$$，目标是让 $$3r+2s$$ 尽量大。只扩大候选，做 3 次就会先撞上 CPU 上限，收益为 9（还白白闲置了 5 单位加速器）；只换强模型，做 4 次耗尽加速器，收益为 8（6 单位 CPU 完全闲置）。把两者组合起来，做 3 次扩大候选、2 次换强模型，总收益可达 13，仅剩 1 单位加速器（不足以再做一次模型升级）。
 
-<!-- example:opportunistic-budget -->
+<!-- example: opportunistic-budget -->
 ```python
 def best_plan(cpu, accelerator):
     # 两个输入都是非负整数；只建模额外工作，不动基线预算。

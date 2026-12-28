@@ -118,14 +118,14 @@ Graph 越完整，跨算子优化空间越大。但“完整”不是唯一目�
 
 Inductor 接收 graph 后，建立 loop-level IR、分析依赖与布局、做 fusion/scheduling，再为 GPU 生成 Triton/CUDA 相关代码。最常见收益来自减少 HBM 往返。
 
-假设 eager 路径中串联了多个小算子，第 $i$ 个算子需从 HBM 读入 $B_{\text{read},i}$ 字节并写回 $B_{\text{write},i}$ 字节，中间张量 $z_1, z_2, z_3$ 反复进出显存：
+假设 eager 路径中串联了多个小算子，第 $$i$$ 个算子需从 HBM 读入 $$B_{\text{read},i}$$ 字节并写回 $$B_{\text{write},i}$$ 字节，中间张量 $$z_1, z_2, z_3$$ 反复进出显存：
 
 $$
 B_{\text{eager}}\approx
 \sum_i (B_{\text{read},i}+B_{\text{write},i})
 $$
 
-融合（fusion）后，中间值留在片上寄存器或共享内存中，整段子图外部 HBM 流量降为只读一次初始输入 $B_{\text{input}}$、写回一次最终输出 $B_{\text{output}}$：
+融合（fusion）后，中间值留在片上寄存器或共享内存中，整段子图外部 HBM 流量降为只读一次初始输入 $$B_{\text{input}}$$、写回一次最终输出 $$B_{\text{output}}$$：
 
 $$
 B_{\text{fused}}\approx B_{\text{input}}+B_{\text{output}}
@@ -182,7 +182,7 @@ PyTorch 对每个 code object 的 compiled entries/recompile 有上限，达到�
 
 ## Dynamic Shapes 不是“一个 Kernel 支持任意输入”
 
-`torch.compile` 可以用 `SymInt`（Symbolic Integer，符号整数，以代数符号而非具体常量代表可变维度）表达 batch/token 等动态维度，并为取值范围建立 guards。一个 dynamic kernel 可能接受多种 $N$：
+`torch.compile` 可以用 `SymInt`（Symbolic Integer，符号整数，以代数符号而非具体常量代表可变维度）表达 batch/token 等动态维度，并为取值范围建立 guards。一个 dynamic kernel 可能接受多种 $$N$$：
 
 ```text
 x: [N, hidden]
@@ -277,7 +277,7 @@ if n > 0:
 
 ### Collective 与外部 Runtime
 
-分布式通信、KV cache manager、scheduler callback 与 CPU RPC 不能指望被普通 operator graph 完整吸收（尽管部分标准通信已有可追踪的 functional collective 实现，推理引擎定制的通信封装与运行时状态管理仍需显式边界）。工程上通常通过 registered custom op 来清晰划定图内与图外。
+分布式通信、KV Cache manager、scheduler callback 与 CPU RPC 不能指望被普通 operator graph 完整吸收（尽管部分标准通信已有可追踪的 functional collective 实现，推理引擎定制的通信封装与运行时状态管理仍需显式边界）。工程上通常通过 registered custom op 来清晰划定图内与图外。
 
 ### Data-dependent Shape
 
@@ -357,7 +357,7 @@ Serving Attention 与训练 dense attention 不同：
 
 ## MoE 给编译器带来的动态性
 
-Router 产生 `tokens_per_expert`，每个 expert GEMM 的 $m$ 动态：
+Router 产生 `tokens_per_expert`，每个 expert GEMM 的 $$m$$ 动态：
 
 ```text
 [m0, m1, ..., m(E-1)]
@@ -368,11 +368,11 @@ Router 产生 `tokens_per_expert`，每个 expert GEMM 的 $m$ 动态：
 值得区分：
 
 - **batch token 数动态**：一个 `SymInt N` 可能覆盖；
-- **每 expert ragged shape 动态**：是长度为 $E$ 的数据依赖向量，难度更高；
+- **每 expert ragged shape 动态**：是长度为 $$E$$ 的数据依赖向量，难度更高；
 - **physical placement 动态**：属于 runtime 或 EPLB（Expert Parallelism Load Balancer，专家并行负载均衡器）的运行期代次状态，不应隐藏在编译常量中；
-- **Top-$k$ 固定**：通常是模型常量，适合 specialization。
+- **Top-$$k$$ 固定**：通常是模型常量，适合 specialization。
 
-如果 compiler 把 expert placement pointer 或 Top-$k$ Python list 专门化，EPLB 重排后可能 guard failure/重新编译，甚至错误复用旧常量。应通过 tensor metadata 或明确 custom op contract 传递动态映射。
+如果 compiler 把 expert placement pointer 或 Top-$$k$$ Python list 专门化，EPLB 重排后可能 guard failure/重新编译，甚至错误复用旧常量。应通过 tensor metadata 或明确 custom op contract 传递动态映射。
 
 ## 编译缓存怎样影响冷启动
 
@@ -522,16 +522,16 @@ $$
 
 ### Break-even 调用次数
 
-若同一 graph variant 的 eager 每次调用耗时 $T_e$，compiled 稳态耗时 $T_c$，新增一次 compile 成本 $T_{\text{comp}}\ge 0$，在 $T_e>T_c$ 时，粗略摊平编译成本需要的调用次数为：
+若同一 graph variant 的 eager 每次调用耗时 $$T_e$$，compiled 稳态耗时 $$T_c$$，新增一次 compile 成本 $$T_{\text{comp}}\ge 0$$，在 $$T_e>T_c$$ 时，粗略摊平编译成本需要的调用次数为：
 
 $$
 N_{\text{break-even}}
 =\left\lceil\frac{T_{\text{comp}}}{T_e-T_c}\right\rceil
 $$
 
-例如一次编译耗时 $T_{\text{comp}}=30\text{ s}$，每次调用从 $10\text{ ms}$ 降到 $8\text{ ms}$（节省 $2\text{ ms}$），就需要 $15{,}000$ 次调用才能收回冷启动成本。注意这里的单位是该 variant 的调用次数，而非请求数：一条长输出请求可能经历数百次 decode iteration，而一次合批调用也可能同时服务多条请求。当 $T_e \le T_c$ 且存在正编译成本时，不存在有限的时间回本点；如果存在多次重编译、磁盘 cache 加载或额外 CUDA Graph capture，相关开销应按同一口径并入分子。
+例如一次编译耗时 $$T_{\text{comp}}=30\text{ s}$$，每次调用从 $$10\text{ ms}$$ 降到 $$8\text{ ms}$$（节省 $$2\text{ ms}$$），就需要 $$15{,}000$$ 次调用才能收回冷启动成本。注意这里的单位是该 variant 的调用次数，而非请求数：一条长输出请求可能经历数百次 decode iteration，而一次合批调用也可能同时服务多条请求。当 $$T_e \le T_c$$ 且存在正编译成本时，不存在有限的时间回本点；如果存在多次重编译、磁盘 cache 加载或额外 CUDA Graph capture，相关开销应按同一口径并入分子。
 
-如果 worker 生命周期过短，或某个长尾 graph variant 的实际命中次数远低于 $N_{\text{break-even}}$，编译往往得不偿失。
+如果 worker 生命周期过短，或某个长尾 graph variant 的实际命中次数远低于 $$N_{\text{break-even}}$$，编译往往得不偿失。
 
 ### Serving capacity
 

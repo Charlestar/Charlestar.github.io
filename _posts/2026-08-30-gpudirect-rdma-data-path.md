@@ -38,7 +38,7 @@ GPUDirect RDMA（下文简称 GDR）改变的是其中的 **I/O 数据路径**�
 
 更准确的定义是：**NIC 能把 GPU Memory 注册成可 DMA 的内存区域，数据传输不必先落到系统内存 bounce buffer。**
 
-从端到端时延看，GDR 主要删掉的是显式 D2H/H2D staging 及其调度、host memory bandwidth 和额外 buffer 生命周期。长度为 $S$ 的数据，其理想下界仍至少受三段能力约束：
+从端到端时延看，GDR 主要删掉的是显式 D2H/H2D staging 及其调度、host memory bandwidth 和额外 buffer 生命周期。长度为 $$S$$ 的数据，其理想下界仍至少受三段能力约束：
 
 $$
 T_{\text{gdr}}(S)
@@ -426,7 +426,7 @@ PCIe Access Control Services 可以为了隔离而改变 peer transaction 的路
 
 ### GPU 作为发送源：producer 必须先于 NIC Read
 
-设 kernel $K_p$ 产生 buffer $B$，NIC 随后读取：
+设 kernel $$K_p$$ 产生 buffer $$B$$，NIC 随后读取：
 
 $$
 K_p(B)\;\prec\;\text{RDMA\_POST}(B)\;\prec\;\text{NIC\_READ}(B)
@@ -546,7 +546,7 @@ NVIDIA 文档指出，GPU peer pinning/registration 可能达到微秒到毫秒�
 register -> transfer -> deregister
 ```
 
-小消息时注册成本会完全淹没 direct path 的收益。例如 1 MiB 数据在 50 GB/s（400 Gb/s）单向链路上纯传输仅需约 21 μs，而一次冷注册就可能消耗数百微秒。设 registration cache hit rate 为 $h$，一次请求发生 eviction 的概率为 $p_{\text{evict}}$：
+小消息时注册成本会完全淹没 direct path 的收益。例如 1 MiB 数据在 50 GB/s（400 Gb/s）单向链路上纯传输仅需约 21 μs，而一次冷注册就可能消耗数百微秒。设 registration cache hit rate 为 $$h$$，一次请求发生 eviction 的概率为 $$p_{\text{evict}}$$：
 
 $$
 \mathbb{E}[T]
@@ -556,7 +556,7 @@ $$
 +p_{\text{evict}}T_{\text{evict}}
 $$
 
-miss 不一定导致 eviction；只有 cache 资源压力触发淘汰时才支付后者成本。当 $T_{\text{register}}\gg T_{\text{xfer}}$ 时，提升 $h$ 往往比微调 packet size 更重要。常见策略是启动时注册大 arena，运行期只传 subrange；或对 allocation 采用 lazy unpin + LRU。
+miss 不一定导致 eviction；只有 cache 资源压力触发淘汰时才支付后者成本。当 $$T_{\text{register}}\gg T_{\text{xfer}}$$ 时，提升 $$h$$ 往往比微调 packet size 更重要。常见策略是启动时注册大 arena，运行期只传 subrange；或对 allocation 采用 lazy unpin + LRU。
 
 ### 一个可用的 Registration Cache 要缓存什么
 

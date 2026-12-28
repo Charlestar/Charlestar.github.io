@@ -341,7 +341,7 @@ $$
 -\lambda\cdot\text{hops}
 $$
 
-其中 $$\text{BW}_{\text{intra}}$$、$$\text{BW}_{\text{inter}}$$ 分别对应单条 channel 的节点内与节点间可用带宽，$\lambda$ 表示对跳数（hops）的惩罚权重。这不是源码的精确打分公式，而是帮助理解权衡的概念近似：真实搜索会尝试离散带宽档位、不同 GPU 顺序与 path type，并受搜索超时约束；比较候选时会综合通道总带宽与跳数成本，搜索失败时某些 pattern 还能回落到简单顺序。
+其中 $$\text{BW}_{\text{intra}}$$、$$\text{BW}_{\text{inter}}$$ 分别对应单条 channel 的节点内与节点间可用带宽，$$\lambda$$ 表示对跳数（hops）的惩罚权重。这不是源码的精确打分公式，而是帮助理解权衡的概念近似：真实搜索会尝试离散带宽档位、不同 GPU 顺序与 path type，并受搜索超时约束；比较候选时会综合通道总带宽与跳数成本，搜索失败时某些 pattern 还能回落到简单顺序。
 
 关键点是：多 channel 不能各自贪心选择“最短路径”。若所有 channel 都抢同一条 PCIe 上行或同一 NIC，逻辑上有很多 channel，物理瓶颈仍只有一个。graph search 必须考虑共享边的容量。
 
@@ -448,7 +448,7 @@ logical tensor
 
 ### Tree：用对数深度换取不同的数据流
 
-设 communicator 参与归约的 rank 数为 $p$。Tree AllReduce 通常先向根归约，再从根广播，理想关键路径深度约为：
+设 communicator 参与归约的 rank 数为 $$p$$。Tree AllReduce 通常先向根归约，再从根广播，理想关键路径深度约为：
 
 $$
 2\lceil \log_2 p\rceil
@@ -468,7 +468,7 @@ NVIDIA 在 [NCCL 2.23 官方介绍](https://developer.nvidia.com/blog/new-scalin
 - 只支持 Simple protocol；
 - 需要满足计算能力、网络设备类型等约束；
 - 多 rank per node（多卡单机）的 PAT 会利用 NVLS 处理节点内阶段，而且在该版本 cost model 中默认关闭、需显式开启（opt-in）；
-- 它仍保留线性开销成分，不应把“对数算法”理解为端到端时间只剩纯粹的 $\log p$。
+- 它仍保留线性开销成分，不应把“对数算法”理解为端到端时间只剩纯粹的 $$\log p$$。
 
 PAT 不是 Ring 的通用替代品，更不是 AllReduce 算法名称。它解决的是另一组规模与 collective 组合。
 
@@ -519,7 +519,7 @@ NVLS 指 NCCL 对 NVLink SHARP 能力的使用，借助 NVSwitch 的 multicast/r
 
 Algorithm 决定“谁在第几步和谁通信”；protocol 决定“每条连接上的数据怎样编码、同步和流水”。同一个 Ring 可以配 Simple、LL 或 LL128；同一个 Tree 也有多个协议候选。某些算法只实现 Simple，说明正交组合会被实现能力裁剪，并非所有笛卡尔积都存在。
 
-用 $\pi$ 表示 protocol（避免与前文的 rank 数 $p$ 混淆），一个简化的候选选择空间可写为：
+用 $$\pi$$ 表示 protocol（避免与前文的 rank 数 $$p$$ 混淆），一个简化的候选选择空间可写为：
 
 $$
 \mathcal{C}=
@@ -543,7 +543,7 @@ Simple 的潜在代价是需要更明确的同步与较大粒度的数据推进�
 
 ### LL：用更高的元数据比例换低延迟
 
-LL（Low Latency）把数据与 ready flag 紧密交错放在 FIFO line 中。固定版本的 [src/device/prims_ll.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_ll.h) 中，每条 16-byte line 由 8 bytes 数据与 8 bytes flag 组成（理论有效载荷比例为 $8/16 = 50\%$）；接收方直接轮询 flag，看到预期 step 即可消费数据。
+LL（Low Latency）把数据与 ready flag 紧密交错放在 FIFO line 中。固定版本的 [src/device/prims_ll.h](https://github.com/NVIDIA/nccl/blob/v2.31.2-1/src/device/prims_ll.h) 中，每条 16-byte line 由 8 bytes 数据与 8 bytes flag 组成（理论有效载荷比例为 $$8/16 = 50\%$$）；接收方直接轮询 flag，看到预期 step 即可消费数据。
 
 这种设计的收益是生产者写出一小份数据时就能让消费者识别其就绪，不必再等待较粗粒度的独立通知。代价也直接可见：
 
@@ -791,7 +791,7 @@ L_{\text{base}}(a,\pi)
 +T_{\text{overhead}}
 $$
 
-其中 $a$ 是 algorithm，$\pi$ 是 protocol，$c$ 是 channel/CTA 资源，$L_{\text{base}}$ 与 $L_{\text{link}}$ 分别代表启动基础延迟与单步链路延迟，$\text{BW}(a,\pi,c)$ 是该组合的有效带宽，$T_{\text{overhead}}$ 涵盖协议与控制开销。真实 2.31.2 模型比这个式子复杂得多：它区分 intra/inter hardware、GPU 架构、per-channel 上限、tree correction、ring plateau、network posting overhead、CollNet/NVLS 能力、注册状态与专用 kernel。
+其中 $$a$$ 是 algorithm，$$\pi$$ 是 protocol，$$c$$ 是 channel/CTA 资源，$$L_{\text{base}}$$ 与 $$L_{\text{link}}$$ 分别代表启动基础延迟与单步链路延迟，$$\text{BW}(a,\pi,c)$$ 是该组合的有效带宽，$$T_{\text{overhead}}$$ 涵盖协议与控制开销。真实 2.31.2 模型比这个式子复杂得多：它区分 intra/inter hardware、GPU 架构、per-channel 上限、tree correction、ring plateau、network posting overhead、CollNet/NVLS 能力、注册状态与专用 kernel。
 
 重要的是理解模型性质：
 
@@ -1028,7 +1028,7 @@ NCCL_GRAPH_DUMP_FILE + GRAPH logs           -> searched communication view
 
 ### algbw 与 busbw 应怎样解释
 
-[nccl-tests PERFORMANCE（commit `b4d5bee`）](https://github.com/NVIDIA/nccl-tests/blob/b4d5beebca8a76cf01335f724d154b9b9d394d96/doc/PERFORMANCE.md) 将单 rank 基准数据量记作 $S$、耗时记作 $t$、rank 总数记作 $p$，定义算法带宽：
+[nccl-tests PERFORMANCE（commit `b4d5bee`）](https://github.com/NVIDIA/nccl-tests/blob/b4d5beebca8a76cf01335f724d154b9b9d394d96/doc/PERFORMANCE.md) 将单 rank 基准数据量记作 $$S$$、耗时记作 $$t$$、rank 总数记作 $$p$$，定义算法带宽：
 
 $$
 \text{algbw}=\frac{S}{t}

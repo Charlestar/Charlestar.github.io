@@ -52,7 +52,7 @@ search: true
       <article class="post-card">
         <div class="post-card-meta">
           <time datetime="{{ post.date | date_to_xmlschema }}">{{ post.date | date: '%Y.%m.%d' }}</time>
-          {% if post.tags.first %}<a href="{{ '/tags/' | relative_url }}#{{ post.tags.first | url_encode }}">{{ post.tags.first }}</a>{% endif %}
+          {% if post.tags.first %}{% assign first_tag_anchor = post.tags.first | normalize_whitespace | replace: ' ', '-' %}<a href="{{ '/tags/' | relative_url }}#{{ first_tag_anchor | url_encode }}">{{ post.tags.first }}</a>{% endif %}
         </div>
         <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
         {% if post.subtitle %}<p>{{ post.subtitle }}</p>{% else %}<p>{{ post.excerpt | strip_html | normalize_whitespace | truncate: 130 }}</p>{% endif %}
@@ -104,7 +104,8 @@ search: true
           {% for tag_meta in site.data.tags limit: 10 %}
           {% assign tag_posts = site.tags[tag_meta.id] %}
           {% if tag_posts and tag_posts.size > 0 %}
-          <a href="{{ '/tags/' | relative_url }}#{{ tag_meta.id | url_encode }}"><span>{{ tag_meta.id }}</span><small>{{ tag_posts.size }}</small></a>
+          {% assign tag_anchor = tag_meta.id | normalize_whitespace | replace: ' ', '-' %}
+          <a href="{{ '/tags/' | relative_url }}#{{ tag_anchor | url_encode }}"><span>{{ tag_meta.id }}</span><small>{{ tag_posts.size }}</small></a>
           {% endif %}
           {% endfor %}
         </div>

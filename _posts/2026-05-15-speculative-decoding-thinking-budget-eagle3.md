@@ -55,14 +55,14 @@ Thinking Budget 是服务或模型暴露的一类生成控制。不同系统可�
 
 ### 预算改变的是目标模型行为
 
-设预算为 $B$，任务输入为 $x$，目标模型实际生成的推理 token 数为 $R=R(B,x)$，最终答案 token 数为 $O=O(B,x)$。端到端质量与耗时可写成：
+设预算为 $$B$$，任务输入为 $$x$$，目标模型实际生成的推理 token 数为 $$R=R(B,x)$$，最终答案 token 数为 $$O=O(B,x)$$。端到端质量与耗时可写成：
 
 $$
 Q=Q(B,x),\qquad
 T=T_{\text{queue}}+T_{\text{prefill}}+T_{\text{decode}}(R+O)
 $$
 
-其中 $T_{\text{queue}}$ 为排队等待耗时，$T_{\text{prefill}}$ 为提示词预填充耗时，$T_{\text{decode}}(R+O)$ 表示解码生成这 $R+O$ 个输出 token 的总耗时。调小 $B$ 通常会减少 $R$，从而降低解码工作量，但也可能改变答案质量 $Q$。因此 Thinking Budget 属于质量—成本权衡策略，而不是语义无损的系统加速。
+其中 $$T_{\text{queue}}$$ 为排队等待耗时，$$T_{\text{prefill}}$$ 为提示词预填充耗时，$$T_{\text{decode}}(R+O)$$ 表示解码生成这 $$R+O$$ 个输出 token 的总耗时。调小 $$B$$ 通常会减少 $$R$$，从而降低解码工作量，但也可能改变答案质量 $$Q$$。因此 Thinking Budget 属于质量—成本权衡策略，而不是语义无损的系统加速。
 
 ### 更多思考不保证更好
 
@@ -84,7 +84,7 @@ $$
 - 最大树深；
 - drafter 能使用的时间或显存。
 
-记为 $K$。增大 $K$ 不会要求目标模型“想得更久”，只是让 runtime 一轮准备更多候选。若候选被接受，目标模型串行轮次减少；若大量候选被拒绝，额外草稿与验证工作会浪费。
+记为 $$K$$。增大 $$K$$ 不会要求目标模型“想得更久”，只是让 runtime 一轮准备更多候选。若候选被接受，目标模型串行轮次减少；若大量候选被拒绝，额外草稿与验证工作会浪费。
 
 两个预算可以画成二维坐标：
 
@@ -129,7 +129,7 @@ EAGLE-3 论文针对前代方法的两个限制做了调整。
 
 前代 EAGLE 训练 drafter 去逐维逼近目标模型的未来隐藏向量（feature），再把预测出的向量送入目标 LM Head 得到 token 分布。论文发现，当训练数据规模扩大时，这一中间特征拟合约束反而会成为瓶颈：高维隐藏向量中包含大量与当前词表排序无关的细节，强迫一个极浅的草稿头去精确复刻每一个维度，反而占用了有限的模型容量。
 
-EAGLE-3 去掉了特征回归约束，让 drafter 直接优化未来 token 分布预测。草稿头不再追求复刻目标模型的内部向量，而是把全部容量集中在“生成更容易被目标模型接受的候选 token”上。
+EAGLE-3 去掉了特征回归约束，让 drafter 直接优化未来 token 分布预测。草稿头不再追求复刻目标模型的内部向量，而是把全部容量集中在“生成更容易被目标模型接受的候选 token”上。同时，取消特征回归约束后，工程实现（如官方代码与 SpecForge）通常不再复用冻结的全词表目标 LM Head，而是训练一套带词表映射（如 32K 裁剪词表）的独立草稿 LM Head，以降低草稿输出层开销并直接衔接高频候选分布。
 
 ### 融合低、中、高层特征
 
@@ -158,9 +158,11 @@ EAGLE-3 的 training-time test 在训练中展开并模拟 drafter 的测试时�
 
 ## 一棵候选树怎样被验证
 
-线性 speculative decoding 每轮只有一条候选路径。树形 drafter 可以在不确定位置保留多个分支：
+线性 speculative decoding 每轮只有一条候选路径。树形 drafter 可以在不确定位置保留多个分支；在稳态验证中，上一轮已提交但尚未物化 KV 的 anchor token（记作 `R`）会作为整棵验证树的根节点一并送入目标前向，同步补齐自身 KV 并产出验证首层候选所需的目标分布：
 
 ```text
+             R (anchor)
+                 │
                  A
               /     \
              B       C
@@ -168,13 +170,13 @@ EAGLE-3 的 training-time test 在训练中展开并模拟 drafter 的测试时�
           D    E       F
 ```
 
-每个节点表示一个候选 token，从根到该节点的路径构成一段完整假设前缀。为了让标准的自回归 Transformer 一次前向就能并行验证整棵树，runtime 需要完成五步操作：
+根节点 `R` 之后每个候选节点表示一个草稿 token，从 `R` 到该节点的路径构成一段完整假设前缀。为了让标准的自回归 Transformer 一次前向就能并行验证整棵树，runtime 需要完成五步操作：
 
-1. 将所有树节点展平为一维序列（如 `[A, B, C, D, E, F]`），并按树深度分配位置编号（同深度节点如 `B` 和 `C` 共享相同的 position ID）；
-2. 构造 tree attention mask（树注意力掩码），使每个节点只能看到共享的正式前缀、自己的祖先以及自身，看不到兄弟分支或后代（例如 `E` 可见 `A → B → E`，但屏蔽 `C`、`D`、`F`）；
-3. 将展平后的节点打包进一次目标模型 forward，并行产出每条路径上的真实分布；
-4. 从根开始按目标概率与采样规则逐层验证，确定最终被接受的单一路径；
-5. 只把接受路径上的键值缓存（KV Cache）提交进正式历史，并释放其余分支的临时缓存。
+1. 将包含 anchor 根节点在内的树节点展平为一维序列（如 `[R, A, B, C, D, E, F]`），并按树深度分配位置编号（`R` 接在已物化正式前缀末尾，同深度候选节点如 `B` 和 `C` 共享相同的 position ID）；
+2. 构造 tree attention mask（树注意力掩码），使每个节点只能看到共享的已物化正式前缀、自己在树内的祖先（含 `R`）以及自身，看不到兄弟分支或后代（例如 `E` 可见 `R → A → B → E`，但屏蔽 `C`、`D`、`F`）；
+3. 将展平后的节点打包进一次目标模型 forward，并行产出 `R` 及每条路径上各节点的真实分布；
+4. 从 anchor 根节点 `R` 产出的分布开始，按目标概率与采样规则逐层验证候选，确定最终被接受的单一路径；
+5. 只把 anchor 与接受路径上的键值缓存（KV Cache）提交进正式历史，并释放其余分支的临时缓存。
 
 树更宽可以覆盖更多候选，但验证 token 数、临时 KV、mask 与采样开销也随之增加。EAGLE-2/3 的动态树可以提高有限节点预算的利用率，但宽度与开销之间的权衡依然存在。
 
@@ -231,7 +233,7 @@ if acceptance is stable and verification has spare capacity:
 
 ## Budget 耗尽时需要明确语义
 
-简单在第 $B$ 个推理 token 后硬切流，可能留下未闭合 JSON、半个工具参数或不完整答案。服务 API 应明确定义：
+简单在第 $$B$$ 个推理 token 后硬切流，可能留下未闭合 JSON、半个工具参数或不完整答案。服务 API 应明确定义：
 
 - 预算是软引导还是硬上限；
 - 是否要求模型从推理切换到最终回答；
@@ -263,7 +265,7 @@ SpecForge 提供 EAGLE-3 训练和接入 SGLang 的工程路径；官方 EAGLE �
 
 ### 1. 只扫描 Thinking Budget
 
-关闭推测解码，使用多个 $B$，记录：
+关闭推测解码，使用多个 $$B$$，记录：
 
 ```text
 quality / pass rate
@@ -278,7 +280,7 @@ timeout / incomplete rate
 
 ### 2. 固定 B，只扫描 EAGLE tree budget
 
-在每个选定预算下，比较 vanilla decode 与多个 $K$：
+在每个选定预算下，比较 vanilla decode 与多个 $$K$$：
 
 ```text
 proposed nodes per step
@@ -315,5 +317,5 @@ Thinking Budget 与 EAGLE-3 可以同时用于推理模型，却解决不同问�
 - [EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](https://arxiv.org/abs/2503.01840)
 - [EAGLE 官方实现](https://github.com/SafeAILab/EAGLE)
 - [SpecForge：EAGLE-3 训练与 Serving 接入](https://github.com/sgl-project/SpecForge)
-- [vLLM Speculative Decoding](https://docs.vllm.ai/en/latest/features/spec_decode/)
+- [vLLM Speculative Decoding](https://docs.vllm.ai/en/stable/features/speculative_decoding/)
 - [Gemini API Thinking 文档：一种具体预算语义示例](https://ai.google.dev/gemini-api/docs/generate-content/thinking)

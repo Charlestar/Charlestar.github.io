@@ -23,7 +23,7 @@ DFlash 改变的是草稿的执行方式。它把一个确定的 anchor token �
 
 ## 推测解码优化的不是 FLOPs，而是串行轮数
 
-设目标模型为 $M_t$，草稿模型为 $M_d$，每轮最多提出 $\gamma$ 个候选 token。一次推测循环可以抽象成：
+设目标模型为 $$M_t$$，草稿模型为 $$M_d$$，每轮最多提出 $$\gamma$$ 个候选 token。一次推测循环可以抽象成：
 
 ```text
 target context ──> drafter 提出 γ 个候选 ──> target 并行验证
@@ -31,13 +31,13 @@ target context ──> drafter 提出 γ 个候选 ──> target 并行验证
                                                   └─> 接受连续正确前缀并继续
 ```
 
-若单轮平均草稿耗时为 $T_{\text{draft}}$、验证耗时为 $T_{\text{verify}}$，平均每轮正式提交 $\tau=\mathbb{E}[C_\gamma]$ 个 token，那么平均每个已提交 token 的耗时近似为：
+若单轮平均草稿耗时为 $$T_{\text{draft}}$$、验证耗时为 $$T_{\text{verify}}$$，平均每轮正式提交 $$\tau=\mathbb{E}[C_\gamma]$$ 个 token，那么平均每个已提交 token 的耗时近似为：
 
 $$
 L_{\text{spec}}=\frac{T_{\text{draft}}+T_{\text{verify}}}{\tau}
 $$
 
-相对普通自回归单步延迟 $L_{\text{target}}$，加速比为：
+相对普通自回归单步延迟 $$L_{\text{target}}$$，加速比为：
 
 $$
 S=\frac{L_{\text{target}}}{L_{\text{spec}}}
@@ -46,14 +46,14 @@ $$
 
 这个式子同时解释了两类路线：
 
-- EAGLE 类方法重点提高草稿与目标模型的一致性，从而增大 $\tau$；
-- DFlash 除了追求接受长度，还试图把 $T_{draft}$ 从“多轮小前向”压缩为“一轮块前向”。
+- EAGLE 类方法重点提高草稿与目标模型的一致性，从而增大 $$\tau$$；
+- DFlash 除了追求接受长度，还试图把 $$T_{draft}$$ 从“多轮小前向”压缩为“一轮块前向”。
 
 不能只比较接受率。一个更准但需要 8 次串行前向的 drafter，可能输给一个接受长度稍短、却只需要一次前向的 drafter；反过来，若块预测质量太低，一次生成再便宜也会被频繁拒绝抵消。
 
 ## 自回归草稿为什么仍有串行瓶颈
 
-自回归 drafter 生成 $\gamma$ 个候选时，第 $i$ 个 token 依赖前 $i-1$ 个候选：
+自回归 drafter 生成 $$\gamma$$ 个候选时，第 $$i$$ 个 token 依赖前 $$i-1$$ 个候选：
 
 $$
 q(y_{1:\gamma}\mid x)
@@ -74,11 +74,11 @@ $$
 T_{draft}^{DFlash}\approx t_{block}(\gamma)
 $$
 
-$t_{block}$ 并非与块长完全无关，attention、输出投影和采样都会随位置数增长；但在适中的块长内，一次较宽的 GPU 运算通常比 $\gamma$ 次窄而串行的运算更容易吃满硬件。这是“并行草稿”成立的系统基础。
+$$t_{block}$$ 并非与块长完全无关，attention、输出投影和采样都会随位置数增长；但在适中的块长内，一次较宽的 GPU 运算通常比 $$\gamma$$ 次窄而串行的运算更容易吃满硬件。这是“并行草稿”成立的系统基础。
 
 ## 一个 block 里究竟放了什么
 
-假设上一轮目标验证已经提交了一个可靠 token $a$。先固定一个容易混淆的计数约定：DFlash 配置中的 `block_size=b` 包含 anchor 槽位；默认 `sample_from_anchor=false` 时，anchor 不作为预测位，后面只有 $b-1$ 个 mask 候选。若用 $\gamma$ 表示候选数，则 $\gamma=b-1$：
+假设上一轮目标验证已经提交了一个可靠 token $$a$$。先固定一个容易混淆的计数约定：DFlash 配置中的 `block_size=b` 包含 anchor 槽位；默认 `sample_from_anchor=false` 时，anchor 不作为预测位，后面只有 $$b-1$$ 个 mask 候选。若用 $$\gamma$$ 表示候选数，则 $$\gamma=b-1$$：
 
 ```text
 输入位置:   [历史上下文 ...] [anchor] [MASK] [MASK] [MASK] [MASK]
@@ -86,13 +86,13 @@ $t_{block}$ 并非与块长完全无关，attention、输出投影和采样都�
 预测目标:                                 y1     y2     y3     y4   (γ=4)
 ```
 
-这些 mask 位置使用非因果的 block 内双向 attention，可以同时看到 anchor、目标模型注入的历史上下文特征序列 $H_{\le t}$ 以及同一 block 内其他 mask 位置的表示。一次 drafter 前向直接得到各位置的词表 logits：
+这些 mask 位置使用非因果的 block 内双向 attention，可以同时看到 anchor、目标模型注入的历史上下文特征序列 $$H_{\le t}$$ 以及同一 block 内其他 mask 位置的表示。一次 drafter 前向直接得到各位置的词表 logits：
 
 $$
 (z_1,z_2,\ldots,z_\gamma)=M_d(H_{\le t},a,m_{1:\gamma})
 $$
 
-再从每个 $z_i$ 采样或取最大概率 token，形成候选块。这里的“diffusion”容易造成两个误解：
+再从每个 $$z_i$$ 采样或取最大概率 token，形成候选块。这里的“diffusion”容易造成两个误解：
 
 1. **它不是让目标模型改成扩散生成。** 最终模型仍是原来的 autoregressive LLM。
 2. **它不是在生产关键路径上做很多轮去噪。** DFlash 为降低 drafting latency，直接用一次块预测提出候选；目标模型验证承担质量兜底。
@@ -114,24 +114,24 @@ $$
 
 但注意，mask 在推理时还不是正确 token。双向 attention 能建立位置之间的联合表示，却不会凭空提供真实的 $$y_{<i}$$。所以 DFlash 仍会出现“前面准、后面逐渐偏离”的接受分布，块长不是越大越好。
 
-还要区分“表示层交互”和“采样结果统计相关”：双向 attention 让块内各位置在隐藏表示上互相参考、提前协调语境结构；但一旦上下文 $x$（含 anchor 与目标特征）固定且 drafter 前向是确定的，再使用独立随机数从各位置 logits 分布 $q_i$ 分别采样，第 2 个位置实际抽出的随机词并不会反馈给第 3 个位置的分布，因此候选块的联合提议分布仍是乘积 $q(y_{1:\gamma}\mid x)=\prod_i q_i(y_i\mid x)$。若后续算法改用共享随机潜变量或顺序修正采样，就需要按实际提议分布重新分析，不能直接套用乘积形式。
+还要区分“表示层交互”和“采样结果统计相关”：双向 attention 让块内各位置在隐藏表示上互相参考、提前协调语境结构；但一旦上下文 $$x$$（含 anchor 与目标特征）固定且 drafter 前向是确定的，再使用独立随机数从各位置 logits 分布 $$q_i$$ 分别采样，第 2 个位置实际抽出的随机词并不会反馈给第 3 个位置的分布，因此候选块的联合提议分布仍是乘积 $$q(y_{1:\gamma}\mid x)=\prod_i q_i(y_i\mid x)$$。若后续算法改用共享随机潜变量或顺序修正采样，就需要按实际提议分布重新分析，不能直接套用乘积形式。
 
 ## 目标隐藏状态为何要注入每一层 KV
 
-目标模型在 prefill 或上一轮验证时已经计算了每个有效位置的隐藏状态。对任意上下文位置 $t$，DFlash 从若干由浅到深的目标层取出特征，拼接后经轻量线性投影得到紧凑上下文向量 $h_t$：
+目标模型在 prefill 或上一轮验证时已经计算了每个有效位置的隐藏状态。对任意上下文位置 $$t$$，DFlash 从若干由浅到深的目标层取出特征，拼接后经轻量线性投影得到紧凑上下文向量 $$h_t$$：
 
 $$
 h_t=W_p[h_t^{(l_1)};h_t^{(l_2)};\ldots;h_t^{(l_k)}]
 $$
 
-一种直接做法，是把 $h_t$ 与 token embedding 相加或拼接，只送入 drafter 的输入层。问题是 drafter 变深后，目标信息可能逐层稀释。DFlash 则将每个位置的融合特征分别投影为各个 draft layer 的 Key 和 Value：
+一种直接做法，是把 $$h_t$$ 与 token embedding 相加或拼接，只送入 drafter 的输入层。问题是 drafter 变深后，目标信息可能逐层稀释。DFlash 则先对融合特征做投影与归一化（原论文含 $$\mathrm{RMSNorm}$$），再将每个位置 $$t$$ 的上下文向量分别投影为各个 draft layer 的 Key 和 Value，并在注意力计算时与当前候选块自身的 KV 沿序列维拼接：
 
 $$
-K_h^{(l)}=W_K^{(l)}h_t,\qquad
-V_h^{(l)}=W_V^{(l)}h_t
+K_{h,t}^{(l)}=W_K^{(l)}h_t,\qquad
+V_{h,t}^{(l)}=W_V^{(l)}h_t
 $$
 
-所有已确认历史位置的投影序列 $H_{\le t}$ 缓存在 draft KV Cache 中，使 mask query 在每一层都能重新检索完整的目标上下文特征；跨轮次只需追加本轮新接受位置的投影并截断拒绝后缀，无需反复从头构造。这让 drafter 有空间增加到多层，同时始终与目标模型的表示对齐。
+所有已确认历史位置的投影序列 $$H_{\le t}$$ 缓存在 draft KV Cache 中，使 mask query 在每一层都能重新检索完整的目标上下文特征；跨轮次只需追加本轮新接受位置的投影并截断拒绝后缀，无需反复从头构造。这让 drafter 有空间增加到多层，同时始终与目标模型的表示对齐。
 
 代价也很明确：
 
@@ -150,24 +150,24 @@ $$
 p_i=p(y_i\mid x,y_{<i})
 $$
 
-但目标模型的语义仍是自回归的。注意这里的串行依赖发生在**验证阶段**：起草时 DFlash 确实通过一次前向并行吐出了整块候选；但在目标验证阶段，第 4 个位置算出的 target logits 是以原候选 $y_3$ 为条件前缀的，一旦 $y_3$ 被拒绝，基于旧 $y_3$ 的后续条件分布全部失效，不能跳过第 3 个位置继续接受。因此提交结果必然是一段连续前缀：
+但目标模型的语义仍是自回归的。注意这里的串行依赖发生在**验证阶段**：起草时 DFlash 确实通过一次前向并行吐出了整块候选；但在目标验证阶段，第 4 个位置算出的 target logits 是以原候选 $$y_3$$ 为条件前缀的，一旦 $$y_3$$ 被拒绝，基于旧 $$y_3$$ 的后续条件分布全部失效，不能跳过第 3 个位置继续接受。因此提交结果必然是一段连续前缀：
 
 ```text
 draft:   y1 ✓   y2 ✓   y3 ✗   y4 ?   y5 ?
 commit:  [y1, y2] + 验证规则给出的校正 token
 ```
 
-greedy decoding 可以直接比较 candidate 与目标模型 argmax。随机采样则需要一套保持目标分布的完整验证规则：一种简洁做法是逐位置独立从目标条件分布采样，匹配时继续，首次失配时提交**同一次目标采样的 token**并结束本轮，其单步匹配概率为 $\sum_x p(x)q(x)$（[Transformers v4.57.1 的 assisted decoding](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/generation/utils.py)提供了这种实现）。
+greedy decoding 可以直接比较 candidate 与目标模型 argmax。随机采样则需要一套保持目标分布的完整验证规则：一种简洁做法是逐位置独立从目标条件分布采样，匹配时继续，首次失配时提交**同一次目标采样的 token**并结束本轮，其单步匹配概率为 $$\sum_x p(x)q(x)$$（[Transformers v4.57.1 的 assisted decoding](https://github.com/huggingface/transformers/blob/v4.57.1/src/transformers/generation/utils.py)提供了这种实现）。
 
-为了获得更高的单步接受率 $\sum_x\min(p(x),q(x))$，常用 speculative sampling 采用 $\min(1,p(x)/q(x))$ 判定接受，并在拒绝时配套从归一化的正残差分布 $[p-q]_+$ 补采以还原目标概率质量。这里 $q$ 必须是该位置候选的实际提议分布，$p$ 必须包含目标侧的温度与过滤后处理；两种验证器都需在首次失配或拒绝处终止后续接受，并妥善处理 EOS 与长度上限。算法无损来自这套精确的概率验证规则，而非“目标模型看过一遍”；实际部署时也需确认所用推理后端是否已完整实现对应采样模式的无损验证路径。
+为了获得更高的单步接受率 $$\sum_x\min(p(x),q(x))$$，常用 speculative sampling 采用 $$\min(1,p(x)/q(x))$$ 判定接受，并在拒绝时配套从归一化的正残差分布 $$[p-q]_+$$ 补采以还原目标概率质量。这里 $$q$$ 必须是该位置候选的实际提议分布，$$p$$ 必须包含目标侧的温度与过滤后处理；两种验证器都需在首次失配或拒绝处终止后续接受，并妥善处理 EOS 与长度上限。算法无损来自这套精确的概率验证规则，而非“目标模型看过一遍”；实际部署时也需确认所用推理后端是否已完整实现对应采样模式的无损验证路径。
 
-用 $A_\gamma$ 表示本轮最多 $\gamma$ 个候选中通过验证的连续草稿数，暂不考虑生成终止。若第 $i$ 个位置在此前缀已经通过的条件下被接受的概率为 $c_i$，至少接受到第 $k$ 个候选的概率为：
+用 $$A_\gamma$$ 表示本轮最多 $$\gamma$$ 个候选中通过验证的连续草稿数，暂不考虑生成终止。若第 $$i$$ 个位置在此前缀已经通过的条件下被接受的概率为 $$c_i$$，至少接受到第 $$k$$ 个候选的概率为：
 
 $$
 P(A_\gamma\ge k)=\prod_{i=1}^{k}c_i,\qquad 1\le k\le\gamma
 $$
 
-期望接受的草稿数为 $E[A_\gamma]=\sum_{k=1}^{\gamma}P(A_\gamma\ge k)$。用 $C_\gamma$ 表示本轮新增提交的 token 数，它不包含本轮开始时已有的 anchor。没有 EOS 或长度上限截断时，拒绝处还会产生一个修正 token，或者在全部接受后产生一个 bonus token，因此 $C_\gamma=A_\gamma+1$；即使一个草稿都未接受，仍能推进一个 token。这与 [DFlash 论文 §3.1](https://arxiv.org/html/2602.06036v1#S3.SS1)包含 bonus token 的每轮推进长度一致。早期位置的一次错误会让整个后缀失效，所以训练和评测都不能只看逐 token accuracy。
+期望接受的草稿数为 $$E[A_\gamma]=\sum_{k=1}^{\gamma}P(A_\gamma\ge k)$$。用 $$C_\gamma$$ 表示本轮新增提交的 token 数，它不包含本轮开始时已有的 anchor。没有 EOS 或长度上限截断时，拒绝处还会产生一个修正 token，或者在全部接受后产生一个 bonus token，因此 $$C_\gamma=A_\gamma+1$$；即使一个草稿都未接受，仍能推进一个 token。这与 [DFlash 论文 §3.1](https://arxiv.org/html/2602.06036v1#S3.SS1)包含 bonus token 的每轮推进长度一致。早期位置的一次错误会让整个后缀失效，所以训练和评测都不能只看逐 token accuracy。
 
 ## 训练目标怎样贴近真实推测循环
 
@@ -184,7 +184,7 @@ DFlash 训练时冻结目标模型，并让训练样本先经过目标模型以�
 
 普通交叉熵会把块内各位置视作同等重要，但推测解码的收益不是对称的。第 1 个位置错误时，后面即使都猜对也无法提交；第 12 个位置错误，前 11 个仍可能带来收益。
 
-DFlash 使用随位置衰减的 loss weight（其中 $\gamma_w>0$ 是控制衰减快慢的尺度超参数：首位置 $k=1$ 权重为 $w_1=1$，位置越靠后权重按指数平滑递减）：
+DFlash 使用随位置衰减的 loss weight（其中 $$\gamma_w>0$$ 是控制衰减快慢的尺度超参数：首位置 $$k=1$$ 权重为 $$w_1=1$$，位置越靠后权重按指数平滑递减）：
 
 $$
 w_k=\exp\left(-\frac{k-1}{\gamma_w}\right)
@@ -199,7 +199,7 @@ $$
 
 它不是说后缀质量无关，而是让优化目标更贴近 expected accepted prefix。实际训练仍需同时观察各深度 accuracy、完整块接受率和平均接受长度，否则可能得到一个只擅长前几个位置的过度保守 drafter。
 
-论文还让 drafter 与 target 共享并冻结 token embedding 和 LM head，只训练 draft Transformer 与相关投影。这样既减少训练参数，也避免另建词表映射破坏 logits 对齐。后续 DSpark 使用另一种 `sample_from_anchor=true` 约定：anchor 槽位本身也产出第一个 future-token logit，因此相同 `block_size` 会得到 $b$ 个候选。checkpoint 的训练约定与 serving 配置必须一致，不能只看张量 shape 互换两种模式。
+论文还让 drafter 与 target 共享并冻结 token embedding 和 LM head，只训练 draft Transformer 与相关投影。这样既减少训练参数，也避免另建词表映射破坏 logits 对齐。后续 DSpark 使用另一种 `sample_from_anchor=true` 约定：anchor 槽位本身也产出第一个 future-token logit，因此相同 `block_size` 会得到 $$b$$ 个候选。checkpoint 的训练约定与 serving 配置必须一致，不能只看张量 shape 互换两种模式。
 
 ## DFlash、EAGLE-3 与 DSpark 的区别
 
@@ -215,7 +215,7 @@ $$
 
 ## block size 是训练参数，也是运行时资源参数
 
-增大 block size $\gamma$ 会带来三组相反变化：
+增大候选数 $$\gamma$$（即扩大 block size $$b=\gamma+1$$）会带来三组相反变化：
 
 1. 可接受的上限提高，理论上每轮可以推进更多 token；
 2. 后部位置更难预测，完整前缀存活概率下降；
@@ -228,7 +228,7 @@ $$
 \frac{T_{draft}(\gamma)+T_{verify}(\gamma,B,L)}{1+E[A_\gamma]}
 $$
 
-其中 $B$ 是并发 batch，$L$ 是上下文长度，$\gamma$ 始终指候选数；DFlash 含一个 anchor 槽位的配置为 $b=\texttt{block\_size}=\gamma+1$。若接受前缀中已出现 EOS，或达到输出长度上限，就不再机械追加一个 token，此时分母应使用实际测得的 $E[C_\gamma]$。完整测量还应把采样、mask 与 KV 提交等开销计入每轮时间。
+其中 $$B$$ 是并发 batch，$$L$$ 是上下文长度，$$\gamma$$ 始终指候选数；DFlash 含一个 anchor 槽位的配置为 $$b=\texttt{block\_size}=\gamma+1$$。若接受前缀中已出现 EOS，或达到输出长度上限，就不再机械追加一个 token，此时分母应使用实际测得的 $$E[C_\gamma]$$。完整测量还应把采样、mask 与 KV 提交等开销计入每轮时间。
 
 漏掉额外 token 甚至可能选错块长。例如两个配置的平均接受草稿数为 0.2、0.3，每轮耗时为 1 ms、1.3 ms：按“耗时/接受草稿数”会偏向后者（5 对 4.33 ms），按真实推进量计算却是前者更好（约 0.83 对 1 ms/token）。低并发下，verification 的宽度可能几乎免费，较大 block 更有利；高并发下，额外候选会挤占其他请求的计算，较小 block 反而有更好的集群吞吐和尾延迟。
 
@@ -293,9 +293,9 @@ $$
 N_{candidate}^{ragged}=\sum_i\gamma_i
 $$
 
-这不等于 target 实际 forward 的输入位置数。若每条请求还带一个尚未物化 KV 的 anchor，且验证末位要产生 bonus logits，那么忽略其他 padding 时，输入数分别是 $B(1+\max_i\gamma_i)$ 与 $\sum_i(1+\gamma_i)$。首项 logits 是否另行保留、是否计算 bonus 等实现选择，也必须反映在 runner 的计数中。
+这不等于 target 实际 forward 的输入位置数。若每条请求还带一个尚未物化 KV 的 anchor，且验证末位要产生 bonus logits，那么忽略其他 padding 时，输入数分别是 $$B(1+\max_i\gamma_i)$$ 与 $$\sum_i(1+\gamma_i)$$。首项 logits 是否另行保留、是否计算 bonus 等实现选择，也必须反映在 runner 的计数中。
 
-要避免省下的候选又被 padding 补回去，可以准备少量分级 graph，例如 4、8、12、16，或使用支持 ragged verification 的 kernel。graph 数量过多会增加捕获时间、显存常驻和调度复杂度；分级太粗则浪费验证计算。最优 bucket 应来自真实 $\gamma_i$ 分布，而不是拍脑袋选择。
+要避免省下的候选又被 padding 补回去，可以准备少量分级 graph，例如 4、8、12、16，或使用支持 ragged verification 的 kernel。graph 数量过多会增加捕获时间、显存常驻和调度复杂度；分级太粗则浪费验证计算。最优 bucket 应来自真实 $$\gamma_i$$ 分布，而不是拍脑袋选择。
 
 ## 质量不下降需要哪些前提
 
@@ -313,8 +313,8 @@ $$
 
 ### 算法层
 
-- 各任务、各温度下的平均提交长度 $\tau=E[C_\gamma]$，另报草稿接受长度 $E[A_\gamma]$；
-- $P(A_\gamma\ge k)$ 前缀存活曲线，而非只有均值；
+- 各任务、各温度下的平均提交长度 $$\tau=E[C_\gamma]$$，另报草稿接受长度 $$E[A_\gamma]$$；
+- $$P(A_\gamma\ge k)$$ 前缀存活曲线，而非只有均值；
 - 每个 block 位置的 token accuracy；
 - draft layer 数、block size、特征层选择的消融；
 - 短上下文与长上下文的接受率漂移；
@@ -322,7 +322,7 @@ $$
 
 ### 引擎层
 
-- $T_{\text{draft}}$、$T_{\text{verify}}$、采样和状态提交的分项延迟；
+- $$T_{\text{draft}}$$、$$T_{\text{verify}}$$、采样和状态提交的分项延迟；
 - concurrency 1 到饱和点的 TPS（每秒输出词元数）、TTFT（首词元延迟）、TPOT（每输出词元耗时）、P95/P99；
 - CUDA Graph 命中率与 eager fallback；
 - target/draft KV 占用、临时 verification pages 和 OOM（显存溢出）恢复；
@@ -357,7 +357,7 @@ $$
 {\widehat{T}_{draft}+\widehat{T}_{verify}}
 $$
 
-当 $\widehat{G}$ 连续低于包含安全余量的阈值时，回退普通 decode；恢复则使用滞回阈值，避免在临界点频繁切换。控制器应按 model、task class、context bucket、sampling mode 和并发分桶，而不是只维护一个全局平均值。
+当 $$\widehat{G}$$ 连续低于包含安全余量的阈值时，回退普通 decode；恢复则使用滞回阈值，避免在临界点频繁切换。控制器应按 model、task class、context bucket、sampling mode 和并发分桶，而不是只维护一个全局平均值。
 
 ## 从实验到上线的一条路径
 

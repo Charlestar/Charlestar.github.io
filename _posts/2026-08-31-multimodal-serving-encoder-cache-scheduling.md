@@ -497,7 +497,7 @@ chunk 3: remaining user text
 
 常见选择包括：
 
-- 每个 TP Rank 都复制 Encoder，但只处理自己的请求或相同输入；
+- 每个 TP Rank 都复制 Encoder，在单 TP 组协同处理同一批次时，要么对相同输入各自重复编码以省去跨卡通信，要么将同批图片按 Rank 分片编码后再通过 AllGather 汇聚结果；
 - 只在一个 Rank 执行 Encoder，再把视觉 Embedding 广播到其他 Rank；
 - 对 Encoder 本身做 Tensor Parallel；
 - 使用独立 Encoder Data Parallel Worker，再分发结果给 LLM TP Group。

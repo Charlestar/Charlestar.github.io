@@ -47,7 +47,7 @@ prompt + “KV Cache”     -> “ 是”
 prompt + “KV Cache 是”  -> ...
 ```
 
-设请求 $i$ 最终产生 $O_i$ 个输出 token。在常规单 token 自回归生成中，完整 prefill 的最后一个位置就会直接给出第一个输出 token 的 logits，随后还需执行 $D_i = \max(O_i - 1, 0)$ 轮 decode 前向（[NVIDIA 对两个阶段的说明](https://developer.nvidia.com/blog/streamlining-ai-inference-performance-and-deployment-with-nvidia-tensorrt-llm-chunked-prefill/)同样采用这一划分）。因此只输出 1 个 token 时无需额外 decode；$O_i = 0$ 时同样没有 decode 工作（是否做 prefill 取决于接口语义）。这里先不计推测解码、多步执行或抢占重算，若终止符 EOS 实际被采样出来，也应计入生成步数（哪怕前端展示时将其隐藏）。由于 $O_i$ 受模型采样、停止条件与用户参数共同决定，调度器在执行前无法提前知道每条请求的真实长度。
+设请求 $$i$$ 最终产生 $$O_i$$ 个输出 token。在常规单 token 自回归生成中，完整 prefill 的最后一个位置就会直接给出第一个输出 token 的 logits，随后还需执行 $$D_i = \max(O_i - 1, 0)$$ 轮 decode 前向（[NVIDIA 对两个阶段的说明](https://developer.nvidia.com/blog/streamlining-ai-inference-performance-and-deployment-with-nvidia-tensorrt-llm-chunked-prefill/)同样采用这一划分）。因此只输出 1 个 token 时无需额外 decode；$$O_i = 0$$ 时同样没有 decode 工作（是否做 prefill 取决于接口语义）。这里先不计推测解码、多步执行或抢占重算，若终止符 EOS 实际被采样出来，也应计入生成步数（哪怕前端展示时将其隐藏）。由于 $$O_i$$ 受模型采样、停止条件与用户参数共同决定，调度器在执行前无法提前知道每条请求的真实长度。
 
 现在同时到达三个请求：
 
@@ -67,7 +67,7 @@ $$
 T_{\text{static}} \approx T_{\text{prefill}} + \max_i\bigl(\max(O_i - 1, 0)\bigr) \cdot T_{\text{decode}}
 $$
 
-这里的 $T_{\text{decode}}$ 会随 batch size 和上下文长度变化，因此不是常数；公式只强调一个事实：其他请求是否已经完成，不会缩短这个 batch 的生命周期。
+这里的 $$T_{\text{decode}}$$ 会随 batch size 和上下文长度变化，因此不是常数；公式只强调一个事实：其他请求是否已经完成，不会缩短这个 batch 的生命周期。
 
 ## “动态批处理”为什么还不是答案
 
@@ -150,7 +150,7 @@ Orca 的方案叫 **selective batching（选择性批处理）**：对 QKV proje
 
 ### Prefill：把 prompt 变成状态
 
-Prefill 并行处理输入 token，生成每一层的 K/V，并得到第一个采样位置所需的 logits。若 prompt 长度为 $L_p$，这一步会处理约 $L_p$ 个新 token，矩阵乘法规模较大，通常更偏**计算密集（compute-bound）**。
+Prefill 并行处理输入 token，生成每一层的 K/V，并得到第一个采样位置所需的 logits。若 prompt 长度为 $$L_p$$，这一步会处理约 $$L_p$$ 个新 token，矩阵乘法规模较大，通常更偏**计算密集（compute-bound）**。
 
 ### Decode：利用状态逐步生成
 
@@ -305,9 +305,9 @@ def schedule(running, waiting, token_budget, max_seqs):
 
 ## KV Cache 让请求能够“换座位”
 
-没有 KV Cache，每生成一个 token 都要重新计算完整前缀。对长度为 $L$ 的序列，decode 到下一 token 时需要重复处理此前 $L$ 个 token；Continuous Batching 即使减少了排队，也会被大量重复计算淹没。
+没有 KV Cache，每生成一个 token 都要重新计算完整前缀。对长度为 $$L$$ 的序列，decode 到下一 token 时需要重复处理此前 $$L$$ 个 token；Continuous Batching 即使减少了排队，也会被大量重复计算淹没。
 
-KV Cache 保存每层历史 token 的 K/V，使下一轮只需计算新增 token，再让新 query 读取已有 K/V。对请求 $i$，设第 $t$ 个 token 在某层的隐藏状态行向量为 $x_t$，$W_Q, W_K, W_V$ 为线性投影权重，分号表示沿序列长度维度追加，则第 $t$ 轮可以抽象为：
+KV Cache 保存每层历史 token 的 K/V，使下一轮只需计算新增 token，再让新 query 读取已有 K/V。对请求 $$i$$，设第 $$t$$ 个 token 在某层的隐藏状态行向量为 $$x_t$$，$$W_Q, W_K, W_V$$ 为线性投影权重，分号表示沿序列长度维度追加，则第 $$t$$ 轮可以抽象为：
 
 $$
 q_t = x_t W_Q,
@@ -323,7 +323,7 @@ K_{1:t} = [K_{1:t-1};\, k_t],
 V_{1:t} = [V_{1:t-1};\, v_t]
 $$
 
-逻辑 batch 位置可以从第 0 行变成第 7 行，但请求的 block table 仍指向原来的 $K_{1:t-1}, V_{1:t-1}$。因此 request ID 与 KV 映射才是稳定身份，batch row 只是本轮执行位置。
+逻辑 batch 位置可以从第 0 行变成第 7 行，但请求的 block table 仍指向原来的 $$K_{1:t-1}, V_{1:t-1}$$。因此 request ID 与 KV 映射才是稳定身份，batch row 只是本轮执行位置。
 
 连续大块分配会带来另一个难题：请求长度未知，预留最大空间浪费显存；按实际长度扩容又容易碎片化。PagedAttention 把 KV Cache 分成固定大小的 blocks，让请求按需增长并在完成后回收。这不是 Continuous Batching 的定义组成，却显著提高了动态请求集合可达到的并发度。
 
@@ -415,7 +415,7 @@ Continuous Batching 提供的是**每轮重新选择的机会**，不是无条�
 
 ### 入口限流
 
-Continuous Batching 提高服务率，却不会让容量变成无限。若到达率 $\lambda$ 长期超过完成率 $\mu$，waiting queue 仍会发散：
+Continuous Batching 提高服务率，却不会让容量变成无限。若到达率 $$\lambda$$ 长期超过完成率 $$\mu$$，waiting queue 仍会发散：
 
 $$
 \lambda > \mu \quad \Longrightarrow \quad \text{queue length} \uparrow
@@ -458,15 +458,15 @@ Continuous Batching 最直接消除的是固定批次中的空槽与陪跑等待
 
 ## 一个简单模型解释吞吐与延迟的拉扯
 
-设本轮逻辑 batch 中有 $B$ 条 decode 序列，执行耗时为 $T(B)$。若每条序列每轮提交 1 个 token，理想 decode 吞吐近似为：
+设本轮逻辑 batch 中有 $$B$$ 条 decode 序列，执行耗时为 $$T(B)$$。若每条序列每轮提交 1 个 token，理想 decode 吞吐近似为：
 
 $$
 \mathrm{Throughput}(B) = \frac{B}{T(B)}
 $$
 
-在 GPU 尚未饱和时，增加 $B$ 往往使 $T(B)$ 增长慢于 $B$，所以吞吐提高。但单轮耗时 $T(B)$ 本身就是该批次下每条请求的理想 TPOT 下界；当 $B$ 很大后，$T(B)$ 的上升会直接推高 TPOT。
+在 GPU 尚未饱和时，增加 $$B$$ 往往使 $$T(B)$$ 增长慢于 $$B$$，所以吞吐提高。但单轮耗时 $$T(B)$$ 本身就是该批次下每条请求的理想 TPOT 下界；当 $$B$$ 很大后，$$T(B)$$ 的上升会直接推高 TPOT。
 
-Continuous Batching 让系统能够持续把 $B$ 维持在高效区间，却没有告诉系统这个区间的最佳上限。`max_seqs`、token budget、KV capacity 和 SLO 共同决定可接受的工作点。
+Continuous Batching 让系统能够持续把 $$B$$ 维持在高效区间，却没有告诉系统这个区间的最佳上限。`max_seqs`、token budget、KV capacity 和 SLO 共同决定可接受的工作点。
 
 这也是为什么调参不能只追求最大 batch：
 

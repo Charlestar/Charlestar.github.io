@@ -44,7 +44,17 @@ assert.equal(rejected.sequenceAccepted, false);
 assert.equal(rejected.tisSrsLoss, 0);
 assert.ok(rejected.k3CorrSum > 0.25);
 
-// 4. Verify algebraic identity Eq. (3) & §4.2:
+// 4. Scenario D: Positive TIM spike (delta = +0.95 => r_corr ≈ 2.59 > tauTok = 1.5) inside an accepted sequence
+// triggers Token-level TIS truncation (truncatedTokens === 1) and damps loss relative to uncapped IS weighting.
+const posSpike = evaluate('positiveSpikeClipped');
+assert.equal(posSpike.sequenceAccepted, true);
+assert.equal(posSpike.truncatedTokens, 1);
+assert.ok(
+  Math.abs(posSpike.tisSrsLoss) < Math.abs(posSpike.uncappedIsLoss),
+  `TIS tauTok truncation must damp positive spike loss: tisSrsLoss=${posSpike.tisSrsLoss}, uncapped=${posSpike.uncappedIsLoss}`,
+);
+
+// 5. Verify algebraic identity Eq. (3) & §4.2:
 // When unclipped and r_corr <= tauTok, TIS on unclipped surrogate r_ppo^train * r_corr === r_ppo^rollout!
 const identityCheck = evaluate(`(() => {
   // Small delta and small policy update so neither PPO clip (eps=0.5) nor tauTok (2.0) saturates:
@@ -64,6 +74,7 @@ const identityCheck = evaluate(`(() => {
   return res;
 })()`);
 assert.equal(identityCheck.sequenceAccepted, true);
+assert.equal(identityCheck.truncatedTokens, 0);
 assert.ok(
   Math.abs(identityCheck.tisSrsLoss - identityCheck.bypassLoss) < 1e-5,
   `Unclipped TIS must algebraically recover rollout-denominator PPO objective: ${identityCheck.tisSrsLoss} vs ${identityCheck.bypassLoss}`,
@@ -80,6 +91,7 @@ const spikeTruncation = evaluate(`diagnoseTrajectory({
   eps: 0.2,
 })`);
 const uncappedLoss = spikeTruncation.recompLoss * Math.E;
+assert.equal(spikeTruncation.truncatedTokens, 1);
 assert.ok(
   Math.abs(spikeTruncation.tisSrsLoss) < Math.abs(uncappedLoss),
   'TIS tauTok truncation must cap extreme positive r_corr weight spikes',
@@ -87,6 +99,7 @@ assert.ok(
 
 console.log(
   `VeXact RL TIM examples passed: Recomputation K3 blindness (0 vs ${step0.k3CorrSum}), `
-  + `VeXact 3-mode exact alignment (${vexact.recompLoss}), unclipped TIS algebraic recovery, `
-  + 'token spike truncation, and sequence rejection verified. CPU reference only.',
+  + `VeXact 3-mode exact alignment (${vexact.recompLoss}), positive-spike TIS truncation `
+  + `(${posSpike.uncappedIsLoss} -> ${posSpike.tisSrsLoss}), unclipped TIS algebraic recovery, `
+  + 'and sequence rejection verified. CPU reference only.',
 );

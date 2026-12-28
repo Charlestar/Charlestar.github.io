@@ -1100,14 +1100,14 @@ $$
 推荐从底向上：
 
 1. **GPU 本地基线**：HBM/compute 状态、时钟、温度、ECC 与健康；
-2. **GPU↔GPU pair**：CUDA sample `p2pBandwidthLatencyTest` 或等价的受控 copy/kernel test；
+2. **GPU↔GPU pair**：CUDA sample `p2pBandwidthLatencyTest`（`v13.2` 及之前版本）、[NVIDIA nvbandwidth](https://github.com/NVIDIA/nvbandwidth) 或等价的受控 copy/kernel test；
 3. **NIC host-memory 基线**：`ib_write_bw`、`ib_read_bw` 等验证 port 与 network；
 4. **GPU-memory RDMA**：同一 NIC/route 下切换 host memory 与 CUDA memory；
 5. **collective 基线**：`nccl-tests`，先单节点再多节点；
 6. **应用 replay**：保留真实 message size、communicator 与 overlap；
 7. **主动诊断与 counter**：在唯一测试窗口前后采集。
 
-[CUDA Samples 的 domain-specific 示例](https://github.com/NVIDIA/cuda-samples/tree/master/Samples/5_Domain_Specific)包含 `p2pBandwidthLatencyTest`；[NVIDIA nccl-tests](https://github.com/NVIDIA/nccl-tests)提供 collective 性能测试。工具只是探针，仍需记录源码版本、构建选项和命令行。
+[CUDA Samples 的 `p2pBandwidthLatencyTest` 示例（`v13.2` 归档）](https://github.com/NVIDIA/cuda-samples/tree/v13.2/Samples/5_Domain_Specific/p2pBandwidthLatencyTest)可用于测点对点带宽与延迟（该示例已从 `cuda-samples` 较新 `master` 分支移除，新环境推荐改用 [NVIDIA nvbandwidth](https://github.com/NVIDIA/nvbandwidth)）；[NVIDIA nccl-tests](https://github.com/NVIDIA/nccl-tests)提供 collective 性能测试。工具只是探针，仍需记录源码版本、构建选项和命令行。
 
 ### 一份可复现的只读采集骨架
 

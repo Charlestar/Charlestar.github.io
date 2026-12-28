@@ -232,7 +232,7 @@ Prefix Trie 节点统计：
 
 若将这套思路迁移到自有生产集群，至少需要重新实测四组关键曲线：不同 $$(P,R,C)$$ 组合下的服务时间预测误差；固定 GPU 预算下的 TTFT 与 GPU-time 折中曲线；缓存冷暖切换、热点迁移与副本复制带宽占用；以及重组过程中的 drain、epoch 切换与首次复用延迟。同时必须核验下游 decode 池容量，避免 prefill 提速后反而把排队压向 decode 端。
 
-本文涉及的注意力对数、代价算例与状态不变量，可用配套脚本在 CPU 上直接复算：
+本文涉及的注意力对数、代价算例与状态不变量，可用博客源码仓库中的配套 [CPU 复算脚本](https://github.com/Charlestar/Charlestar.github.io/blob/master/scripts/reviews/sep30-vertumnus-examples.mjs)在仓库根目录直接复算（`scripts/` 目录不随静态站点产物部署）：
 
 ```sh
 node scripts/reviews/sep30-vertumnus-examples.mjs

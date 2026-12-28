@@ -49,23 +49,23 @@ Python / scheduler
   → GPU kernel
 ```
 
-设一轮有 $K$ 个 kernels，平均每次 host launch 与框架准备开销为 $t_l$，GPU 实际执行总时间为 $T_g$，CPU 异步提前提交从而与 GPU 计算重叠隐藏掉的时间为 $T_{\text{overlap}}$。当 CPU 无法把所有 launch 都隐藏在 GPU 执行背后时，粗略 wall time 为：
+设一轮有 $$K$$ 个 kernels，平均每次 host launch 与框架准备开销为 $$t_l$$，GPU 实际执行总时间为 $$T_g$$，CPU 异步提前提交从而与 GPU 计算重叠隐藏掉的时间为 $$T_{\text{overlap}}$$。当 CPU 无法把所有 launch 都隐藏在 GPU 执行背后时，粗略 wall time 为：
 
 $$
 T_{\text{eager}}\approx T_g+K t_l-T_{\text{overlap}}
 $$
 
-CUDA Graph replay 把多次 launch 合并为一次图提交（开销记为 $t_{\text{graph}}$）：
+CUDA Graph replay 把多次 launch 合并为一次图提交（开销记为 $$t_{\text{graph}}$$）：
 
 $$
 T_{\text{graph}}\approx T_g+t_{\text{graph}}+T_{\text{copy/pad}}
 $$
 
-其中 $T_{\text{copy/pad}}$ 是把本轮输入和 metadata 拷入静态缓冲区以及处理 padding 带来的额外开销。
+其中 $$T_{\text{copy/pad}}$$ 是把本轮输入和 metadata 拷入静态缓冲区以及处理 padding 带来的额外开销。
 
 因此 Graph 收益依赖：
 
-- $K t_l$ 是否显著；
+- $$K t_l$$ 是否显著；
 - 图内 GPU 工作本身是否足够短；
 - 静态 buffer copy/padding 是否很小；
 - capture size 是否贴近实际 batch；
@@ -174,13 +174,13 @@ Capture 是启动成本。捕获 shape 越多、模型越大，worker ready 越�
 capture sizes = [1, 2, 4, 8, 16, 24, 32, 40, ...]
 ```
 
-实际 batch size 为 $B$ 时，在预捕获的 bucket 集合 $\mathcal{C}$ 中选择最小的 $C \ge B$：
+实际 batch size 为 $$B$$ 时，在预捕获的 bucket 集合 $$\mathcal{C}$$ 中选择最小的 $$C \ge B$$：
 
 $$
 C(B)=\min\{c\in\mathcal C\mid c\ge B\}
 $$
 
-把 $B$ 个有效 rows 放入容量 $C$ 的静态 buffer，其余 $C-B$ rows 填充为无效 slots：
+把 $$B$$ 个有效 rows 放入容量 $$C$$ 的静态 buffer，其余 $$C-B$$ rows 填充为无效 slots：
 
 ```text
 actual batch = 19
@@ -190,7 +190,7 @@ rows  0..18: real sequences
 rows 19..23: padding / masked slots
 ```
 
-若 $B$ 大于最大 capture size，或本轮形状不兼容，则回退 eager/piecewise 路径。
+若 $$B$$ 大于最大 capture size，或本轮形状不兼容，则回退 eager/piecewise 路径。
 
 ### Padding 的浪费
 
@@ -200,13 +200,13 @@ $$
 W_{\text{pad}}=\frac{C-B}{C}
 $$
 
-相对有效工作额外增加的比例则是 $(C-B)/B$，二者分母不同（针对非空批次 $B>0$；空批次无需重放）。例如 $B=19,C=24$ 时，padding 占总执行量约 20.8%，但相对 19 个有效 rows 多做了约 26.3% 的计算。
+相对有效工作额外增加的比例则是 $$(C-B)/B$$，二者分母不同（针对非空批次 $$B>0$$；空批次无需重放）。例如 $$B=19,C=24$$ 时，padding 占总执行量约 20.8%，但相对 19 个有效 rows 多做了约 26.3% 的计算。
 
 但不同 kernels 对无效 rows 的处理不同：
 
 - 有些仍做完整 GEMM，只是结果被 mask；
 - 有些使用 valid count 跳过尾部；
-- collective 可能仍按 $C$ 发送；
+- collective 可能仍按 $$C$$ 发送；
 - Attention backend 可能用 metadata 跳过空 sequence。
 
 所以 capture buckets 越密，padding 少但图更多；buckets 越稀，启动/显存更省但浪费计算。
@@ -215,7 +215,7 @@ $$
 
 固定使用等差或 2 的幂只是起点。更合理的方法是用线上 Decode batch histogram 选择有限 buckets。
 
-设 batch size $B$ 出现的概率为 $p(B)$，使用图尺寸 $C(B)$ 的执行成本为 $T(B,C)$，每个 graph 的捕获与显存成本为 $M(C)$，$\lambda > 0$ 为平衡在线执行耗时与显存/启动成本的权重系数。选择集合 $\mathcal{C}$ 可以形式化为：
+设 batch size $$B$$ 出现的概率为 $$p(B)$$，使用图尺寸 $$C(B)$$ 的执行成本为 $$T(B,C)$$，每个 graph 的捕获与显存成本为 $$M(C)$$，$$\lambda > 0$$ 为平衡在线执行耗时与显存/启动成本的权重系数。选择集合 $$\mathcal{C}$$ 可以形式化为：
 
 $$
 \min_{\mathcal C}
@@ -366,7 +366,7 @@ Prefill/mixed batch 则有不同 query lengths、chunk sizes、Attention kernel 
 
 ## MoE 为什么让 Full Graph 更难
 
-MoE router 每轮产生不同的 `tokens_per_expert`。在 dropless dispatch（不丢弃 token、按路由结果动态分配空间）模式下，接收缓冲区形状、grouped GEMM 的 $m$ 分布和通信 counts 都会逐轮变化：
+MoE router 每轮产生不同的 `tokens_per_expert`。在 dropless dispatch（不丢弃 token、按路由结果动态分配空间）模式下，接收缓冲区形状、grouped GEMM 的 $$m$$ 分布和通信 counts 都会逐轮变化：
 
 ```text
 step 1: [8, 0, 3, 12, ...]
@@ -435,7 +435,7 @@ N_{\text{KV tokens}}
 \approx\frac{M_{\text{free}}-M_{\text{graphs}}-M_{\text{other}}}{\text{bytes/token}}
 $$
 
-其中 $M_{\text{free}}$ 是加载模型权重后剩余可用于运行时的显存，$M_{\text{other}}$ 是除 CUDA Graph 之外的其他常驻显存开销（如通信缓冲区与激活预留），分母 $\text{bytes/token}$ 是单个 token 跨所有层占用的 KV Cache 字节数。因此，CUDA Graph 带来的单步延迟下降可能以最大并发 sequence 数减少为代价，最终需要用 goodput 而不是单 batch latency 做权衡。
+其中 $$M_{\text{free}}$$ 是加载模型权重后剩余可用于运行时的显存，$$M_{\text{other}}$$ 是除 CUDA Graph 之外的其他常驻显存开销（如通信缓冲区与激活预留），分母 $$\text{bytes/token}$$ 是单个 token 跨所有层占用的 KV Cache 字节数。因此，CUDA Graph 带来的单步延迟下降可能以最大并发 sequence 数减少为代价，最终需要用 goodput 而不是单 batch latency 做权衡。
 
 CUDA 官方的新 graph memory nodes 能表达图内 stream-ordered allocation/free，并允许物理内存复用，但这不等于任意 PyTorch/runtime 分配都可在 capture 中安全发生。具体 allocator 与框架支持仍要按版本验证。
 

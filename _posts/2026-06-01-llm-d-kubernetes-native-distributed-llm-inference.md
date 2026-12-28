@@ -231,7 +231,7 @@ $$
 T_{\text{restore}}\approx T_{\text{io}}+\frac{S_{\text{kv}}}{B}
 $$
 
-只有当 $$T_{\text{restore}}<T_{\text{recompute}}$$（重算耗时）时，命中慢层才真正划算。远端存储提供更大容量、跨副本共享和重启后保留，但网络拥塞、随机 I/O 与并发恢复请求都可能拉长 $$T_{\text{restore}}$$。
+只有当 $$T_{\text{restore}}<T_{\text{recompute}}$$（即复用前缀带来的净 Prefill 节省时间，对应完整 Prefill 耗时减去已有前缀下的增量后缀耗时 $$f(0, H+U) - f(H, U)$$）时，命中慢层才真正划算。远端存储提供更大容量、跨副本共享和重启后保留，但网络拥塞、随机 I/O 与并发恢复请求都可能拉长 $$T_{\text{restore}}$$。
 
 当前 well-lit path 中，vLLM 可通过 `OffloadingConnector` 使用 HBM → CPU → filesystem 层级，SGLang 可使用 HiCache。EPP 的全局索引只记录“block 存放在哪里”，实际的数据读写仍由模型服务器及其 connector 完成，索引本身并不存储 KV tensor。
 
@@ -252,7 +252,7 @@ $$
 S_{\text{kv}}\approx 2Lsd_{\text{kv}}b
 $$
 
-系数 2 对应 Key 与 Value 两个张量。采用 GQA、多头潜在注意力（MLA）、KV 量化或特殊内存排布会改变具体字节数，但“上下文越长、需跨节点搬运的状态越大”的趋势不变。
+系数 2 对应 Key 与 Value 两个张量。上述公式已通过 $$H_{\text{kv}}$$ 与 $$b$$ 体现了 GQA 和 KV 量化带来的参数缩放；而采用多头潜在注意力（MLA，仅缓存共享压缩潜变量而不再乘以系数 2）或带有量化 scale 元数据与块对齐的特殊内存排布时，还会进一步改变字节公式结构，但“上下文越长、需跨节点搬运的状态越大”的趋势不变。
 
 所以 P/D 解耦不是免费地把两个阶段放到不同机器，而是在以下两者之间交换：
 
@@ -525,11 +525,11 @@ llm-d 的“云原生”价值，不是把模型塞进 YAML，而是让 Kubernet
 ## 参考资料
 
 - [llm-d 官方仓库](https://github.com/llm-d/llm-d)
-- [llm-d v0.9 Architecture](https://llm-d.ai/docs/architecture)
-- [llm-d Router 与 EPP](https://llm-d.ai/docs/architecture/core/router)
-- [InferencePool](https://llm-d.ai/docs/architecture/core/inferencepool)
-- [Prefix-Cache Aware Routing](https://llm-d.ai/docs/architecture/advanced/kv-management/prefix-cache-aware-routing)
-- [KV Cache Management](https://llm-d.ai/docs/architecture/advanced/kv-management)
+- [llm-d Architecture](https://llm-d.ai/docs/architecture)
+- [llm-d Router 与 EPP](https://llm-d.ai/docs/architecture/router)
+- [InferencePool](https://llm-d.ai/docs/architecture/router/inferencepool)
+- [Prefix-Cache Aware Routing](https://llm-d.ai/docs/architecture/kv-management/prefix-cache-aware-routing)
+- [KV Cache Management](https://llm-d.ai/docs/architecture/kv-management)
 - [Tiered Prefix Cache](https://llm-d.ai/docs/well-lit-paths/foundations/tiered-prefix-cache)
-- [Disaggregated Serving](https://llm-d.ai/docs/architecture/advanced/disaggregation)
+- [Disaggregated Serving](https://llm-d.ai/docs/architecture/disaggregation/pd-disaggregation)
 - [Multi-Node Wide Expert Parallelism](https://llm-d.ai/docs/well-lit-paths/foundations/wide-expert-parallelism)

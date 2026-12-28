@@ -346,3 +346,13 @@ node scripts/reviews/sep13-triton-gemm-examples.mjs
 3. **用有效工作量公平对比**：吞吐应按真正有用的 $$2MNK$$ 除以时间计算（同时报告实际延迟 latency），不要用补齐后的 $$F_{\mathrm{tile}}$$ 虚抬吞吐。与 cuBLAS 等厂商库对比时，输入布局、输出 dtype、累加精度及融合 epilogue（尾声操作，如 bias 和激活）必须完全对等；如果自定义 kernel 顺带融合了后处理，就该和厂商库完成同等功能的完整端到端链路相比。
 
 写 Triton GEMM 的价值，往往不在于手写一个裸矩阵乘去硬碰高度优化的厂商库，而在于能够围绕业务特有的形状、内存布局和算子融合需求，搭建一条完全可控的数据通路。把这条通路拆明白，靠的就是三块基石：每个 program 独占哪些输出、每个广播指针指向什么地址、每个边缘尾块贡献哪些项。把它们钉牢以后，tile 尺寸、缓存重排与软件流水线的每一次调优，就都有了清晰可解释的抓手。
+
+## 参考资料
+
+- [Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations（MAPL 2019 论文页）](https://research.ibm.com/publications/triton-an-intermediate-language-and-compiler-for-tiled-neural-network-computations) / [原论文 PDF](https://www.eecs.harvard.edu/~htk/publication/2019-mapl-tillet-kung-cox.pdf)
+- [Triton 官方 Programming Guide: Introduction](https://triton-lang.org/main/programming-guide/chapter-1/introduction.html)
+- [Triton v3.1.0 官方矩阵乘教程 `03-matrix-multiplication.py`](https://github.com/triton-lang/triton/blob/v3.1.0/python/tutorials/03-matrix-multiplication.py)
+- [Triton v3.1.0 `triton/language/core.py`](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/language/core.py)
+- [Triton v3.1.0 `triton/language/semantic.py`](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/language/semantic.py)
+- [Triton v3.1.0 `triton/runtime/autotuner.py`](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/runtime/autotuner.py)
+- [NVIDIA Deep Learning Performance Guide: Matrix Multiplication Background](https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html)

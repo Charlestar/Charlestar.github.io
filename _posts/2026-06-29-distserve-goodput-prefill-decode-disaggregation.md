@@ -23,7 +23,7 @@ DistServe 的贡献不是最早说出“可以把 Prefill 与 Decode 分开”�
 
 ## 一次生成为什么有两个延迟目标
 
-设一条请求共生成 $N$ 个输出 token，请求到达时间为 $t_0$，第 1 个到第 $N$ 个输出 token 返回客户端的时间依次为 $t_1,t_2,\ldots,t_N$。
+设一条请求共生成 $$N$$ 个输出 token，请求到达时间为 $$t_0$$，第 1 个到第 $$N$$ 个输出 token 返回客户端的时间依次为 $$t_1,t_2,\ldots,t_N$$。
 
 Time To First Token（TTFT，首 token 延迟）可以写成：
 
@@ -40,7 +40,7 @@ $$
 =\frac{t_N-t_1}{N-1}
 $$
 
-该定义仅适用于 $N>1$ 的请求；仅输出 1 个 token 时不存在相邻输出间隔，统计时应标记为不适用并单独剔除，避免出现除零或拉低整体均值。也有系统直接记录逐 token 的 Inter-Token Latency（ITL，token 间延迟）并观察其 P90/P99。无论具体口径，目标都是约束 decode 阶段的流畅度。
+该定义仅适用于 $$N>1$$ 的请求；仅输出 1 个 token 时不存在相邻输出间隔，统计时应标记为不适用并单独剔除，避免出现除零或拉低整体均值。也有系统直接记录逐 token 的 Inter-Token Latency（ITL，token 间延迟）并观察其 P90/P99。无论具体口径，目标都是约束 decode 阶段的流畅度。
 
 两个阶段对应关系大致是：
 
@@ -127,7 +127,7 @@ $$
 
 ### SLO Attainment
 
-设请求 $r$ 的两项延迟上限为 $S_{\text{TTFT}}$ 与 $S_{\text{TPOT}}$，用指示函数标记它是否同时达标（对于仅输出 1 个 token、TPOT 不适用的请求，仅检查 TTFT 约束）：
+设请求 $$r$$ 的两项延迟上限为 $$S_{\text{TTFT}}$$ 与 $$S_{\text{TPOT}}$$，用指示函数标记它是否同时达标（对于仅输出 1 个 token、TPOT 不适用的请求，仅检查 TTFT 约束）：
 
 $$
 I_r=\mathbf 1\bigl[
@@ -137,24 +137,24 @@ I_r=\mathbf 1\bigl[
 \bigr]
 $$
 
-对统计窗口内的请求集合 $R$，SLO 达标率（attainment）定义为：
+对统计窗口内的请求集合 $$R$$，SLO 达标率（attainment）定义为：
 
 $$
 A=\frac{1}{\lvert R\rvert}\sum_{r\in R}I_r
 $$
 
-如果产品要求至少 90% 的请求同时满足两项 SLO，就需要 $A\ge0.9$。
+如果产品要求至少 90% 的请求同时满足两项 SLO，就需要 $$A\ge0.9$$。
 
 ### Per-GPU Goodput
 
-设系统使用的总 GPU 数为 $N_{\text{GPU}}$，在给定达标率目标 $A_{\text{target}}$ 下可稳定承载的最大请求到达率为 $\lambda_{\max}(A\ge A_{\text{target}})$。DistServe 将 per-GPU goodput 定义为：
+设系统使用的总 GPU 数为 $$N_{\text{GPU}}$$，在给定达标率目标 $$A_{\text{target}}$$ 下可稳定承载的最大请求到达率为 $$\lambda_{\max}(A\ge A_{\text{target}})$$。DistServe 将 per-GPU goodput 定义为：
 
 $$
 G=\frac{\lambda_{\max}(A\ge A_{\text{target}})}
 {N_{\text{GPU}}}
 $$
 
-它把成本、负载和用户体验放进同一个指标。更高 $G$ 表示同样 SLO 下每块 GPU 能服务更多请求，或同样流量下需要更少 GPU。
+它把成本、负载和用户体验放进同一个指标。更高 $$G$$ 表示同样 SLO 下每块 GPU 能服务更多请求，或同样流量下需要更少 GPU。
 
 Goodput 仍不是模型质量指标。请求生成了不正确答案，即使延迟达标也会计入上述系统指标；质量、安全和业务成功率需要另一组 guardrail。
 
@@ -178,11 +178,11 @@ $$
 N_D=\left\lceil\frac{20}{11}\right\rceil=2
 $$
 
-设单个 Prefill 组与 Decode 组在各自 SLO 下的服务能力分别为 $G_P$ 和 $G_D$，整体容量受限于较小的一侧：
+设单个 Prefill 组（instance）与 Decode 组在各自 SLO 下的实例服务能力（per-instance capacity，区别于前文归一化到单卡的 per-GPU goodput $$G$$）分别为 $$C_P$$ 和 $$C_D$$，整体容量受限于较小的一侧：
 
 $$
 \lambda_{\text{system}}
-\le\min(N_P G_P,N_D G_D)
+\le\min(N_P C_P,N_D C_D)
 $$
 
 如果盲目部署 3P+3D，D 端有富余，P 端却只能提供 18 req/s；额外 D GPU 没有变成可交付的请求。
@@ -213,14 +213,14 @@ Placement optimizer 不是只读一个模型名称。它需要：
 
 ## 为什么用模拟器搜索而不是一个闭式公式
 
-均匀 prompt 和 Poisson 到达下，单个 prefill 服务台可近似为 M/D/1 队列（泊松到达、固定服务时间、单服务台）。设单请求服务时间为 $D$、到达率为 $R$，系统利用率 $\rho=RD<1$，平均响应时间为：
+均匀 prompt 和 Poisson 到达下，单个 prefill 服务台可近似为 M/D/1 队列（泊松到达、固定服务时间、单服务台）。设单请求服务时间为 $$D$$、到达率为 $$R$$，系统利用率 $$\rho=RD<1$$，平均响应时间为：
 
 $$
 E[T]
 =D+\frac{RD^2}{2(1-RD)}
 $$
 
-第二项是平均排队延迟。当利用率 $\rho=RD$ 接近 1 时，分母 $1-RD$ 趋近于 0，排队延迟会急剧飙升。这解释了为什么在高负载下复制实例，有时比单纯用更高 TP 缩短单次执行时间更能改善尾延迟。
+第二项是平均排队延迟。当利用率 $$\rho=RD$$ 接近 1 时，分母 $$1-RD$$ 趋近于 0，排队延迟会急剧飙升。这解释了为什么在高负载下复制实例，有时比单纯用更高 TP 缩短单次执行时间更能改善尾延迟。
 
 但真实请求长度不同、到达有 burst、decode 持续时间由输出长度决定，TP/PP 又改变 service curve。SLO attainment 是分位/比例目标，不能仅靠平均值推导。
 
@@ -257,13 +257,13 @@ DistServe 不预设 P 一定 TP、D 一定复制，而是让 workload 与 SLO �
 
 ## KV Cache 交接怎样进入成本模型
 
-对 prompt 长度 $S$、层数 $L$、每层 KV head 数 $H_{\text{kv}}$、单个 head 维度 $D$ 和每元素 $B$ 字节，标准多头注意力（MHA）或分组查询注意力（GQA）的 KV payload 近似为：
+对 prompt 长度 $$S$$、层数 $$L$$、每层 KV head 数 $$H_{\text{kv}}$$、单个 head 维度 $$D$$ 和每元素 $$B$$ 字节，标准多头注意力（MHA）或分组查询注意力（GQA）的 KV payload 近似为：
 
 $$
 M_{\text{KV}}=2SLH_{\text{kv}}DB
 $$
 
-如果请求率为 $\lambda$，平均每秒 P→D 数据量约为：
+如果请求率为 $$\lambda$$，平均每秒 P→D 数据量约为：
 
 $$
 \text{BW}_{\text{required}}\approx
@@ -300,9 +300,9 @@ Placement 必须看后两者，而不是只看网卡标签。
 概念上：
 
 ```text
-search P configs ─► best phase goodput Gp ─► Np replicas
+search P configs ─► best per-GPU phase goodput Gp (instance capacity Cp) ─► Np replicas
 
-search D configs ─► best phase goodput Gd ─► Nd replicas
+search D configs ─► best per-GPU phase goodput Gd (instance capacity Cd) ─► Nd replicas
 
 physical placement has few P↔D locality constraints
 ```
@@ -428,7 +428,7 @@ DistServe 的 placement optimizer 假设掌握模型、workload、SLO 与 cluste
 
 ## 论文结果应该怎样引用
 
-OSDI 2024 论文在多种 OPT 模型、应用 trace、SLO 与 32 张 A100 的实验条件下，报告相对当时基线最高可承载约 $7.4\times$ 请求率，或满足约 $12.6\times$ 更严格 SLO，并以超过 90% 请求达标为主要目标。论文的某些逐 workload 对比区间小于这些最大值。
+OSDI 2024 论文在多种 OPT 模型、应用 trace、SLO 与 32 张 A100 的实验条件下，报告相对当时基线最高可承载约 $$7.4\times$$ 请求率，或满足约 $$12.6\times$$ 更严格 SLO，并以超过 90% 请求达标为主要目标。论文的某些逐 workload 对比区间小于这些最大值。
 
 这些数字不能直接迁移到现代 GQA/MoE 模型、H100/Blackwell、不同网络与最新 vLLM/SGLang：
 

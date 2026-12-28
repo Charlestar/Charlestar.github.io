@@ -38,7 +38,7 @@ HTTP / LLM.generate
 
 V0 已经拥有 PagedAttention、continuous batching 和大量模型支持，但随着 prefix caching、chunked prefill、speculative decoding、多模态和多种并行方式分别演进，调度与执行路径变得越来越难组合。
 
-V1 保留成熟的模型、kernel 和基础设施，同时重构了 scheduler、KV cache manager、worker、sampler 与 API server。官方给出的目标包括模块化、低 CPU overhead、统一关键优化并尽量默认启用合理能力。
+V1 保留成熟的模型、kernel 和基础设施，同时重构了 scheduler、KV Cache manager、worker、sampler 与 API server。官方给出的目标包括模块化、低 CPU overhead、统一关键优化并尽量默认启用合理能力。
 
 “V1 使用多进程”是线上部署的重要事实，但不是全部设计。更根本的变化是职责边界：
 
@@ -78,7 +78,7 @@ Client 暴露的动作不只 `add_request`，还包括 abort、reset prefix cach
 
 ### EngineCore
 
-EngineCore 持有 scheduler、KV cache manager 的调度状态并协调 executor。多进程形态中的 `EngineCoreProc` 运行核心调度循环（有待处理请求时持续驱动步进，空闲时阻塞等待新消息到达）：不断接收新增/取消请求，只要存在工作就执行下一步，并把紧凑输出送回 client。
+EngineCore 持有 scheduler、KV Cache manager 的调度状态并协调 executor。多进程形态中的 `EngineCoreProc` 运行核心调度循环（有待处理请求时持续驱动步进，空闲时阻塞等待新消息到达）：不断接收新增/取消请求，只要存在工作就执行下一步，并把紧凑输出送回 client。
 
 它回答三个问题：
 
@@ -205,10 +205,10 @@ Core 能独立于 frontend 持续调度 GPU，但系统也多出：
 - GPU worker：每个 GPU 一个；
 - DP coordinator：DP 大于 1 时存在，用于负载均衡及 MoE 同步协调。
 
-用 $A$ 表示 API server 数，$DP$ 表示 data parallel（数据并行）size，$TP$、$PP$ 分别表示 tensor/pipeline parallel size，$\mathbb{1}[DP>1]$ 为指示函数（当 $DP>1$ 时取 1，否则取 0）：
+用 $$A$$ 表示 API server 数，$$DP$$ 表示 data parallel（数据并行）size，$$TP$$、$$PP$$ 分别表示 tensor/pipeline parallel size，$$\mathbb{1}[DP>1]$$ 为指示函数（当 $$DP>1$$ 时取 1，否则取 0）；若进一步开启 Prefill Context Parallelism（$$PCP$$），单个 EngineCore 实例对应的 GPU worker 数扩展为 $$\text{world\_size} = TP \times PP \times PCP$$，整体为：
 
 $$
-N_{\text{GPU worker}} = DP \times TP \times PP
+N_{\text{GPU worker}} = DP \times TP \times PP \times PCP
 $$
 
 $$
@@ -217,9 +217,9 @@ N_{\text{process}}
 + \mathbb{1}[DP > 1]
 $$
 
-例如单机 4 GPU、$TP=4, PP=1, DP=1, A=1$ 的典型服务，包含 1 个 API server、1 个 EngineCore 与 4 个 worker（无需 DP coordinator），共 $1+1+4+0=6$ 个主要进程。
+例如单机 4 GPU、$$TP=4, PP=1, PCP=1, DP=1, A=1$$ 的典型服务，包含 1 个 API server、1 个 EngineCore 与 4 个 worker（无需 DP coordinator），共 $$1+1+4+0=6$$ 个主要进程。
 
-若 8 GPU 配置 $TP=2, PP=1, DP=4$，并让 API server 默认对齐 DP（$A=4$），则为 4 API + 4 Core + 8 worker + 1 coordinator，共 $4+4+8+1=17$ 个主要进程。
+若 8 GPU 配置 $$TP=2, PP=1, PCP=1, DP=4$$，并让 API server 默认对齐 DP（$$A=4$$），则为 4 API + 4 Core + 8 worker + 1 coordinator，共 $$4+4+8+1=17$$ 个主要进程。需要注意两处常见边界：单卡部署（$$TP=PP=PCP=DP=1$$）默认使用 `UniProcExecutor` 时，GPU worker 运行在 EngineCore 进程内部（合计为 2 个主要进程而非 3 个）；而在多 API server（$$A > 1$$）在线部署中，还会额外存在用于拉起和监管前端实例的 supervisor 进程。
 
 这也是 CPU sizing 不能只看“有几张 GPU”的原因。每个 EngineCore 都有调度热循环，API 还可能为媒体加载使用多个线程，worker 则需要准备 batch 与发起 kernel。
 
@@ -254,8 +254,8 @@ Scheduler 再在全局 token budget 内为各请求分配实际数量。
 
 当前有：
 
-- $D_1,D_2$：两个运行中 decode，各需要 1 token；
-- $P$：新请求，剩余 1800 prompt token；
+- $$D_1,D_2$$：两个运行中 decode，各需要 1 token；
+- $$P$$：新请求，剩余 1800 prompt token；
 - 本轮最大 scheduled token 为 1024。
 
 一种调度结果是：
@@ -266,9 +266,9 @@ D2: 1
 P : 1022
 ```
 
-$P$ 剩下 778 prompt token 留给下一轮。这就是 chunked prefill 与 decode 共批次。它避免完整 1800-token prefill 一次占住 GPU，也避免在有 prefill 时让 decode 完全停顿。
+$$P$$ 剩下 778 prompt token 留给下一轮。这就是 chunked prefill 与 decode 共批次。它避免完整 1800-token prefill 一次占住 GPU，也避免在有 prefill 时让 decode 完全停顿。
 
-但 token budget 不是唯一限制。假设按常见的 16 token/block 计算，$P$ 本轮 1022 个 token 至少需要 $\lceil 1022/16 \rceil = 64$ 个 KV blocks，如果当前只剩 40 个可用，scheduler 就必须进一步缩小 chunk、抢占其他请求或让它继续等待。多模态请求还受 encoder cache 与 input budget 约束。
+但 token budget 不是唯一限制。假设按常见的 16 token/block 计算，$$P$$ 本轮 1022 个 token 至少需要 $$\lceil 1022/16 \rceil = 64$$ 个 KV blocks，如果当前只剩 40 个可用，scheduler 就必须进一步缩小 chunk、抢占其他请求或让它继续等待。多模态请求还受 encoder cache 与 input budget 约束。
 
 ## Prefix caching 发生在调度与 cache manager 之间
 
@@ -328,7 +328,7 @@ Socket high-water mark 与内部 asyncio queue 需要上限。否则 API 进程�
 
 ### EngineCore scheduler
 
-监控 waiting/running 数、scheduled token、KV cache usage、preemption 与 TTFT/TPOT。调度器有空闲 token budget 不代表有足够 KV block，GPU 利用率高也不代表 SLO 健康。
+监控 waiting/running 数、scheduled token、KV Cache usage、preemption 与 TTFT/TPOT。调度器有空闲 token budget 不代表有足够 KV block，GPU 利用率高也不代表 SLO 健康。
 
 流式输出端还存在反向 backpressure：慢客户端的文本 buffer 不能无限增长，更不能拖慢共享 OutputProcessor。
 

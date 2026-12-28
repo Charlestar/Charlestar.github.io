@@ -33,7 +33,17 @@ assert.equal(evalQ('safePool.outcomes.drained'), 1);
 assert.equal(evalQ('safePool.outcomes.timeout'), 0);
 assert.equal(evalQ('safePool.quarantine.size'), 0);
 
-// Scenario 3: Stale generation ABORT_ACK on a reused roomId MUST be ignored (#37077).
+// Embedded Scenario 3 & 4 checks directly from the post snippet.
+assert.equal(evalQ('releasedByStale'), false);
+assert.equal(evalQ('releasedByFresh'), true);
+assert.equal(evalQ('stalePool.outcomes.ignoredStaleAck'), 1);
+assert.equal(evalQ('stalePool.outcomes.drained'), 1);
+assert.equal(evalQ('earlyRelease'), false);
+assert.equal(evalQ('failPool.outcomes.timeout'), 1);
+assert.equal(evalQ('failPool.outcomes.drained'), 0);
+assert.equal(evalQ('failPool.quarantine.size'), 0);
+
+// Extended Scenario 3: Stale generation ABORT_ACK on a reused roomId MUST be ignored (#37077).
 const staleTest = evalQ(`(() => {
   const pool = new DecodeKvPool(16, { deferredRelease: true, holdTimeoutMs: 30000 });
   const a1 = pool.allocate('req1', 'room-1', 4);

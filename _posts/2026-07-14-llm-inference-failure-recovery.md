@@ -223,13 +223,13 @@ NVIDIA Dynamo 的请求迁移设计把 migrator 放在 frontend 预处理与 bac
 
 ## 用“已提交 token 前缀”恢复 decode
 
-设原始 prompt 为 $P$，已经生成的 token 为：
+设原始 prompt 为 $$P$$，已经生成的 token 为：
 
 $$
 Y = (y_1, y_2, \ldots, y_n)
 $$
 
-如果 frontend 已确认前 $k$ 个 token 构成连续、不可回退的交付前缀，那么恢复请求可以把：
+如果 frontend 已确认前 $$k$$ 个 token 构成连续、不可回退的交付前缀，那么恢复请求可以把：
 
 $$
 P' = P \Vert (y_1, \ldots, y_k)
@@ -237,9 +237,9 @@ $$
 
 重新送入健康 worker。新 worker 对 $$P'$$ 执行 Prefill，重建 KV，并用末位 logits 采样下一个输出 $$y_{k+1}$$；不需要先额外做一次 decode forward 才能得到它。之后才逐步送回新输出继续 decode。
 
-重放请求还必须保留原始 prompt/output 分界，并把剩余输出预算改成原始 `max_new_tokens` 减去已提交数量。不能只把所有 token 当作新 prompt、重置输出计数：只针对 generated tokens 的 frequency/presence penalty、长度约束和有状态 logits processor 可能因此改变语义。[Dynamo 的 Request Migration 文档](https://github.com/ai-dynamo/dynamo/blob/main/docs/pages/fault-tolerance/request-migration.md)明确说明要随 token 累积更新剩余预算；更完整的 processor 状态是否可恢复，仍需按 backend 验证。
+重放请求还必须保留原始 prompt/output 分界，并把剩余输出预算改成原始 `max_new_tokens` 减去已提交数量。不能只把所有 token 当作新 prompt、重置输出计数：只针对 generated tokens 的 frequency/presence penalty、长度约束和有状态 logits processor 可能因此改变语义。[Dynamo 的 Request Migration 文档](https://docs.nvidia.com/dynamo/kubernetes/fault-tolerance/request-migration)明确说明要随 token 累积更新剩余预算；更完整的 processor 状态是否可恢复，仍需按 backend 验证。
 
-这里的难点不在拼接 token，而在“$k$ 到底是多少”。需要至少区分：
+这里的难点不在拼接 token，而在“$$k$$ 到底是多少”。需要至少区分：
 
 - worker 已经生成；
 - frontend 已经收到；
@@ -278,7 +278,7 @@ JSON Schema、正则或上下文无关文法（CFG）解码通常维护语法自
 
 ### 多候选和 beam
 
-`n > 1`、best-of 或 beam search 同时维护多个候选、分数和父子关系。一条最终可见前缀无法还原完整候选树。Dynamo 当前文档也把多候选和部分受约束解码（guided decoding）场景列为请求迁移限制，这恰好说明“保存输出 token”并非通用恢复协议。
+`n > 1`、best-of 或 beam search 同时维护多个候选、分数和父子关系。一条最终可见前缀无法还原完整候选树。Dynamo 当前文档也明确指出，多候选以及全后端的受约束解码（guided decoding）场景均不支持请求迁移，这恰好说明“保存输出 token”并非通用恢复协议。
 
 ### 工具调用
 
@@ -462,13 +462,13 @@ cancel:  8 → 9
 
 ## 恢复容量要在故障前预留
 
-请求迁移会制造额外工作。设失败实例上有 $N_f$ 条请求需要重放，每条请求的恢复输入总长度为 $s_i$、可复用前缀为 $h_i$。在固定模型、硬件、并行布局与批次策略下，通过 profile 估计单条请求的重算工作量为 $g(h_i,s_i-h_i)$（单位为 $\text{GPU}\cdot\text{s}$）。若希望在 $T_r>0$ 秒内消化这批迁移流量，集群中可用于重放的额外 GPU 数量至少应满足工作量守恒下界：
+请求迁移会制造额外工作。设失败实例上有 $$N_f$$ 条请求需要重放，每条请求的恢复输入总长度为 $$s_i$$、可复用前缀为 $$h_i$$。在固定模型、硬件、并行布局与批次策略下，通过 profile 估计单条请求的重算工作量为 $$g(h_i,s_i-h_i)$$（单位为 $$\text{GPU}\cdot\text{s}$$）。若希望在 $$T_r>0$$ 秒内消化这批迁移流量，集群中可用于重放的额外 GPU 数量至少应满足工作量守恒下界：
 
 $$
 C_{\text{recovery}} \ge \frac{\sum_{i=1}^{N_f} g(h_i,s_i-h_i)}{T_r}
 $$
 
-右侧结果的量纲是 GPU 数量（例如需补算的 3 组请求共消耗 $4+6+10=20\ \text{GPU}\cdot\text{s}$，若要在 $T_r=5\ \text{s}$ 内消化，至少需要 $4$ 张空闲 GPU 的等效算力），实际配置时还须向上取整到完整的并行实例粒度。只有在局部长度区间内 profile 近似线性时，才可用 $g(0,s)\approx c_p s$ 粗估（其中 $c_p$ 的单位为 $\text{GPU}\cdot\text{s/token}$），长上下文场景下 attention 呈超线性增长，不能按全局 token 常数线性外推。此外，排队、网络传输、冷启动与 SLO 余量仍需另行计入，上式仅是必要下界而非恢复时延保证。
+右侧结果的量纲是 GPU 数量（例如需补算的 3 组请求共消耗 $$4+6+10=20\ \text{GPU}\cdot\text{s}$$，若要在 $$T_r=5\ \text{s}$$ 内消化，至少需要 $$4$$ 张空闲 GPU 的等效算力），实际配置时还须向上取整到完整的并行实例粒度。只有在局部长度区间内 profile 近似线性时，才可用 $$g(0,s)\approx c_p s$$ 粗估（其中 $$c_p$$ 的单位为 $$\text{GPU}\cdot\text{s/token}$$），长上下文场景下 attention 呈超线性增长，不能按全局 token 常数线性外推。此外，排队、网络传输、冷启动与 SLO 余量仍需另行计入，上式仅是必要下界而非恢复时延保证。
 
 如果集群平时已经以 99% 利用率运行，迁移只会把故障从一个实例扩散到其余实例。容量规划应包含：
 

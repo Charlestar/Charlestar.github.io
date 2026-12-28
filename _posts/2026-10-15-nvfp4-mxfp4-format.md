@@ -162,7 +162,7 @@ $$
 | 张量级 FP32 全局 scale | 规范不要求 | 额外配备 1 个 |
 | 完整块均摊成本 | 4.25 bit/元素 | 4.5 bit/元素（另计全局 scale） |
 
-**MXFP4 的 E8M0 scale**：8 位全留给无偏置指数（偏置 127），没有符号位也没有尾数位。有限编码 $$c\in\{0,\ldots,254\}$$ 严格对应 2 的整数次幂：
+**MXFP4 的 E8M0 scale**：8 位全留给无符号指数（偏置 127，硬件文档亦常称 `UE8M0`），没有符号位也没有尾数位。有限编码 $$c\in\{0,\ldots,254\}$$ 严格对应 2 的整数次幂：
 
 $$
 s_g=2^{c-127}.
@@ -461,7 +461,7 @@ $$
 
 差异源自“谁和 6.0 分在同一块”。因此遇到反向传播或矩阵转置消费低比特张量时，只转置 payload 字节而不重新匹配分组轴和 scale 就会算出错误结果。这也解释了工程里的一个高频 bug：PyTorch 权重按 $$N\times K$$ 存储时，沿最后一维分组正好对应数学权重 $$K\times N$$ 的每列 $$K$$ 分组；但如果代码随手写 `tensor.view(-1, G)` 展平切块，只有在每行宽度 $$K$$ 严格整除 $$G$$ 时才不会发生跨行拼块——光检查“总元素数能整除 $$G$$”远远不够。
 
-下面的 `mx_scale` 用 `math.frexp` 精确定位二进制指数并直接比对阈值 $$6\cdot2^e$$，避免 `math.log2` 在边界附近因浮点舍入误落回整数，并对超出 E8M0 最大指数 $$2^{127}$$ 的输入直接报错拒绝（独立 CPU 参考，用于校验分组点积、转置反例与字节预算）。
+下面的 `mx_scale` 用 `math.frexp` 精确定位二进制指数并直接比对阈值 $$6\cdot2^e$$，避免 `math.log2` 在边界附近因浮点舍入误落回整数，并对所需 scale 超出 E8M0 最大有限值 $$2^{127}$$（即 $$A_g > 6\cdot 2^{127}$$）的输入直接报错拒绝（独立 CPU 参考，用于校验分组点积、转置反例与字节预算）。
 
 <!-- example: nvfp4-mxfp4-groups-transpose-and-byte-budget -->
 ```python
@@ -592,3 +592,9 @@ $$
 核算真实部署显存时，还要在主体字节之外留出尾部 padding、scale 重排对齐、文件头、未量化层以及运行时工作区的预算。另外顺带留意一个数值边界：虽然 E8M0 的最大有限 scale 高达 $$2^{127}$$，但它乘上 E2M1 最大幅值 6 会得到 $$6\times2^{127}=1.5\times2^{129}$$，已经超出了标准 FP32 的最大有限表示范围（约 $$3.4\times10^{38}<2^{128}$$）。OCP 规范将该类反量化上溢列为实现定义行为，工程解码时需警惕这一边界。
 
 总结来看，MXFP4 与 NVFP4 的本质不是“用 4-bit 浮点数硬替换 FP16”，而是由**非均匀 E2M1 码本、微块共享缩放与 $$K$$ 维分组矩阵乘**共同拼成的张量表示体系：格式划定可表达的值域，编码器决定逼近原值的策略，物理布局与硬件核函数决定它能否跑出真实加速。本文的标准库程序验证了其中的数值编码、反例与字节账单（不替代官方 Torch/CUDA 后端与 GPU 实测）；若想进一步了解微块浮点格式在 KV Cache 中的应用，可以继续阅读 [NVFP4 KV Cache 专题]({% post_url 2026-06-02-nvfp4-kv-cacheblackwell %})。
+
+## 参考资料
+
+- [OCP Microscaling Formats (MX) Specification v1.0](https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf)，§5.1、§5.2 表 1、§5.3.3 表 5、§5.4.1 表 7 与 §6.1–6.3。
+- [NVIDIA Developer Blog: Introducing NVFP4 for Efficient and Accurate Low-Precision Inference](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/)，NVFP4 两级缩放与 Blackwell 格式背景。
+- NVIDIA Model-Optimizer 0.35.0 固定版本参考实现：[nvfp4_tensor.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/qtensor/nvfp4_tensor.py)、[mxfp4_tensor.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/qtensor/mxfp4_tensor.py)、[fp4_kernel.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/triton/fp4_kernel.py) 与 [nvfp4_gemm.py](https://github.com/NVIDIA/Model-Optimizer/blob/c359cb774db4daab623cddde6c7e0399a49cf7d2/modelopt/torch/quantization/backends/nvfp4_gemm.py)。

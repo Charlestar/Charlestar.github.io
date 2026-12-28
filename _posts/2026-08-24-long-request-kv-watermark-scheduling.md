@@ -72,7 +72,7 @@ $$
 {N_{\text{output},i} - 1}
 $$
 
-这一定义只适用于 $N_{\text{output},i} \ge 2$，衡量的是该请求的平均相邻 token 间隔，不代表每个单步间隔都满足 SLO。只输出 1 个 token 的请求没有可观测的生成间隔，应记录 TPOT 为 `N/A`，不能除以零或用 0 参与平均。
+这一定义只适用于 $$N_{\text{output},i} \ge 2$$，衡量的是该请求的平均相邻 token 间隔，不代表每个单步间隔都满足 SLO。只输出 1 个 token 的请求没有可观测的生成间隔，应记录 TPOT 为 `N/A`，不能除以零或用 0 参与平均。
 
 长输出本身未必让单轮变慢，但它长期留在 Active Batch 中，KV Length 持续增加；达到较大并发时，每轮 Attention 读取的总 KV 更多，其他请求也会受到影响。
 
@@ -206,19 +206,19 @@ Prefix Cache 命中减少 Prefill Compute，却不会消除最终 Active Context
 
 ## 9. Prefill 结束不是内存压力结束
 
-以保存完整上下文的标准自回归 Attention 为例，Prefill 为 $N_{\text{in}}$ 个输入位置建立 KV，并产生第一个输出 token。这个刚采样的 token 还没有作为模型输入处理，因此没有它自己的 KV。若在每次前向与采样完成后观察，令 $N_{\text{generated}}(t)$ 包含首 token、且不采用推测解码，则已物化的有效 KV 位置数为：
+以保存完整上下文的标准自回归 Attention 为例，Prefill 为 $$N_{\text{in}}$$ 个输入位置建立 KV，并产生第一个输出 token。这个刚采样的 token 还没有作为模型输入处理，因此没有它自己的 KV。若在每次前向与采样完成后观察，令 $$N_{\text{generated}}(t)$$ 包含首 token、且不采用推测解码，则已物化的有效 KV 位置数为：
 
 $$
 N_{\text{KV}}(t) = N_{\text{in}} + \max\bigl(N_{\text{generated}}(t) - 1,\, 0\bigr)
 $$
 
-下一次 Decode 把刚采样的 token 作为输入，补齐它的 KV，再采样一个新 token。对一条输出上限为 $O_{\max}$ 的请求，普通路径在生成结束前最多还会物化 $\max(O_{\max}-1, 0)$ 个输出位置；32K 的上限依然意味着接近 32K 的后续增长。推测验证临时槽位、下一步预分配、物理 Block 向上取整及共享前缀另行计数，不能把这里的有效 KV 游标直接当成 allocator 的已占用字节。多个请求同时增长时，当前空闲 Block 并不能代表未来安全。[Transformers 的缓存生成循环](https://huggingface.co/docs/transformers/main/cache_explanation)也明确先前向、再采样并将结果作为下一轮输入。
+下一次 Decode 把刚采样的 token 作为输入，补齐它的 KV，再采样一个新 token。对一条输出上限为 $$O_{\max}$$ 的请求，普通路径在生成结束前最多还会物化 $$\max(O_{\max}-1, 0)$$ 个输出位置；32K 的上限依然意味着接近 32K 的后续增长。推测验证临时槽位、下一步预分配、物理 Block 向上取整及共享前缀另行计数，不能把这里的有效 KV 游标直接当成 allocator 的已占用字节。多个请求同时增长时，当前空闲 Block 并不能代表未来安全。[Transformers 的缓存生成循环](https://huggingface.co/docs/transformers/main/cache_explanation)也明确先前向、再采样并将结果作为下一轮输入。
 
 这正是长输出与长输入治理的分界：Chunked Prefill 可以控制“输入 KV 多快建立”，却不能阻止 Decode 在几千轮内把 Pool 推向满载。
 
 ## 10. 为什么不能为 `max_tokens` 全额预留
 
-一种保守方案是在请求进入时按 `input_tokens + max_tokens` 再向物理 Block 边界取整，预留整个请求的 KV 增长空间。它比普通路径实际最多需要的 $N_{\text{in}} + O_{\max} - 1$ 略多 1 个槽位，但要确保系统整体不 OOM，仍需额外计入 kernel workspace、推测槽位、其他请求与 allocator 开销。更重要的是，这种全额预留会严重压低并发：大量请求会提前生成 EOS，预留显存长期闲置。
+一种保守方案是在请求进入时按 `input_tokens + max_tokens` 再向物理 Block 边界取整，预留整个请求的 KV 增长空间。它比普通路径实际最多需要的 $$N_{\text{in}} + O_{\max} - 1$$ 略多 1 个槽位，但要确保系统整体不 OOM，仍需额外计入 kernel workspace、推测槽位、其他请求与 allocator 开销。更重要的是，这种全额预留会严重压低并发：大量请求会提前生成 EOS，预留显存长期闲置。
 
 完全不考虑未来增长则走向另一端：当前 Batch 可以装下，但几十轮后所有请求一起增长，Scheduler 只能频繁抢占。
 
@@ -235,7 +235,7 @@ Near-term Reserve 可以按未来若干 Scheduler Iteration、长度分位数、
 
 ## 11. 把 KV Pool 划成多个压力区间
 
-可以用三个水位表达逐级压力，约定 $0 < \text{low} < \text{high} < \text{emergency} < 1$，$u$（`usage`）是同一 KV pool 的占用比例。调度器先检查 allocator 能否为当前动作分配所需 blocks；若不能，优先进入 Exhausted 分支。仍能分配时，再按以下互斥区间分类：
+可以用三个水位表达逐级压力，约定 $$0 < \text{low} < \text{high} < \text{emergency} < 1$$，$$u$$（`usage`）是同一 KV pool 的占用比例。调度器先检查 allocator 能否为当前动作分配所需 blocks；若不能，优先进入 Exhausted 分支。仍能分配时，再按以下互斥区间分类：
 
 ```text
 normal       : 0 <= usage < low
@@ -255,7 +255,7 @@ exhausted    : required blocks cannot be allocated (checked first)
 | Emergency | 停止新增准入，使用预留空间推进可完成请求；不足以安全增长时，强制执行受支持的抢占/Offload 或按契约终止 |
 | Exhausted | 失败关闭（Fail closed）；不得无 Block 继续写 KV |
 
-例如水位为 0.6、0.8、0.9 时，$u = 0.95$ 且仍能满足本轮分配属于 Emergency，不会落入无动作的空档。混合 KV groups、预留和异步释放可能使 allocator 在总占用低于 100% 时就无法满足某次申请，因此 Exhausted 以实际分配能力为准；阈值还必须为 Kernel Workspace、异步释放延迟和 Block 对齐留出余量，不能把理论 100% 容量当作安全终点。
+例如水位为 0.6、0.8、0.9 时，$$u = 0.95$$ 且仍能满足本轮分配属于 Emergency，不会落入无动作的空档。混合 KV groups、预留和异步释放可能使 allocator 在总占用低于 100% 时就无法满足某次申请，因此 Exhausted 以实际分配能力为准；阈值还必须为 Kernel Workspace、异步释放延迟和 Block 对齐留出余量，不能把理论 100% 容量当作安全终点。
 
 要真正防止 OOM 抖动，水位线还必须配合两条边界机制：
 
@@ -390,7 +390,7 @@ memory entitlement：请求可以长期占用多少可抢占状态
 
 静态 High/Low Priority 简单，却不反映请求离 Deadline 还有多远。一个低等级请求可能已经等了很久，而一个高等级请求刚刚到达且余量充足。
 
-先计算剩余预算 $b_i = \mathrm{deadline}_i - \mathrm{now}$，并把时间统一到同一单调时钟的秒为单位。只对 $b_i > 0$ 且预测剩余服务时间 $s_i \ge 0$（即估算的 `predicted_remaining_service`）的可服务请求定义无量纲紧迫度：
+先计算剩余预算 $$b_i = \mathrm{deadline}_i - \mathrm{now}$$，并把时间统一到同一单调时钟的秒为单位。只对 $$b_i > 0$$ 且预测剩余服务时间 $$s_i \ge 0$$（即估算的 `predicted_remaining_service`）的可服务请求定义无量纲紧迫度：
 
 $$
 \mathrm{urgency}_i
@@ -399,7 +399,7 @@ $$
 
 值越大，越可能错过目标；当比值超过 1 时，按当前预测，即使立即执行也来不及在剩余预算内完成。预测要考虑当前 KV Length、所在 Worker、Batch Shape 与可能的抢占成本。
 
-对 $b_i \le 0$ 必须先走过期分支，不能继续做除法：有硬取消或降级契约的请求按契约处理；已经违反软 SLO 但仍需完成的请求进入单独的过期队列。过期队列使用明确的容量份额、租户权重与 Aging，兼顾继续完成和防饥饿，避免负紧迫度把它们永久排到队尾，也避免无限大的分数占满所有资源。已经完成的请求则直接回收，不再参与排序。
+对 $$b_i \le 0$$ 必须先走过期分支，不能继续做除法：有硬取消或降级契约的请求按契约处理；已经违反软 SLO 但仍需完成的请求进入单独的过期队列。过期队列使用明确的容量份额、租户权重与 Aging，兼顾继续完成和防饥饿，避免负紧迫度把它们永久排到队尾，也避免无限大的分数占满所有资源。已经完成的请求则直接回收，不再参与排序。
 
 硬业务优先级仍可作为权重或保留容量，而不是完全被模型预测取代。若预测失效，Scheduler 应回退到可解释的 Priority + Aging 策略。
 

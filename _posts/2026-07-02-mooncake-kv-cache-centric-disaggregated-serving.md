@@ -25,7 +25,7 @@ Decoder-only Transformer 的一次请求包含两个计算形态差异很大的�
 
 ### Prefill
 
-Prefill 一次处理整个输入序列。对长度为 $S$ 的 prompt，它要为所有位置构造表示并写出每层 K/V。矩阵较大，并行度高，通常更偏 compute-bound（计算受限）；长上下文 attention 的计算和中间状态还会显著增加 TTFT。
+Prefill 一次处理整个输入序列。对长度为 $$S$$ 的 prompt，它要为所有位置构造表示并写出每层 K/V。矩阵较大，并行度高，通常更偏 compute-bound（计算受限）；长上下文 attention 的计算和中间状态还会显著增加 TTFT。
 
 ### Decode
 
@@ -60,26 +60,26 @@ incoming request
 
 ## P/D 分离的账首先是一笔数据搬运账
 
-设模型有 $L$ 层，KV head 数为 $H_{kv}$，每个 head 维度为 $D$，缓存元素字节数为 $B$。每个 token 的 KV 大小近似为：
+设模型有 $$L$$ 层，KV head 数为 $$H_{kv}$$，每个 head 维度为 $$D$$，缓存元素字节数为 $$B$$。每个 token 的 KV 大小近似为：
 
 $$
 M_{token}=2LH_{kv}DB
 $$
 
-前面的 2 分别代表 K 与 V。长度为 $S$ 的 prompt 产生：
+前面的 2 分别代表 K 与 V。长度为 $$S$$ 的 prompt 产生：
 
 $$
 M_{prompt}=2SLH_{kv}DB
 $$
 
-若传输有效带宽为 $BW_{eff}$，完全串行的数据移动下界为：
+若传输有效带宽为 $$BW_{eff}$$，完全串行的数据移动下界为：
 
 $$
 T_{transfer}\ge
 \frac{M_{prompt}}{BW_{eff}}
 $$
 
-用一组具体数字感受这笔开销：假设一个 80 层、$H_{kv}=8$、$D=128$、BF16（$B=2$ 字节）的模型，单 token KV 为 $320\text{ KiB}$；一条 32K（32768）token 的长 prompt 就会产生 $10\text{ GiB}$（约 $10.74\text{ GB}$）的 KV 数据。即便在标称 400 Gbps（理论线速 $50\text{ GB/s}$）的高速网卡上，按有效载荷带宽 $BW_{eff}=40\text{ GB/s}$ 估算，纯串行搬运下界也接近 $268\text{ ms}$——这还没有计入内存注册、控制消息、排队、跨 NUMA（非统一内存访问）、GPU/CPU 拷贝和尾部小包开销。遇到更长的上下文或 MHA（多头注意力）模型时，KV 体积还会更大，P/D 分离并不会自动获利。
+用一组具体数字感受这笔开销：假设一个 80 层、$$H_{kv}=8$$、$$D=128$$、BF16（$$B=2$$ 字节）的模型，单 token KV 为 $$320\text{ KiB}$$；一条 32K（32768）token 的长 prompt 就会产生 $$10\text{ GiB}$$（约 $$10.74\text{ GB}$$）的 KV 数据。即便在标称 400 Gbps（理论线速 $$50\text{ GB/s}$$）的高速网卡上，按有效载荷带宽 $$BW_{eff}=40\text{ GB/s}$$ 估算，纯串行搬运下界也接近 $$268\text{ ms}$$——这还没有计入内存注册、控制消息、排队、跨 NUMA（非统一内存访问）、GPU/CPU 拷贝和尾部小包开销。遇到更长的上下文或 MHA（多头注意力）模型时，KV 体积还会更大，P/D 分离并不会自动获利。
 
 它成立通常依赖三个条件：
 
@@ -122,13 +122,13 @@ sequence 1: A → B
 sequence 2: X → B
 ```
 
-由于 causal attention 的历史不同，`KV(B | A)` 不能当作 `KV(B | X)` 复用。因此，缓存 key 不能只计算当前块内容，而要从固定初始种子 $k_0$ 出发做链式前缀哈希：
+由于 causal attention 的历史不同，`KV(B | A)` 不能当作 `KV(B | X)` 复用。因此，缓存 key 不能只计算当前块内容，而要从固定初始种子 $$k_0$$ 出发做链式前缀哈希：
 
 $$
 k_i=H\bigl(k_{i-1},\ \operatorname{tokens}(\text{block}_i),\ \text{model identity}\bigr)
 $$
 
-递归 prefix hash 让第 $i$ 块的 key 同时承诺当前 token 与前面完整 block 链。真实实现通常还需要把以下信息放进 namespace 或兼容身份：
+递归 prefix hash 让第 $$i$$ 块的 key 同时承诺当前 token 与前面完整 block 链。真实实现通常还需要把以下信息放进 namespace 或兼容身份：
 
 - 模型与精确权重 revision；
 - tokenizer 与 chat template 形成的实际 token 序列；
@@ -175,11 +175,11 @@ T_{TTFT}
 +T_{uncached\ prefill}+T_{handoff}
 $$
 
-需要注意，上式拆解的是关键路径上**未被重叠隐藏**的串行等待时间，并发重叠执行的耗时不应重复相加。此外，具体实现返回首个输出 token 的时机不同：若 P 端在 prefill 结束后立刻采样并返回首 token，再异步交接 KV，那么 $T_{handoff}$ 影响的是首、次两个 token 之间的间隔（首个 TBT），而不是已经结束的 TTFT。
+需要注意，上式拆解的是关键路径上**未被重叠隐藏**的串行等待时间，并发重叠执行的耗时不应重复相加。此外，具体实现返回首个输出 token 的时机不同：若 P 端在 prefill 结束后立刻采样并返回首 token，再异步交接 KV，那么 $$T_{handoff}$$ 影响的是首、次两个 token 之间的间隔（首个 TBT），而不是已经结束的 TTFT。
 
 ### 2. 只计算未命中的输入
 
-Prefill worker 跳过已复用前缀，对剩余 token 做 incremental prefill。长输入可以切成 chunk；更长或单节点难以满足 TTFT 的请求，还可以使用多节点 prefill 组织方式。
+Prefill worker 跳过已复用前缀，对剩余 token 做 incremental prefill。长输入可以切成 chunk；更长或单节点难以满足 TTFT 的请求，还可以使用 FAST 2025 论文中的 Chunked Pipeline Parallelism（CPP）等多节点 prefill 组织方式。
 
 新生成的 KV 不只服务当前请求，也可以写入分布式缓存池，成为后续请求的前缀缓存。
 
@@ -199,7 +199,7 @@ decode DRAM:          recv L1 | recv L2 | recv L3 | recv L4
 
 ### 4. 加入 Decode continuous batch
 
-完整 KV 到达 decode 节点 CPU 内存后，再异步加载进 HBM。请求进入 decode worker 的 continuous batch，开始逐 token 生成。
+在 Mooncake 原论文路径中，完整 KV 到达 decode 节点 CPU 内存后，再异步加载进 HBM，随后请求进入 decode worker 的 continuous batch 开始逐 token 生成（而在 SGLang 等后续集成 Mooncake Transfer Engine 的实现里，也可经 GPUDirect RDMA 直接写入 Decode 侧预留的 GPU 显存页，其生命周期安全边界详见本系列 [分离式推理跨请求隔离]({% post_url 2026-12-08-disaggregated-kv-cache-isolation-deferred-release %})）。
 
 Conductor 会提前按 decode 负载与 TBT SLO 选择节点，本地 scheduler 仍需在真正入队时复核，因为 prefill 期间队列状态可能已变化。这体现了分离式系统的一项难题：P 调度与 D 入队之间有时间差，早先预测可能过期。
 
@@ -284,7 +284,7 @@ $$
 T_{recompute}=T_{queue,recompute}+f(0,H+U)
 $$
 
-其中 $H$ 是可复用的前缀长度，$U$ 是剩余需计算的后缀长度；$f(H,U)$ 表示在已有 $H$ 个历史缓存的前提下，对 $U$ 个新 token 执行增量 prefill 的耗时（由离线 profile 在固定模型、硬件与批次条件下测得）。由于这 $U$ 个新 Query 仍要对前 $H$ 个历史位置的 K/V 计算注意力，因此 $f(H,U)$ 通常大于孤立处理 $U$ 个 token 的 $f(0,U)$。两条路径若落在不同 worker，需各自计入对应排队时间（落在同一节点且排队条件相同时排队项自然抵消）；若传输与计算存在重叠，则改用各路径的实际关键路径耗时。只有当 $T_{reuse}<T_{recompute}$ 且不恶化其他请求的 SLO 时，远程复用才真正划算。
+其中 $$H$$ 是可复用的前缀长度，$$U$$ 是剩余需计算的后缀长度；$$f(H,U)$$ 表示在已有 $$H$$ 个历史缓存的前提下，对 $$U$$ 个新 token 执行增量 prefill 的耗时（由离线 profile 在固定模型、硬件与批次条件下测得）。由于这 $$U$$ 个新 Query 仍要对前 $$H$$ 个历史位置的 K/V 计算注意力，因此 $$f(H,U)$$ 通常大于孤立处理 $$U$$ 个 token 的 $$f(0,U)$$。两条路径若落在不同 worker，需各自计入对应排队时间（落在同一节点且排队条件相同时排队项自然抵消）；若传输与计算存在重叠，则改用各路径的实际关键路径耗时。只有当 $$T_{reuse}<T_{recompute}$$ 且不恶化其他请求的 SLO 时，远程复用才真正划算。
 
 ## Transfer Engine 要解决哪些数据面问题
 
@@ -411,7 +411,7 @@ G_{reuse}=T_{recompute\ saved}
 -(T_{lookup}+T_{move}+T_{load}+T_{contention})
 $$
 
-扣除目录查找（$T_{lookup}$）、网络搬运（$T_{move}$）、加载进 HBM（$T_{load}$）以及热点竞争带来的额外等待（$T_{contention}$）后，才是复用真正省下的净时间；若远端读取反而更慢，净收益可能为负。
+扣除目录查找（$$T_{lookup}$$）、网络搬运（$$T_{move}$$）、加载进 HBM（$$T_{load}$$）以及热点竞争带来的额外等待（$$T_{contention}$$）后，才是复用真正省下的净时间；若远端读取反而更慢，净收益可能为负。
 
 ### Effective capacity / SLO goodput
 
@@ -551,5 +551,5 @@ Mooncake 将 KV Cache 从进程内部的 attention 状态提升为集群级的�
 - [Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving](https://arxiv.org/abs/2407.00079)
 - [Mooncake: Trading More Storage for Less Computation（FAST 2025）](https://www.usenix.org/conference/fast25/presentation/qin)
 - [Mooncake 官方仓库](https://github.com/kvcache-ai/Mooncake)
-- [Mooncake Transfer Engine 文档](https://kvcache-ai.github.io/Mooncake/transfer-engine/)
-- [Mooncake Store 文档](https://kvcache-ai.github.io/Mooncake/mooncake-store/)
+- [Mooncake Transfer Engine 文档](https://github.com/kvcache-ai/Mooncake/blob/main/docs/source/design/transfer-engine/index.md)
+- [Mooncake Store 文档](https://kvcache-ai.github.io/Mooncake/design/mooncake-store.html)

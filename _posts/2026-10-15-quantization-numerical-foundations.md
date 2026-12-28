@@ -158,7 +158,7 @@ A={}&\sum_{k=1}^{K} q_{x,k}q_{w,k}
 \end{aligned}
 $$
 
-展开式清楚地标明了四个组成部分：原始整数编码的乘积和 $$\sum q_{x,k}q_{w,k}$$ 只是第一项，若漏掉后三项零点修正，即便两个 scale 都正确，结果依然会大幅偏离。工程上可以借此优化开销：因为权重静态固定，含 $$\sum q_{w,k}$$ 与常数 $$Kz_xz_w$$ 的部分可以离线算好；若权重进一步采用对称量化（$$z_w=0$$），连依赖运行时输入之和的 $$-z_w\sum q_{x,k}$$ 一项也会彻底消失，大幅简化运行时计算。这也是对称权重方案广受欢迎的原因。[LiteRT 的零点展开](https://developers.google.com/edge/litert/conversion/tensorflow/quantization/quantization_spec#symmetric_vs_asymmetric)
+展开式清楚地标明了四个组成部分：原始整数编码的乘积和 $$\sum q_{x,k}q_{w,k}$$ 只是第一项，若漏掉后三项零点修正，即便两个 scale 都正确，结果依然会大幅偏离。工程上可以借此优化开销：因为权重静态固定，$$\sum q_{w,k}$$ 可以提前离线算好；若激活零点 $$z_x$$ 也经静态校准固定，则 $$-z_x\sum q_{w,k}$$ 与常数 $$Kz_xz_w$$ 两项均可整体离线合并为常数（若采用动态激活量化，$$z_x$$ 在运行时才确定，这两项仍可借助离线预计算的 $$\sum q_{w,k}$$ 与 $$Kz_w$$ 以轻量标量乘加完成）；若权重进一步采用对称量化（$$z_w=0$$），连依赖运行时输入之和的 $$-z_w\sum q_{x,k}$$ 一项也会彻底消失，大幅简化运行时计算。这也是对称权重方案广受欢迎的原因。[LiteRT 的零点展开](https://developers.google.com/edge/litert/conversion/tensorflow/quantization/quantization_spec#symmetric_vs_asymmetric)
 
 我们用一组小数手算核对：取 $$q_x=[3,4],z_x=2,s_x=0.5$$，$$q_w=[5,7],z_w=4,s_w=0.25$$。先走浮点重建路径，输入重建为 $$[0.5,1]$$，权重重建为 $$[0.25,0.75]$$，点积等于 $$0.5\times 0.25+1\times 0.75=0.875$$。再走整数展开路径：
 
@@ -242,11 +242,11 @@ $$
 
 注意，这条掩码判断的是**舍入后的编码 $$q_{\mathrm{raw}}$$ 是否越界**，而不是直接判断原浮点值 $$x$$ 是否落在重建端点之间。以 $$s=1,z=0,q\in[-7,7]$$ 为例：当 $$x=7.2$$ 时，虽然它已经略微超过重建端点 $$7$$，但舍入编码 $$q_{\mathrm{raw}}=7$$ 仍在合法区间内，因此 $$m=1$$（梯度放行）；到 $$x=7.6$$ 时，$$q_{\mathrm{raw}}=8$$ 越界，$$m$$ 才变成 $$0$$（梯度截断）。
 
-此外，该 CPU 实现在底层实际先用 float 算出倒数 $$1/s$$，再对 $$x\cdot(1/s)$$ 舍入；因此，scale 精度、输入数据类型以及靠近半格点的浮点误差都会影响临界点的具体判定。后文的标准库示例用来演示上述编码掩码逻辑，而非逐位复刻 PyTorch 的所有后端路径。[固定版本 CPU 实现](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/native/quantized/cpu/kernels/QuantizedOpKernels.cpp#L2515)、[反向传播实现](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/native/quantized/FakeQuantPerTensorAffine.cpp#L110)
+此外，该 CPU 实现在底层实际先用 float 算出倒数 $$1/s$$，再对 $$x\cdot(1/s)$$ 舍入；因此，scale 精度、输入数据类型以及靠近半格点的浮点误差都会影响临界点的具体判定。后文的标准库示例用来演示上述编码掩码逻辑，而非逐位复刻 PyTorch 的所有后端路径。[固定版本 CPU 实现](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/native/quantized/cpu/kernels/QuantizedOpKernels.cpp#L2672)、[反向传播实现](https://github.com/pytorch/pytorch/blob/v2.8.0/aten/src/ATen/native/quantized/FakeQuantPerTensorAffine.cpp#L121)
 
 将 Fake Quant 嵌入训练循环，便构成了**量化感知训练（Quantization-Aware Training，QAT）**的经典范式：优化器继续维护和更新高精度主权重（master weights），Fake Quant 负责在前向中注入部署时的离散误差，待训练结束后再导出真正的低比特编码、缩放参数与可执行计算图。与之相对，**训练后量化（Post-Training Quantization，PTQ）**直接基于训练好的权重和少量校准数据确定量化参数，无需重新训练全模型。需要留心的是，引入 STE 只是提供了可训练的梯度通路，能否在极低位宽下稳定收敛并恢复原精度仍取决于具体模型与训练配置。
 
-在术语上，QAT 也需要与 [QLoRA](https://arxiv.org/abs/2305.14314) 区分：QAT 通过 Fake Quant 更新整套高精度主权重以适配最终的量化部署；QLoRA 则是冻结低比特基座权重，只训练外挂的低秩适配模块（LoRA adapter）。两者的可训练参数、前向误差边界和最终部署产物各不相同。
+在术语上，QAT 也需要与 [QLoRA](https://arxiv.org/abs/2305.14314)（详见同系列 [QLoRA 专篇]({% post_url 2026-10-15-qlora-nf4-frozen-base %})）区分：QAT 通过 Fake Quant 更新整套高精度主权重以适配最终的量化部署；QLoRA 则是冻结低比特基座权重，只训练外挂的低秩适配模块（LoRA adapter）。两者的可训练参数、前向误差边界和最终部署产物各不相同。
 
 ## 用标准库复算编码和计算
 

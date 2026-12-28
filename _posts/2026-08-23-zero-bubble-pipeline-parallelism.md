@@ -24,7 +24,7 @@ tags: [分布式训练, GPU优化]
 
 Zero-Bubble Pipeline Parallelism 的突破口不是取消 backward，也不是用旧权重近似训练，而是把 backward 拆成计算 input gradient 的 **B pass** 和计算 parameter/weight gradient 的 **W pass**：优先执行、通信 B，把没有跨 stage 依赖的 W 放进其他设备本来会空闲的时间槽。这样仍能让一个 optimizer step 内的所有 micro-batches 使用同一版本参数，却显著扩大了合法调度空间。
 
-同系列的《Pipeline Parallel：Micro-batch 怎样流过 Transformer Stages》已经解释了 GPipe、同步 1F1B、warmup/cooldown、virtual stages 与 activation checkpointing。本文不再重复这些基础，而是沿着一张更细的依赖图，讨论五件更难的事情：B/W 为什么能拆、怎样用显存换 bubble、自动调度器在搜索什么、optimizer 边界怎样保持同步语义，以及实现时如何证明结果仍然正确。
+同系列的[《Pipeline Parallel：Micro-batch 怎样流过 Transformer Stages》]({% post_url 2026-08-11-pipeline-parallel-microbatch-1f1b %})已经解释了 GPipe、同步 1F1B、warmup/cooldown、virtual stages 与 activation checkpointing。本文不再重复这些基础，而是沿着一张更细的依赖图，讨论五件更难的事情：B/W 为什么能拆、怎样用显存换 bubble、自动调度器在搜索什么、optimizer 边界怎样保持同步语义，以及实现时如何证明结果仍然正确。
 
 ## 从一个 Linear 层看清 F、B、W
 
@@ -34,7 +34,7 @@ $$
 Y=XW
 $$
 
-其中 $X\in\mathbb{R}^{n\times d_{\mathrm{in}}}$（$n = B_{\mathrm{micro}}\times S$ 为本层输入的 token 总数，$d_{\mathrm{in}}$ 为输入特征维度），$W\in\mathbb{R}^{d_{\mathrm{in}}\times d_{\mathrm{out}}}$（$d_{\mathrm{out}}$ 为输出特征维度）。上游传来的输出梯度记为 $G_Y=\partial L/\partial Y\in\mathbb{R}^{n\times d_{\mathrm{out}}}$。反向传播中的两个主要矩阵乘法是：
+其中 $$X\in\mathbb{R}^{n\times d_{\mathrm{in}}}$$（$$n = B_{\mathrm{micro}}\times S$$ 为本层输入的 token 总数，$$d_{\mathrm{in}}$$ 为输入特征维度），$$W\in\mathbb{R}^{d_{\mathrm{in}}\times d_{\mathrm{out}}}$$（$$d_{\mathrm{out}}$$ 为输出特征维度）。上游传来的输出梯度记为 $$G_Y=\partial L/\partial Y\in\mathbb{R}^{n\times d_{\mathrm{out}}}$$。反向传播中的两个主要矩阵乘法是：
 
 $$
 \underbrace{G_X=G_YW^{\mathsf T}}_{B:\ \text{input gradient}\ (n\times d_{\mathrm{in}})}
@@ -48,17 +48,17 @@ $$
 
 这里的命名来自 Zero Bubble 原论文：
 
-- **F**：forward，使用 $X$ 和 $W$ 产生 $Y$；
-- **B**：backward for input，产生 $G_X$，让梯度继续流向更早的 layer/stage；
-- **W**：backward for weights，产生或累加 $G_W$，供 optimizer 使用。
+- **F**：forward，使用 $$X$$ 和 $$W$$ 产生 $$Y$$；
+- **B**：backward for input，产生 $$G_X$$，让梯度继续流向更早的 layer/stage；
+- **W**：backward for weights，产生或累加 $$G_W$$，供 optimizer 使用。
 
-传统框架常把 $G_X$ 与 $G_W$ 放进一次 backward 调用。可从公式直接看到，$G_X$ 并不依赖 $G_W$。只要 $G_Y$ 已经到达并且当前版本的 $W$ 仍然可读，就能先算 $G_X$、把它发送到上游；$G_W$ 可以在之后再用保存的 $X$ 和 $G_Y$ 计算。
+传统框架常把 $$G_X$$ 与 $$G_W$$ 放进一次 backward 调用。可从公式直接看到，$$G_X$$ 并不依赖 $$G_W$$。只要 $$G_Y$$ 已经到达并且当前版本的 $$W$$ 仍然可读，就能先算 $$G_X$$、把它发送到上游；$$G_W$$ 可以在之后再用保存的 $$X$$ 和 $$G_Y$$ 计算。
 
 “可以延后”只表示 W 的 deadline 比 B 晚，并不表示 W 可以省略。所有 micro-batches 的 W 仍必须在对应 optimizer update 之前完成并按既定精度累加。
 
 ## B 是跨 Stage 关键路径，W 通常不是
 
-假设模型按深度切成 stage $0,1,\ldots,p-1$，micro-batch 为 $j$。对同一个 micro-batch，主要依赖可以写成：
+假设模型按深度切成 stage $$0,1,\ldots,p-1$$，micro-batch 为 $$j$$。对同一个 micro-batch，主要依赖可以写成：
 
 ```text
 Forward:
@@ -73,7 +73,7 @@ B(i,j) -> W(i,j)       for every stage i
 
 `F(i,j)` 的输出 activation 要发给 `F(i+1,j)`；`B(i,j)` 的 input gradient 要发给 `B(i-1,j)`。因此 F、B 分别形成两条方向相反的跨设备链。
 
-相比之下，`W(i,j)` 的结果属于 stage $i$ 自己的参数。它不需要发送给相邻 pipeline stage，也不会成为 `B(i-1,j)` 的输入。按照原论文采用的执行约束，W 在同 stage、同 micro-batch 的 B 之后执行，但它可以与其他 micro-batches 的 F/B 重新排序。
+相比之下，`W(i,j)` 的结果属于 stage $$i$$ 自己的参数。它不需要发送给相邻 pipeline stage，也不会成为 `B(i-1,j)` 的输入。按照原论文采用的执行约束，W 在同 stage、同 micro-batch 的 B 之后执行，但它可以与其他 micro-batches 的 F/B 重新排序。
 
 这就是调度自由度的来源：
 
@@ -84,13 +84,13 @@ B(i,j) -> W(i,j)       for every stage i
                        -> [ W ] before optimizer step
 ```
 
-如果 B 完成后仍等待 W，等待会沿 `stage i -> stage i-1 -> ...` 逐段放大；如果先发送 $G_X$，上游可以更早开始工作，而 W 能留到该 stage 的空闲槽中执行。
+如果 B 完成后仍等待 W，等待会沿 `stage i -> stage i-1 -> ...` 逐段放大；如果先发送 $$G_X$$，上游可以更早开始工作，而 W 能留到该 stage 的空闲槽中执行。
 
 ## “Weight Gradient 延后”不等于异步训练
 
 容易产生的一种误解是：既然 W 被推迟，模型是不是在使用不完整梯度或 stale weights？答案是否定的。Zero-Bubble 调整的是**同一个同步迭代内部的执行顺序**，而不是把某些 micro-batches 推到不同参数版本。
 
-对每个同步迭代 iteration $k$，训练至少要维持以下等价语义：
+对每个同步迭代 iteration $$k$$，训练至少要维持以下等价语义：
 
 ```text
 所有 F(*, k) 读取参数 theta_k
@@ -102,7 +102,7 @@ iteration k+1 的 F 最终提交基于已验证的 theta_(k+1)
 
 即使后文引入 optimizer post-validation，在严格回滚协议下允许某阶段临时（provisional）尝试下一轮更新，最终提交的训练轨迹也仍严格等价于这套同步语义；一旦验证失败，未提交的临时更新与依赖计算必须被撤销。
 
-W 可以晚于本 micro-batch 的 B，却不能晚于使用其梯度的 optimizer step。更不能让 stage 先覆盖 $\theta_k$，再用 $\theta_{k+1}$ 去计算属于旧 forward 的 B。后者会改变链式求导使用的 Jacobian，已经不是一次合法的同步训练重排。
+W 可以晚于本 micro-batch 的 B，却不能晚于使用其梯度的 optimizer step。更不能让 stage 先覆盖 $$\theta_k$$，再用 $$\theta_{k+1}$$ 去计算属于旧 forward 的 B。后者会改变链式求导使用的 Jacobian，已经不是一次合法的同步训练重排。
 
 因此需要同时区分两个“延后”：
 
@@ -133,7 +133,7 @@ optimizer(i,k) --> F(i,*,k+1)
 
 传统 autograd 把一个算子的 backward 作为统一函数很合理，因为单 GPU 上 B 与 W 都必须做，连续执行还能复用 cache。Data Parallel 中也常在某层 W 完成后立刻启动该参数 bucket 的 AllReduce/ReduceScatter，并与更早层的 backward 重叠。
 
-但 Pipeline Parallel 的目标不同：上一个 stage 等待的是 $G_X$，不是 $G_W$。如果统一 backward 的内部顺序为：
+但 Pipeline Parallel 的目标不同：上一个 stage 等待的是 $$G_X$$，不是 $$G_W$$。如果统一 backward 的内部顺序为：
 
 ```text
 compute GX
@@ -141,7 +141,7 @@ compute GW
 return GX to scheduler
 ```
 
-那么即使 $G_X$ 早已计算好，调度器也看不到它，跨 stage send 只能等 $G_W$。抽象边界把“函数调用结束”错误地当成“input gradient ready”。Zero-Bubble 所做的细粒度化，是让 runtime 在 $G_X$ ready 时就推进 pipeline，并把 $G_W$ 变成独立的可调度节点。
+那么即使 $$G_X$$ 早已计算好，调度器也看不到它，跨 stage send 只能等 $$G_W$$。抽象边界把“函数调用结束”错误地当成“input gradient ready”。Zero-Bubble 所做的细粒度化，是让 runtime 在 $$G_X$$ ready 时就推进 pipeline，并把 $$G_W$$ 变成独立的可调度节点。
 
 这里的困难不在数学，而在框架：框架必须捕获 W 所需的输入、输出梯度、weight shard 和具体 kernel，确保稍后执行时这些对象仍属于正确的 micro-batch、layer、virtual chunk 与参数版本。
 
@@ -151,7 +151,7 @@ W 的调度窗口很宽，但不是无限宽。
 
 ### 不能早于它的数据就绪
 
-只有当本层需要的 $X$ 与 $G_Y$ 都可用时，才能计算 $G_W$。原论文和官方 runtime 将 W 放在对应 B 之后，形成清晰、易验证的 `B -> W` 顺序。
+只有当本层需要的 $$X$$ 与 $$G_Y$$ 都可用时，才能计算 $$G_W$$。原论文和官方 runtime 将 W 放在对应 B 之后，形成清晰、易验证的 `B -> W` 顺序。
 
 ### 不能晚于梯度消费者
 
@@ -186,7 +186,7 @@ $$
 \Delta M_W=-M_W
 $$
 
-也就是说，F 让一份待反向状态进入显存；B 完成后即可释放 Attention softmax、LayerNorm、非线性激活等只服务于输入梯度计算的中间张量，只留下供线性层权重梯度使用的输入与输出梯度（状态从 $M_B$ 降至 $M_W$）；W 才完成最终释放。对论文分析的 Transformer 配置，$M_W<M_B$，所以尽早执行 B 即使暂不执行 W，也能降低在途 activation 压力。
+也就是说，F 让一份待反向状态进入显存；B 完成后即可释放 Attention softmax、LayerNorm、非线性激活等只服务于输入梯度计算的中间张量，只留下供线性层权重梯度使用的输入与输出梯度（状态从 $$M_B$$ 降至 $$M_W$$）；W 才完成最终释放。对论文分析的 Transformer 配置，$$M_W<M_B$$，所以尽早执行 B 即使暂不执行 W，也能降低在途 activation 压力。
 
 但“较小”不是“免费”。如果把大量 W 一直堆到尾部，`(X,G_Y)` 或等价缓存会积累起来。调度器必须同时数清 waiting-for-B 与 waiting-for-W 两类对象，而不能在 B 完成时就把整份 activation memory 记为零。
 
@@ -202,11 +202,11 @@ T_W<T_F<T_B,
 T_B+T_W\approx 2T_F
 $$
 
-真实时间还会受 attention backend、TP/CP collective、MoE routing、recomputation、kernel fusion 和 shape 影响。因此不能把理想等时图直接硬编码成 production schedule：一个在 `F=B=W` 下严丝合缝的排列，遇到 $T_W$ 只有半个 slot、B 又包含暴露通信时，仍会留下碎片化空洞，甚至让某个 W 反过来阻塞即将就绪的 B。
+真实时间还会受 attention backend、TP/CP collective、MoE routing、recomputation、kernel fusion 和 shape 影响。因此不能把理想等时图直接硬编码成 production schedule：一个在 `F=B=W` 下严丝合缝的排列，遇到 $$T_W$$ 只有半个 slot、B 又包含暴露通信时，仍会留下碎片化空洞，甚至让某个 W 反过来阻塞即将就绪的 B。
 
 ## Bubble 应该怎样计量
 
-令 $m$ 为 micro-batch 数，记 stage $i$ 上首个节点启动时间为 $S_i$、最晚节点结束时间为 $E_i$。原论文把一次 schedule 的 `cost` 定义为**所有 stages 中最长的单 stage 自身执行跨度** $\operatorname{cost}=\max_i(E_i-S_i)$，并用下式衡量 bubble rate：
+令 $$m$$ 为 micro-batch 数，记 stage $$i$$ 上首个节点启动时间为 $$S_i$$、最晚节点结束时间为 $$E_i$$。原论文把一次 schedule 的 `cost` 定义为**所有 stages 中最长的单 stage 自身执行跨度** $$\operatorname{cost}=\max_i(E_i-S_i)$$，并用下式衡量 bubble rate：
 
 $$
 r_{\mathrm{bubble}}
@@ -220,8 +220,8 @@ $$
 
 这里必须分清两种跨度：
 
-- **单 stage 自身跨度 $\max_i(E_i-S_i)$**：决定连续多个 iterations 无全局垂直 barrier 拼接（即借助后文 optimizer post-validation 把平行四边形首尾相接）时的**稳态每步周期**；
-- **单步全局墙钟跨度 $\max_i E_i - \min_i S_i$**：如果每步尾部保留全局同步 optimizer barrier，那么早结束的 stage 必须等最晚结束的 stage，单步耗时就会按全局墙钟跨度计算。
+- **单 stage 自身跨度 $$\max_i(E_i-S_i)$$**：决定连续多个 iterations 无全局垂直 barrier 拼接（即借助后文 optimizer post-validation 把平行四边形首尾相接）时的**稳态每步周期**；
+- **单步全局墙钟跨度 $$\max_i E_i - \min_i S_i$$**：如果每步尾部保留全局同步 optimizer barrier，那么早结束的 stage 必须等最晚结束的 stage，单步耗时就会按全局墙钟跨度计算。
 
 上述理想公式还隐含“通信能被计算完全覆盖”的下界；现实 trace 应进一步区分：
 
@@ -237,7 +237,7 @@ $$
 
 原论文首先给出手工方案 **ZB-H1**。它大体保留 1F1B 的结构，却让各 stage 完成 B 后立即向上游发送输入梯度，把无跨 stage 依赖的 W 延后去填补空闲槽。
 
-论文的理想模型给出：
+论文的理想模型（在 micro-batch 数满足 $$m \ge p$$ 的充分填充前提下）给出：
 
 $$
 \mathrm{Bubble}_{\mathrm{1F1B}}
@@ -249,7 +249,7 @@ $$
 =(p-1)(T_F+T_B-T_W)
 $$
 
-在 $T_F=T_B=T_W$ 时，ZB-H1 的 bubble 恰好降为普通 1F1B 的三分之一，而峰值激活显存上界仍与 1F1B 相同（约 $pM_B$）。以 $p=4, m=8, T_F=T_B=T_W=1$ 为例（每格为 1 单位时间，理想有效计算为 $8\times 3=24$ 格），对比 1F1B（把 B、W 绑定连续执行）与 ZB-H1 的严格依赖时间轴：
+在 $$T_F=T_B=T_W$$ 时，ZB-H1 的 bubble 恰好降为普通 1F1B 的三分之一，而峰值激活显存上界仍与 1F1B 相同（约 $$pM_B$$）。以 $$p=4, m=8, T_F=T_B=T_W=1$$ 为例（每格为 1 单位时间，理想有效计算为 $$8\times 3=24$$ 格），对比 1F1B（把 B、W 绑定连续执行）与 ZB-H1 的严格依赖时间轴：
 
 ```text
 1F1B  (p=4, m=8; ideal=24, max_span=33, bubble=9, rate=27.3%, peak<=4*M_B)
@@ -269,7 +269,7 @@ S3: .. .. .. F0 B0 F1 B1 F2 B2 F3 B3 W0 F4 B4 W1 F5 B5 W2 F6 B6 W3 F7 B7 W4 W5 W
 
 ## ZB-H2：用更多在途 Activation 换理想零气泡
 
-第二个手工方案 **ZB-H2** 更进一步：在 warmup 阶段注入更多 F（第 $i$ 级最多注入 $2(p-i)-1$ 个 F），直接填满首个 B 到达前的全部空洞，并把更多 W 推向尾部，使整体时间线变成规整的**平行四边形**：
+第二个手工方案 **ZB-H2** 更进一步：在 warmup 阶段注入更多 F（第 $$i$$ 级最多注入 $$2(p-i)-1$$ 个 F），直接填满首个 B 到达前的全部空洞，并把更多 W 推向尾部，使整体时间线变成规整的**平行四边形**：
 
 ```text
 ZB-H2 (p=4, m=8; ideal=24, every stage span=24 -> internal bubble=0, peak<=7*M_B)
@@ -279,7 +279,7 @@ S2: .. .. F0 F1 F2 B0 F3 B1 F4 B2 F5 B3 F6 B4 W0 F7 B5 W1 B6 W2 B7 W3 W4 W5 W6 W
 S3: .. .. .. F0 B0 F1 B1 F2 B2 F3 B3 F4 B4 F5 B5 F6 B6 W0 F7 B7 W1 W2 W3 W4 W5 W6 W7
 ```
 
-论文给出的理想气泡（按单 stage 自身跨度 $\max_i(E_i-S_i)$ 计算）为：
+论文给出的理想气泡（在 $$m \ge 2p-1$$ 且按单 stage 自身跨度 $$\max_i(E_i-S_i)$$ 计算时）为：
 
 $$
 \mathrm{Bubble}_{\mathrm{H2}}
@@ -288,9 +288,9 @@ $$
 
 观察这张平行四边形时间轴，能同时看透三个核心事实：
 
-1. **为什么需要跨步拼接才能实现真零气泡**：图中每个 stage 自身都连续跑满 24 格、内部零气泡，但起始与结束呈阶梯错开（S0 跑 `0..24`，S3 跑 `3..27`）。只有借助后文的 optimizer post-validation 去掉全局垂直 barrier，让下一轮 $k+1$ 在第 24 拍立刻从 S0 接上，才能在多步稳态中真正消掉尾部的 3 格斜边空隙；
-2. **显存代价近乎翻倍**：Stage 0 在首个 `B0` 到达前同时压入了 $2p-1=7$ 个前向，理想峰值激活显存升至 $(2p-1)M_B$（而 1F1B/ZB-H1 为 $pM_B$）。显存越宽松，调度器越能提前排入 F 提供就绪工作；显存吃紧时，F 会被准入上限拦住，bubble 又会回来；
-3. **等时假设之外仍有残余气泡**：前面看到真实 Transformer 往往满足 $T_W<T_F<T_B$，此时 $T_F+T_B-2T_W=(T_F-T_W)+(T_B-T_W)>0$（例如 $T_F=1.0, T_B=1.2, T_W=0.8$ 时，气泡仍大幅低于 1F1B，但已非字面上的 0）。因此论文仅把 H1/H2 作为原理基线，真实配置交由自动调度器按实测耗时搜索生成。
+1. **为什么需要跨步拼接才能实现真零气泡**：图中每个 stage 自身都连续跑满 24 格、内部零气泡，但起始与结束呈阶梯错开（S0 跑 `0..24`，S3 跑 `3..27`）。只有借助后文的 optimizer post-validation 去掉全局垂直 barrier，让下一轮 $$k+1$$ 在第 24 拍立刻从 S0 接上，才能在多步稳态中真正消掉尾部的 3 格斜边空隙；
+2. **显存代价近乎翻倍**：Stage 0 在首个 `B0` 到达前同时压入了 $$2p-1=7$$ 个前向，理想峰值激活显存升至 $$(2p-1)M_B$$（而 1F1B/ZB-H1 为 $$pM_B$$）。显存越宽松，调度器越能提前排入 F 提供就绪工作；显存吃紧时，F 会被准入上限拦住，bubble 又会回来；
+3. **等时假设之外仍有残余气泡**：前面看到真实 Transformer 往往满足 $$T_W<T_F<T_B$$，此时 $$T_F+T_B-2T_W=(T_F-T_W)+(T_B-T_W)>0$$（例如 $$T_F=1.0, T_B=1.2, T_W=0.8$$ 时，气泡仍大幅低于 1F1B，但已非字面上的 0）。因此论文仅把 H1/H2 作为原理基线，真实配置交由自动调度器按实测耗时搜索生成。
 
 ## 名称容易混淆：H1/H2、1p/2p 与 ZB-V
 
@@ -298,10 +298,10 @@ Zero-Bubble 的论文版本和官方仓库经历了命名演化，阅读资料�
 
 | 名称 | 含义 | 关键显存假设 |
 | --- | --- | --- |
-| ZB-H1 | 在等时假设下设计的手工 schedule | 与 1F1B 相近，峰值约 $pM_B$ |
-| ZB-H2 | 更激进的手工 schedule | 峰值约 $(2p-1)M_B$ |
-| ZB-1p / ZB1P | 自动搜索或官方实现中，以约 $pM_B$ 为上限的一类 schedule | 约 1× 基线 activation memory |
-| ZB-2p / ZB2P | 以约 $2pM_B$ 为上限的一类 schedule | 约 2×，通常更接近零 bubble |
+| ZB-H1 | 在等时假设下设计的手工 schedule | 与 1F1B 相近，峰值约 $$pM_B$$ |
+| ZB-H2 | 更激进的手工 schedule | 峰值约 $$(2p-1)M_B$$ |
+| ZB-1p / ZB1P | 自动搜索或官方实现中，以约 $$pM_B$$ 为上限的一类 schedule | 约 1× 基线 activation memory |
+| ZB-2p / ZB2P | 以约 $$2pM_B$$ 为上限的一类 schedule | 约 2×，通常更接近零 bubble |
 | ZB-V / ZBV | 每设备两个 chunks，逻辑 stage 走 V 形路径 | 理想条件下约 1× 基线 memory |
 
 不同版本资料的命名重心并不相同：arXiv 扩展版同时详细描述了手工 H1/H2、自动搜索 1p/2p 与 ZB-V；当前官方仓库则让 ZB1P、ZB2P、ZBV 并存，Quick Settings 还把 `--zero-bubble-v-schedule` 作为推荐入口之一。它们共享 B/W 拆分，但不是五个可以互换的别名，复现实验时必须同时固定论文/代码版本和具体 schedule 参数。
@@ -328,7 +328,7 @@ stage 数和 micro-batch 数决定 DAG 的规模；显存上限决定最多允�
 
 ## 把 Schedule Search 写成约束问题
 
-每个节点可用三元组 $(i,j,c)$ 标识：stage $i$、micro-batch $j$、pass 类型 $c\in\{F,B,W\}$。搜索变量是同一 stage 上节点的先后次序和结束时间。
+每个节点可用三元组 $$(i,j,c)$$ 标识：stage $$i$$、micro-batch $$j$$、pass 类型 $$c\in\{F,B,W\}$$。搜索变量是同一 stage 上节点的先后次序和结束时间。
 
 约束至少包括：
 
@@ -354,18 +354,18 @@ $$
 
 ### 任意时刻的显存上限
 
-按 $\Delta M_F$、$\Delta M_B$、$\Delta M_W$ 累加，任一前缀的 live memory 都不能超过 $M_{\mathrm{limit}}$。
+按 $$\Delta M_F$$、$$\Delta M_B$$、$$\Delta M_W$$ 累加，任一前缀的 live memory 都不能超过 $$M_{\mathrm{limit}}$$。
 
-优化目标是最小化所有 stage 中的最大自身执行跨度 $\max_i(E_i-S_i)$（当跨 iteration 无垂直 barrier 连续拼接时，它直接对应稳态每步周期；若每步尾部保留全局同步 flush，则单步墙钟时间受全局 makespan $\max_i E_i$ 约束）。原论文同时给出了整数线性规划（ILP，Integer Linear Programming）形式：规模适中时可用 ILP 校验启发式结果，大规模时则用启发式快速给出近优解或作为 ILP 初值。
+优化目标是最小化所有 stage 中的最大自身执行跨度 $$\max_i(E_i-S_i)$$（当跨 iteration 无垂直 barrier 连续拼接时，它直接对应稳态每步周期；若每步尾部保留全局同步 flush，则单步墙钟时间受全局 makespan $$\max_i E_i$$ 约束）。原论文同时给出了整数线性规划（ILP，Integer Linear Programming）形式：规模适中时可用 ILP 校验启发式结果，大规模时则用启发式快速给出近优解或作为 ILP 初值。
 
 ## Profile 不是只测一个 `backward()`
 
 自动搜索只有在 cost model 可信时才有意义。至少应分别 profile：
 
-- 每个 stage/chunk 的 $T_F$；
-- input-gradient 部分的 $T_B$；
-- weight-gradient 部分的 $T_W$；
-- forward activation 与 backward gradient 的 $T_{comm}$；
+- 每个 stage/chunk 的 $$T_F$$；
+- input-gradient 部分的 $$T_B$$；
+- weight-gradient 部分的 $$T_W$$；
+- forward activation 与 backward gradient 的 $$T_{comm}$$；
 - recomputation、TP/CP/EP collective 是否已经包含在某个 pass；
 - 不同 sequence length、micro-batch size、MoE token distribution 下的方差。
 
@@ -375,7 +375,7 @@ $$
 
 ## ZB-V：V 形映射怎样降低显存门槛
 
-ZB-H2/ZB-2p 可以用更多 in-flight F 接近零气泡，但 activation memory 代价很高。arXiv 扩展版提出 **ZB-V**：把模型均匀切为恰好 $2p$ 个 chunks，每个物理 worker 持有两个 chunks，逻辑模型先从 worker 0 走到 worker $p-1$，再反向走回 worker 0，形成 V 形放置。
+ZB-H2/ZB-2p 可以用更多 in-flight F 接近零气泡，但 activation memory 代价很高。arXiv 扩展版提出 **ZB-V**：把模型均匀切为恰好 $$2p$$ 个 chunks，每个物理 worker 持有两个 chunks，逻辑模型先从 worker 0 走到 worker $$p-1$$，再反向走回 worker 0，形成 V 形放置。
 
 例如 16 层、4 个 workers：
 
@@ -390,11 +390,11 @@ w0.first -> w1.first -> w2.first -> w3.first
          -> w3.second -> w2.second -> w1.second -> w0.second
 ```
 
-于是一个 micro-batch 的 forward 终点与 backward 起点都在 worker 0 附近，而不是让 backward 再从远端一路返回后，首个 worker 才能开始回收状态。论文在 $T_F=T_B=T_W$ 的理想条件下给出：ZB-V 可在峰值约 $pM_B$、也就是接近 1F1B 的 activation 预算下达到零 bubble。
+于是一个 micro-batch 的 forward 终点与 backward 起点都在 worker 0 附近，而不是让 backward 再从远端一路返回后，首个 worker 才能开始回收状态。论文在 $$T_F=T_B=T_W$$ 的理想条件下给出：ZB-V 可在峰值约 $$pM_B$$、也就是接近 1F1B 的 activation 预算下达到零 bubble。
 
 从网络与权重放置角度看，ZB-V 有两个鲜明特征：
 
-- **P2P 通信量恰好为 1F1B 的 2 倍**：前向路径先走 $p-1$ 跳（`w0→w1→…→w(p-1)`），在最底端 worker 内部直接本地衔接 `first→second`（0 跳通信），再折返 $p-1$ 跳回到 `w0`，合计 $2(p-1)$ 个跨卡边界（1F1B 为 $p-1$ 个）；
+- **P2P 通信量恰好为 1F1B 的 2 倍**：前向路径先走 $$p-1$$ 跳（`w0→w1→…→w(p-1)`），在最底端 worker 内部直接本地衔接 `first→second`（0 跳通信），再折返 $$p-1$$ 跳回到 `w0`，合计 $$2(p-1)$$ 个跨卡边界（1F1B 为 $$p-1$$ 个）；
 - **首尾权重同落 worker 0**：词表 embedding 与 LM head 都在 worker 0 上，tied weights 的梯度同步退化为本地共享，不再跨流水线通信；但相应地，worker 0 同时承受 embedding 与 loss 计算压力，通常需要通过首尾层数补偿来维持各卡均衡。
 
 此外当前实现仍要求模型层数能均匀拆成两个 virtual chunks，以便调度器按对称结构排布。
@@ -483,11 +483,11 @@ W 产生参数梯度后，Data Parallel 还需要 AllReduce 或 ReduceScatter。
 Activation Checkpointing 会丢弃一部分 forward 中间量，在 backward 时重算。B/W split 后，需要更精确地定义重算边界：
 
 - 为 B 重算出的 activation，W 是否也要用；
-- B 完成后保留 $X,G_Y$，还是 W 到来时再次重算；
+- B 完成后保留 $$X,G_Y$$，还是 W 到来时再次重算；
 - dropout、attention mask、MoE routing 和 FP8 state 能否确定性重建；
 - virtual chunks 之间的 saved tensors 由谁持有和释放。
 
-最朴素方案是在 B 期间完成必要重算，再把 W 所需的最小张量保存到 `M_W` 状态。若为了少存 $M_W$ 又在 W 前重算，就增加了新的 F-like 节点和依赖，原来的 cost model 已不再成立。
+最朴素方案是在 B 期间完成必要重算，再把 W 所需的最小张量保存到 `M_W` 状态。若为了少存 $$M_W$$ 又在 W 前重算，就增加了新的 F-like 节点和依赖，原来的 cost model 已不再成立。
 
 所以显存评估不能简单使用：
 
@@ -556,13 +556,13 @@ each stage validates its previous action against full global state
 
 以 AdamW 为例，一次 step 同时改变：
 
-- parameter $\theta$；
-- first moment $m$；
-- second moment $v$；
-- optimizer timestamp $t$；
+- parameter $$\theta$$；
+- first moment $$m$$；
+- second moment $$v$$；
+- optimizer timestamp $$t$$；
 - 可能还有 master weights、loss scale 和 scheduler state。
 
-原论文给出 AdamW 的 in-place arithmetic rollback：根据更新后的 $m_t,v_t,\theta_t,t$ 与本轮梯度 $g_t$ 逆推出更新前状态，避免额外保存完整历史副本。逆推 $m_{t-1},v_{t-1}$ 与 $\theta_{t-1}$ 时分别需要除以 $\beta_1$、$\beta_2$ 和 $1-\gamma\lambda$（其中 $\gamma$ 是学习率、$\lambda$ 是 weight decay），因此即使正向更新接受某些边界超参，代数逆公式成立仍要求 $\beta_1,\beta_2\ne 0$ 且 $1-\gamma\lambda\ne 0$。同时，浮点舍入、fused update、mixed-precision master state 或不同 kernel 次序都可能让回滚无法逐位无损恢复；这一技巧强依赖优化器的具体代数形式，上线前必须专门验证反复 rollback 后的数值稳定性与崩溃一致性。
+原论文给出 AdamW 的 in-place arithmetic rollback：根据更新后的 $$m_t,v_t,\theta_t,t$$ 与本轮梯度 $$g_t$$ 逆推出更新前状态，避免额外保存完整历史副本。逆推 $$m_{t-1},v_{t-1}$$ 与 $$\theta_{t-1}$$ 时分别需要除以 $$\beta_1$$、$$\beta_2$$ 和 $$1-\gamma\lambda$$（其中 $$\gamma$$ 是学习率、$$\lambda$$ 是 weight decay），因此即使正向更新接受某些边界超参，代数逆公式成立仍要求 $$\beta_1,\beta_2\ne 0$$ 且 $$1-\gamma\lambda\ne 0$$。同时，浮点舍入、fused update、mixed-precision master state 或不同 kernel 次序都可能让回滚无法逐位无损恢复；这一技巧强依赖优化器的具体代数形式，上线前必须专门验证反复 rollback 后的数值稳定性与崩溃一致性。
 
 工程上不应把它泛化为“所有 optimizer 都能回滚”。包含随机操作、非可逆量化、稀疏状态创建、外部 fused optimizer side effect 或参数异步 offload 的实现，可能无法仅靠逆公式恢复。更保守的实现可以保留 pre-step snapshot 或直接保留同步 barrier，以少量吞吐换取简单、可审计的提交语义。
 
@@ -584,7 +584,7 @@ optimizer state: not_started / provisional / validated / rolled_back
 
 1. 若 runtime 不支持版本化 speculative replay，`validation(i,k)` 必须先于本 stage 的首个 `F(i,*,k+1)`；
 2. 若允许 `F(k+1)` 读取 provisional 参数，每个节点和消息都必须携带版本，并在该版本被否决时连同全部 descendants 一起失效、重放；
-3. `B(k)` 不得读取已覆盖且无法恢复的 $\theta_{k+1}$，任意 B 都必须与对应 F 的精确参数版本匹配；
+3. `B(k)` 不得读取已覆盖且无法恢复的 $$\theta_{k+1}$$，任意 B 都必须与对应 F 的精确参数版本匹配；
 4. `optimizer(i,k)` 只能在本 stage（包括所有 virtual chunks）的全部 `W(k)`，以及该 stage 必需的 DP、tied-gradient reductions 完成后运行；
 5. checkpoint、global step、consumed tokens 只在 update 验证后提交；
 6. 任一 stage rollback 时，参数、optimizer、activation、通信结果和后继计算必须共同收敛到同一已验证版本。
@@ -593,7 +593,7 @@ optimizer state: not_started / provisional / validated / rolled_back
 
 ## Failure、Checkpoint 与恢复边界
 
-普通 1F1B-Flush 最自然的 checkpoint 点是 pipeline 已排空、optimizer 已完成之后。Zero-Bubble 若把 iteration $k$ 的尾部与 $k+1$ 的 warmup 重叠，就会出现 provisional optimizer state 和 in-flight micro-batches。
+普通 1F1B-Flush 最自然的 checkpoint 点是 pipeline 已排空、optimizer 已完成之后。Zero-Bubble 若把 iteration $$k$$ 的尾部与 $$k+1$$ 的 warmup 重叠，就会出现 provisional optimizer state 和 in-flight micro-batches。
 
 工程上默认可靠的 checkpoint 策略是**周期性制造明确的 drain point**：每隔若干 steps 暂停注入下一轮新的 F，等待当前迭代完成全部 W 与 post-validation 后，在所有 ranks 一致的已验证边界保存快照。
 
@@ -676,7 +676,7 @@ split execution: B -> GX_test, later W -> GW_test
 - provisional update 后、global validation 前进程崩溃；
 - rollback 或 redo 期间保存 checkpoint 的请求。
 
-验收目标不是“不报错”，而是所有 ranks 要么提交同一参数版本，要么共同回到可恢复边界，不能出现一部分 stage 已进入 $k+1$、另一部分仍停在 $k$。
+验收目标不是“不报错”，而是所有 ranks 要么提交同一参数版本，要么共同回到可恢复边界，不能出现一部分 stage 已进入 $$k+1$$、另一部分仍停在 $$k$$。
 
 ## 用事件 Trace 验证 DAG，而不是只看彩色 Timeline
 
@@ -739,7 +739,7 @@ Zero-Bubble 更适合：
 以下条件会让传统 1F1B 更有吸引力：
 
 - PP bubble 已被大量 micro-batches 摊得很小；
-- local micro-batch 太小，再增大 $m$ 会让 GEMM 利用率下降；
+- local micro-batch 太小，再增大 $$m$$ 会让 GEMM 利用率下降；
 - activation 显存已经极紧，目标实现又不支持合适的 V/offload 方案；
 - 使用的 fused/FP8/MoE backend 无法安全拆分 W；
 - 变长序列或专家负载导致 profile 高度不稳定；
@@ -772,11 +772,11 @@ W 只是不阻塞上游 B；它仍是本轮 gradient 的组成部分，必须在
 
 ### “B 完成就能释放这份 Micro-batch 的所有 Activation”
 
-B 后通常仍要保留 W 所需的输入和 output gradient，即 $M_W$ 状态。只有 W 完成后才能完全释放。
+B 后通常仍要保留 W 所需的输入和 output gradient，即 $$M_W$$ 状态。只有 W 完成后才能完全释放。
 
 ### “ZB-H2 的名字里有 Zero，所以现实里必然没有 Idle”
 
-H2 的零 bubble 结论依赖 $T_F=T_B=T_W$ 等理想条件。真实配置需要 profile-aware 搜索，通信和 stage imbalance 仍会产生空洞。
+H2 的零 bubble 结论依赖 $$T_F=T_B=T_W$$ 等理想条件。真实配置需要 profile-aware 搜索，通信和 stage imbalance 仍会产生空洞。
 
 ### “ZB-V 就是把 Virtual Pipeline Size 设为 2”
 

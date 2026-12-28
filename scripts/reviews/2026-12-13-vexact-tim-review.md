@@ -12,9 +12,9 @@
 ## 已执行 CPU 检查
 
 - `node scripts/reviews/vexact-tim-examples.mjs` 通过：
-  - 验证首轮权重未动但存在 `|delta| = 0.95` 尖刺时，`k3RecompMean === 0`（监控失明）而 `k3CorrSum > 0.3` 且零中心损失贡献偏移非零；
+  - 验证首轮权重未动但存在 $$\delta_t = -0.95$$ 尖刺时，`k3RecompMean === 0`（监控失明）而 `k3CorrSum > 0.3` 且零中心损失贡献偏移非零；
   - 验证 VeXact 对齐态（$$\delta_t = 0$$）下 Recomputation、Bypass 与 `TIS+SRS` 损失精确相等；
-  - 验证未饱和区间内 `TIS` 通过乘以 $$r_{\mathrm{corr}}$$ 精确还原采样分母代理目标（误差 `< 1e-5`），正向尖刺下有效封顶权重，高累积失配轨迹被序列门控准确拒绝。
+  - 验证正向单点尖刺场景（$$\delta_t = +0.95$$，$$r_{\mathrm{corr}} \approx 2.59 > \tau_{\mathrm{tok}} = 1.5$$）触发 Token 级 TIS 截断（`truncatedTokens === 1`）并显著压低损失尖峰，同时核验未饱和区间内 `TIS` 精确还原采样分母目标（误差 `< 1e-5`）以及高累积失配轨迹被序列门控准确拒绝。
 
 ## 未实测范围
 

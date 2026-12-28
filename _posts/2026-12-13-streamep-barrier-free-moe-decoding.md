@@ -81,7 +81,7 @@ $$
 
 - `attn_DP_rank` 在该 Token 的整个解码生命周期内恒定不变，确保它去远端 GPU 逛完一圈做完专家计算后，**永远能精准找回存放着自己 KV Cache 的老家 GPU**；
 - 若模型包含所有 Token 必经的**共享专家（Shared Experts）**，引擎会在本地算完 Attention 后紧接着以数据并行（DP）方式顺手算完共享专家，随后才向 Top-$$K$$ 路由专家异步发出 $$K$$ 份拷贝；
-- 由于 $$K$$ 个远端专家返回结果的时间先后不一，接收器会先把先回来的部分暂存在 Token Pool 中，**集齐全部 $$K$$ 份返回并完成加权合并后**，再将完整 Token 推入下一层的 Attention 微队列。
+- 由于 $$K$$ 个远端专家返回结果的时间先后不一，CPU 侧接收器（Receptor）只负责在 Token Pool 中跟踪元数据并在**集齐全部 $$K$$ 份返回后**将对应槽位推入下一层的 Attention 微队列，而实际的 Top-$$K$$ 隐状态加权合并（merge）则留在 GPU 侧进入下一层 Attention 阶段时统一执行，保持控制面与数据面彻底分离。
 
 ## 三、碎片整理调度器（Defragmenting Scheduler）：既要聚拢波峰，又要严防活锁
 
@@ -123,7 +123,6 @@ $$
 function compareEpParadigms({ microBatchTokens, computeMs, peerTransferMs }) {
   // peerTransferMs：同一个微批来自各对等节点的到达耗时数组（含机内快链路与跨机慢拖油瓶）
   const maxCommMs = Math.max(...peerTransferMs);
-  const medianCommMs = [...peerTransferMs].sort((a, b) => a - b)[Math.floor(peerTransferMs.length / 2)];
 
   // (a) 传统无重叠 Barrier EP：每层必须等最慢链路 maxCommMs 全部到齐后再算 computeMs
   const barrierStepMs = computeMs + maxCommMs;
@@ -133,8 +132,9 @@ function compareEpParadigms({ microBatchTokens, computeMs, peerTransferMs }) {
   const idealTboStepMs = Math.max(computeMs, maxCommMs);
   const idealTboThroughput = microBatchTokens / idealTboStepMs;
 
-  // (c) StreamEP 简化流式稳态：快链路到达即可启动计算，慢链路在计算与后续队列中异步吸收，
-  // 只要单卡平均注入链路耗时 (近似用均值表征无全局栅栏锁步) 与计算重叠，不再被单条离群慢边锁死全集群
+  // (c) StreamEP 理想流式上界模型：假设偶发单边慢链路抖动可在计算与微队列中异步吸收、
+  // 且跨机网络未进入持续总带宽饱和，用各边平均到达耗时近似无全局栅栏锁步下的等效注入间隔
+  // （现实多机集群仍受限于跨机总带宽与批次重整开销，下文实测最高为 1.7×）
   const meanCommMs = peerTransferMs.reduce((a, b) => a + b, 0) / peerTransferMs.length;
   const streamEffectiveStepMs = Math.max(computeMs, meanCommMs);
   const streamThroughput = microBatchTokens / streamEffectiveStepMs;
@@ -145,7 +145,7 @@ function compareEpParadigms({ microBatchTokens, computeMs, peerTransferMs }) {
     streamThroughput: Number(streamThroughput.toFixed(2)),
     idealTboGainOverBarrier: Number((idealTboThroughput / barrierThroughput).toFixed(2)),
     streamGainOverBarrier: Number((streamThroughput / barrierThroughput).toFixed(2)),
-    medianCommMs,
+    meanCommMs: Number(meanCommMs.toFixed(4)),
     maxCommMs,
   };
 }
@@ -219,7 +219,7 @@ function simulateHighLoadWave(policy, steps = 10) {
     drainHistory.pop();
     drainHistory.unshift(drainedNow);
 
-    // 算完的 token 推进到下一阶段（假设 85% 快链路当步到达，15% 慢链路留在原处下一步到，简化为整批入下一阶并留小尾测试聚拢）
+    // 初始态中 stage 3 (18) 与 stage 4 (28) 已模拟一次快慢链路分裂，后续每步整批推进到下一阶段
     if (chosen + 1 < totalStages) {
       queues[chosen + 1] += executed;
     } else {
@@ -237,10 +237,11 @@ const paradigmComparison = compareEpParadigms({
   peerTransferMs: [1.2, 1.5, 2.0, 2.4, 2.8, 3.1, 3.5, 12.0], // 单条 12 ms 跨机慢链路拖死集合栅栏
 });
 const flfsSim = simulateHighLoadWave('FLFS', 10);
+const mtfsSim = simulateHighLoadWave('MTFS', 10);
 const defragSim = simulateHighLoadWave('DEFRAG', 10);
 ```
 
-算例清晰展示了两件事：第一，当 8 条通信边里有 1 条 12 ms 的跨机拖油瓶而计算只需 4 ms 时，Barrier EP 被拖到 16 ms（`8 tok/ms`），哪怕理想 TBO 也突破不了 12 ms 的栅栏上限（`10.67 tok/ms`，仅 `1.33×`），而消除了全局锁步后吞吐可跃升至 `32 tok/ms`；第二，在每步都有新请求进入第 0 层的高压流下，`FLFS` 一直在浅层原地打转，10 步内深层主波峰完成输出数为 **0**（典型活锁），而 `DEFRAG` 借助近期排空记忆稳稳把 `18 + 28 = 46` 个主波峰 Token 合流推过终点！
+算例清晰展示了两件事：第一，当 8 条通信边里有 1 条 12 ms 的跨机拖油瓶而计算只需 4 ms 时，Barrier EP 被拖到 16 ms（`8 tok/ms`），哪怕理想 TBO 也突破不了 12 ms 的栅栏上限（`10.67 tok/ms`，仅 `1.33×`）；而在“偶发慢边抖动被异步吸收、非持续总带宽饱和”的理想流式上界模型下，按 8 边均值 `3.5625 ms` 估算的稳态吞吐可达 `32 tok/ms`（`4.0×`，实际多机集群仍受跨机总带宽与批次重整开销制约，下文实测最高为 `1.7×`）。第二，在每步都有 2 个新请求进入第 0 层的高压流下，三套策略在 10 步内高下立判：`FLFS` 始终被第 0 层新请求锁死在浅层原地打转，深层主波峰完成数为 **0**（平均批大小仅 `2.4`，典型活锁）；`MTFS` 第 0 步贪心直接推走 stage 4 的 `28` 个 Token，把 stage 3 的 `18` 个分片甩在身后形成孤儿碎片，10 步内仅完成 **`28`** 个 Token（平均批大小 `22`，收尾分裂出两段 18 Token 残波）；而 `DEFRAG` 在第 0 步先凭借下游队列 `Q[4] = 28` 的前瞻加分把 stage 3（`18`）并入 stage 4（`28`），将 `18 + 28 = 46` 个主波峰 Token 合流推过终点（平均批大小 `24.6`），随后在第 7–9 步再借助近期排空记忆 `D_i`（stage 1 刚排空 `16` 个 Token）拉高第 0 层前瞻得分，把新入场请求顺势聚拢进 stage 2 的推进波峰（`16 + 6 = 22`）！
 
 ## 五、实测收益与适用边界
 

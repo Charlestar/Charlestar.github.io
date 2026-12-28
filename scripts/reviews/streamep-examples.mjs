@@ -23,7 +23,7 @@ const evaluate = expr => JSON.parse(new Script(`JSON.stringify(${expr})`).runInC
 
 // 1. Verify TBO bound Eq. (1): when M_max = 12 ms and C = 4 ms (75% comm share),
 // Barrier EP = 128 / 16 = 8 tok/ms; Ideal TBO <= 128 / 12 = 10.67 tok/ms (1 + C/M = 1.33x);
-// StreamEP steady-state model reaches 128 / max(4, 3.5625) = 32 tok/ms (4.0x).
+// Idealized StreamEP jitter-absorbed upper-bound model reaches 128 / max(4, 3.5625) = 32 tok/ms (4.0x).
 const cmp = evaluate('paradigmComparison');
 assert.deepEqual(cmp, {
   barrierThroughput: 8,
@@ -31,7 +31,7 @@ assert.deepEqual(cmp, {
   streamThroughput: 32,
   idealTboGainOverBarrier: 1.33,
   streamGainOverBarrier: 4,
-  medianCommMs: 2.8,
+  meanCommMs: 3.5625,
   maxCommMs: 12,
 });
 
@@ -42,18 +42,31 @@ for (const [C, M] of [[4, 12], [5, 5], [10, 2], [2, 18]]) {
   assert.ok(Math.abs(res.idealTboGainOverBarrier - Number(expectedTboGain.toFixed(2))) <= 0.01);
 }
 
-// 2. Verify FLFS livelock vs Algorithm 1 Defragmenting Scheduler forward progress & consolidation.
+// 2. Verify FLFS livelock, MTFS orphan fragmentation, and Algorithm 1 Defragmenting Scheduler consolidation.
 const flfs = evaluate('flfsSim');
+const mtfs = evaluate('mtfsSim');
 const defrag = evaluate('defragSim');
 
 // Under continuous stage-0 arrivals, FLFS perpetually serves shallow stages and completes 0 deep tokens!
 assert.equal(flfs.completedTokens, 0, 'FLFS must exhibit livelock when new tokens arrive every step at stage 0');
+assert.equal(flfs.meanBatchSize, 2.4);
 
-// Algorithm 1 Defragmenting Scheduler consolidates the stage-3 (18) + stage-4 (28) wave = 46 tokens to completion!
-assert.ok(
-  defrag.completedTokens >= 46,
-  `Expected DEFRAG to coalesce and complete >= 46 frontier-wave tokens, got ${defrag.completedTokens}`,
-);
+// MTFS greedily pushes stage 4 (28) first and leaves stage 3 (18) orphaned behind, completing only 28 tokens.
+assert.deepEqual(mtfs, {
+  policy: 'MTFS',
+  completedTokens: 28,
+  meanBatchSize: 22,
+  remainingQueues: [6, 0, 0, 0, 18, 18, 0, 0],
+});
+
+// Algorithm 1 Defragmenting Scheduler uses Q[4] lookahead at step 0 to coalesce stage-3 (18) + stage-4 (28) = 46 tokens
+// to completion, then uses drained history D_i at steps 7-9 to pull new stage-0 arrivals into stage 2 (16 + 6 = 22).
+assert.deepEqual(defrag, {
+  policy: 'DEFRAG',
+  completedTokens: 46,
+  meanBatchSize: 24.6,
+  remainingQueues: [2, 0, 22, 0, 0, 0, 0, 0],
+});
 
 // 3. Verify the crucial role of recently drained history D_i in Algorithm 1:
 // Suppose stage 4 was JUST drained (36 tokens 1 step ago, so queues[4] == 0 right now, D_1[4] == 36),
@@ -77,5 +90,6 @@ assert.equal(historyEffect.defragWithHistory, 3, 'With drained history D_i, DEFR
 
 console.log(
   `StreamEP examples passed: TBO Eq. (1) ceiling (1.33x at 75% comm share), FLFS livelock (0 completed) vs `
-  + `DEFRAG wave completion (${defrag.completedTokens} tokens), and drained-history consolidation verified. CPU reference only.`,
+  + `MTFS fragmentation (${mtfs.completedTokens} completed) vs DEFRAG wave completion (${defrag.completedTokens} tokens), `
+  + 'and drained-history consolidation verified. CPU reference only.',
 );

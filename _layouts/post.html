@@ -14,7 +14,8 @@ layout: default
       {% if page.tags %}
       <div class="tag-row" aria-label="文章标签">
         {% for tag in page.tags limit: 4 %}
-        <a class="tag-chip" href="{{ '/tags/' | relative_url }}#{{ tag | url_encode }}">{{ tag }}</a>
+        {% assign tag_anchor = tag | normalize_whitespace | replace: ' ', '-' %}
+        <a class="tag-chip" href="{{ '/tags/' | relative_url }}#{{ tag_anchor | url_encode }}">{{ tag }}</a>
         {% endfor %}
       </div>
       {% endif %}
@@ -110,12 +111,13 @@ layout: default
 
       {% if page.tags and page.tags.size > 0 %}
         {% assign primary_tag = page.tags | first %}
+        {% assign primary_tag_anchor = primary_tag | normalize_whitespace | replace: ' ', '-' %}
         {% assign related_posts = site.tags[primary_tag] %}
         {% if related_posts.size > 1 %}
         <section class="related-section">
           <div class="section-heading compact-heading">
             <div><p class="eyebrow">Keep exploring</p><h2>继续阅读</h2></div>
-            <a href="{{ '/tags/' | relative_url }}#{{ primary_tag | url_encode }}">更多 {{ primary_tag }} →</a>
+            <a href="{{ '/tags/' | relative_url }}#{{ primary_tag_anchor | url_encode }}">更多 {{ primary_tag }} →</a>
           </div>
           <div class="related-grid">
             {% assign shown = 0 %}

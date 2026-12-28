@@ -292,7 +292,7 @@ D load:               R1 ─ R2 ─ R3 ─ R4
 D forward:                 L1 ─ L2 ─ L3 ─ L4
 ```
 
-D 在进入 attention layer $i$ 前只等待第 $i$ 层 KV load 完成，而不是一开始等待所有层。vLLM connector base 因此包含 start load、wait for layer load、save KV layer 与 wait for save 一类生命周期点。
+D 在进入 attention layer $$i$$ 前只等待第 $$i$$ 层 KV load 完成，而不是一开始等待所有层。vLLM connector base 因此包含 start load、wait for layer load、save KV layer 与 wait for save 一类生命周期点。
 
 可隐藏程度取决于：
 
@@ -386,7 +386,7 @@ TTL 太短，慢传输或排队中的正常请求会被提前回收；TTL 太长
 
 租约过期并不意味着可以立刻把物理内存分配给下一条请求：系统必须先阻止新传输、使旧描述符失效，再按 backend 契约等待或中止在途访问，直到确认 NIC 与 GPU 均不再读写该段地址，才能安全复用；若无法确认在途 DMA 已结束，则应先隔离该 buffer。尤其当整个 KV arena 共享同一份长期内存注册时，删除单条请求的目录项并不会自动撤销远端已持有的 DMA 访问权限。
 
-因此，generation/epoch 机制同样不可缺少：完成回执应携带请求/传输 epoch 或唯一 ownership token，防止迟到的旧完成消息误释放新 owner 的 block；同时要清醒地看到，epoch 校验拦截的是控制面消息，无法阻断已经发出的硬件 DMA。[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback)在驱动层要求撤销映射时妥善处理尚未完成的 DMA，正是这条生命周期安全边界的底层依据。
+因此，generation/epoch 机制同样不可缺少：完成回执应携带请求/传输 epoch 或唯一 ownership token，防止迟到的旧完成消息误释放新 owner 的 block；同时要清醒地看到，epoch 校验拦截的是控制面消息，无法阻断已经发出的硬件 DMA（关于异步 RDMA 在途写引发的分布式 Use-After-Free 与延迟释放协议，可参见本系列 [分离式推理跨请求隔离]({% post_url 2026-12-08-disaggregated-kv-cache-isolation-deferred-release %})）。[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback)在驱动层要求撤销映射时妥善处理尚未完成的 DMA，正是这条生命周期安全边界的底层依据。
 
 ## 动态扩缩容首先是 Metadata Cache 问题
 
@@ -468,7 +468,7 @@ vllm serve <model> \
 - scheduler/router 能把 P 端 transfer parameters 带给正确 D 请求；
 - prefix cache、chunked prefill、CUDA Graph、quantization 等组合在兼容矩阵内。
 
-例如，较新版本的 [vLLM NixlConnector 兼容矩阵](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/)已经支持在非混合内存分配器（HMA）配置下，当 P 端 block size 小于 D 端时自动重映射 block IDs；而 `LBHNC` 与 `LBNHC` 两种不同轴顺序布局之间的转换，则需要显式开启实验性参数 `enable_permute_local_kv`（同样不支持 HMA）。但这类转换属于特定版本的受限特性，不能推广到旧版、其他 connector 或任意 P/D 组合。部署时仍应锁定版本，通过 compatibility handshake 校验模型结构、attention backend、KV dtype 与 transfer mode 等必需匹配项，并实测布局/分片转换后的 logits 一致性。
+例如，较新版本的 [vLLM NixlConnector 兼容矩阵](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/)已经支持在非混合内存分配器（HMA）配置下，于 **pull 模式（`NixlPullConnector`）**中当 P 端 block size 小于 D 端时自动重映射 block IDs（push 模式 `NixlPushConnector` 仍要求两端 block size 一致）；而 `LBHNC` 与 `LBNHC`（轴顺序分别为 Layer / Block / Head / Token-N / Channel-C 与 Layer / Block / Token-N / Head / Channel-C，对应旧称 `HND` / `NHD` 布局）之间的转换，则需要显式开启实验性参数 `enable_permute_local_kv`（同样不支持 HMA）。但这类转换属于特定版本的受限特性，不能推广到旧版、其他 connector 或任意 P/D 组合。部署时仍应锁定版本，通过 compatibility handshake 校验模型结构、attention backend、KV dtype 与 transfer mode 等必需匹配项，并实测布局/分片转换后的 logits 一致性。
 
 启动日志至少要打印 connector、backend、agent identity、registered bytes 和 peer discovery。仅看到 HTTP 服务可用，不能证明数据面已经走预期路径。
 
@@ -518,13 +518,13 @@ $$
 
 高 `post` latency 会阻塞 scheduler/worker thread，即使网络带宽很高也会影响每步执行；高 `xfer` latency 则可能来自 payload、网络拥塞、路径或远端 memory。
 
-单笔传输 $j$ 的 payload 速率为：
+单笔传输 $$j$$ 的 payload 速率为：
 
 $$
 b_j=\frac{B_j}{T_{xfer,j}},\qquad T_{xfer,j}>0
 $$
 
-其中 $B_j$ 为该笔成功传输的有效 KV bytes，不包含协议头或重试流量。评估系统容量则使用统一 wall-clock 窗口 $(t_a,t_b]$，$t_b>t_a$：
+其中 $$B_j$$ 为该笔成功传输的有效 KV bytes，不包含协议头或重试流量。评估系统容量则使用统一 wall-clock 窗口 $$(t_a,t_b]$$，$$t_b>t_a$$：
 
 $$
 G_{payload}=\frac{B_{successful}((t_a,t_b])}{t_b-t_a}
@@ -532,7 +532,7 @@ $$
 
 这里采用**成功完成计数口径**：分子只累计窗口内报告成功的逻辑 payload，每笔恰好计一次；跨窗口传输归入其完成的窗口。实际测量时应在稳态下取足够长的窗口，或对固定压测从首次提交计时到最后完成并排空，避免短窗口被边界在途请求放大。若需要瞬时 NIC 利用率，应另看链路 byte counter，并把协议头、重传与有效载荷区分开。
 
-之所以不能把各笔传输耗时直接相加当作分母，用一个并发例子就能看清：假设两笔 1 GB 的传输同时发起，且都在 1 s 后完成。按统一 wall-clock 窗口计算，系统在 1 s 内共交付 2 GB 有效载荷，聚合 goodput 为 $2\text{ GB/s}$；但如果把分母写成 $\sum_j T_{xfer,j}=2\text{ s}$，重叠的 1 秒就被重复累加，算出的 $1\text{ GB/s}$ 只是按耗时加权的单笔平均速率，不能代表系统并发吞吐。只有在所有成功传输完全串行、首尾无重叠也无间隙时，两种算法才会重合。
+之所以不能把各笔传输耗时直接相加当作分母，用一个并发例子就能看清：假设两笔 1 GB 的传输同时发起，且都在 1 s 后完成。按统一 wall-clock 窗口计算，系统在 1 s 内共交付 2 GB 有效载荷，聚合 goodput 为 $$2\text{ GB/s}$$；但如果把分母写成 $$\sum_j T_{xfer,j}=2\text{ s}$$，重叠的 1 秒就被重复累加，算出的 $$1\text{ GB/s}$$ 只是按耗时加权的单笔平均速率，不能代表系统并发吞吐。只有在所有成功传输完全串行、首尾无重叠也无间隙时，两种算法才会重合。
 
 以及真正进入关键路径的：
 
@@ -540,7 +540,7 @@ $$
 T_{visible}=T_{request\ waits\ for\ KV}
 $$
 
-若 $T_{xfer}=20\text{ ms}$，但其中 18 ms 与计算重叠，用户感知的代价只有约 2 ms；反过来，传输峰值很高但 D 每层都等尾部 shard，visible latency 仍会很差。
+若 $$T_{xfer}=20\text{ ms}$$，但其中 18 ms 与计算重叠，用户感知的代价只有约 2 ms；反过来，传输峰值很高但 D 每层都等尾部 shard，visible latency 仍会很差。
 
 ## 需要长期观察的指标
 
@@ -612,7 +612,7 @@ NIXL 与 KV Connector 补上了分离式推理中最容易被一根箭头掩盖�
 
 系统正确性的核心不是“bytes 最终到达”，而是两端对这些 bytes 的身份、布局和生命周期达成一致：P 在远端读完前不能释放源 block，D 在所有必要数据完成前不能让 attention 读取，故障、取消和扩缩容必须让 lease、metadata 与 block owner 一起收敛。
 
-沿着前一篇 Mooncake 的视角看，Store 和 scheduler 决定哪些 KV 值得保存、放在哪里，Connector 决定推理引擎何时加载或保存它们，NIXL 决定选中的数据怎样跨 HBM、DRAM 和存储高效移动。把这三层分开，才能替换 backend 而不重写 serving 语义，也能在性能下降时准确定位是缓存策略、Connector 状态机还是底层路径的问题。
+沿着前一篇 [Mooncake]({% post_url 2026-07-02-mooncake-kv-cache-centric-disaggregated-serving %}) 的视角看，Store 和 scheduler 决定哪些 KV 值得保存、放在哪里，Connector 决定推理引擎何时加载或保存它们，NIXL 决定选中的数据怎样跨 HBM、DRAM 和存储高效移动。把这三层分开，才能替换 backend 而不重写 serving 语义，也能在性能下降时准确定位是缓存策略、Connector 状态机还是底层路径的问题。
 
 ## 参考资料
 

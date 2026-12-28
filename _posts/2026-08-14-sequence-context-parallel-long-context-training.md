@@ -32,7 +32,7 @@ $$
 X\in\mathbb{R}^{S\times B\times H}
 $$
 
-其中 $S$ 是 sequence length，$B$ 是 micro-batch size，$H$ 是 hidden size。若使用 $p$ 张卡沿 sequence 分片，每张卡理想上只保存：
+其中 $$S$$ 是 sequence length，$$B$$ 是 micro-batch size，$$H$$ 是 hidden size。若使用 $$p$$ 张卡沿 sequence 分片，每张卡理想上只保存：
 
 $$
 X_r\in\mathbb{R}^{(S/p)\times B\times H}
@@ -50,7 +50,7 @@ $$
 M_{X_r}\approx\frac{M_X}{p}
 $$
 
-但这个除以 $p$ 只有在 tensor 整个生命周期都保持分片时才成立。若下一层立刻 AllGather 回完整 $S$，峰值显存仍可能出现完整 activation；若 Attention 还 materialize 大型临时 tensor，真正峰值也不只由 block input 决定。
+但这个除以 $$p$$ 只有在 tensor 整个生命周期都保持分片时才成立。若下一层立刻 AllGather 回完整 $$S$$，峰值显存仍可能出现完整 activation；若 Attention 还 materialize 大型临时 tensor，真正峰值也不只由 block input 决定。
 
 ## 为什么 Tensor Parallel 仍会复制大量 Activation
 
@@ -66,7 +66,7 @@ replicated residual X
   → replicated [S,B,H] on every rank
 ```
 
-AllReduce 后，每个 TP rank 都持有相同的完整 residual。LayerNorm、dropout 和 residual add 虽然计算量不大，却让 $S\times B\times H$ activation 在 TP group 内复制 $p_{TP}$ 份。
+AllReduce 后，每个 TP rank 都持有相同的完整 residual。LayerNorm、dropout 和 residual add 虽然计算量不大，却让 $$S\times B\times H$$ activation 在 TP group 内复制 $$p_{TP}$$ 份。
 
 TP 已经切开 parameters 和大 GEMM，并不等于所有 activations 都自然分片。Sequence Parallel 正是针对这段 replicated 区域。
 
@@ -97,7 +97,7 @@ row-parallel partial outputs
 
 这段区域里的操作必须对 token 独立：
 
-- LayerNorm 通常沿 hidden dimension 归一化，每个 token 可独立计算（注意 LayerNorm 自身的缩放/偏置参数仍在 TP 组内复制，各卡仅基于本地 $S/p$ 个 token 计算局部参数梯度，反向后需在 TP 组内做一次极小体积 $O(H)$ 的 AllReduce 同步）；
+- LayerNorm 通常沿 hidden dimension 归一化，每个 token 可独立计算（注意 LayerNorm 自身的缩放/偏置参数仍在 TP 组内复制，各卡仅基于本地 $$S/p$$ 个 token 计算局部参数梯度，反向后需在 TP 组内做一次极小体积 $$O(H)$$ 的 AllReduce 同步）；
 - elementwise activation、bias、dropout 可对本地 tokens 执行；
 - residual add 只要两侧使用相同 token shard，也可本地完成；
 - token-wise MLP 的非线性本身不需要看其他 tokens。
@@ -106,7 +106,7 @@ row-parallel partial outputs
 
 ## SP 的 Forward 与 Backward Placement
 
-设 TP size 为 $p$，SP 与 TP 使用同一个 process group。一个简化 block 的 Forward placement 是：
+设 TP size 为 $$p$$，SP 与 TP 使用同一个 process group。一个简化 block 的 Forward placement 是：
 
 ```text
 X: sequence-sharded
@@ -131,7 +131,7 @@ Backward 按相反方向恢复 tensor placement：Forward 的 AllGather 把各�
 
 ## SP 为什么没有解决长上下文 Attention
 
-Self-Attention 对每个 Query token $i$ 需要读取所有允许位置的 Key/Value：
+Self-Attention 对每个 Query token $$i$$ 需要读取所有允许位置的 Key/Value：
 
 $$
 O_i
@@ -142,7 +142,7 @@ O_i
 \right)V
 $$
 
-其中 $d_h$ 是单个 attention head 的维度（head dimension），$M_i$ 是该位置对应的 attention mask 偏置（合法位置为 $0$，被遮蔽位置为 $-\infty$）。即使 rank $r$ 只负责一段 $Q_r$，它仍需要全局 $K,V$ 才能得到精确结果。普通 SP 在 Attention 前把所需 sequence 数据聚合回来，然后仍按 TP heads/features 计算；它只是让 Attention 之外的一段 activation 生命周期被分片。
+其中 $$d_h$$ 是单个 attention head 的维度（head dimension），$$M_i$$ 是该位置对应的 attention mask 偏置（合法位置为 $$0$$，被遮蔽位置为 $$-\infty$$）。即使 rank $$r$$ 只负责一段 $$Q_r$$，它仍需要全局 $$K,V$$ 才能得到精确结果。普通 SP 在 Attention 前把所需 sequence 数据聚合回来，然后仍按 TP heads/features 计算；它只是让 Attention 之外的一段 activation 生命周期被分片。
 
 所以 SP 主要解决“TP ranks 为什么重复保存 token-local activation”，并没有让单个 Attention head 的上下文天然跨设备扩展。真正把 Attention 的 sequence 也切开的，是 Context Parallel 或 Ring Attention 一类算法。
 
@@ -172,7 +172,7 @@ local Q_r, K_r, V_r
 
 ## P2P Ring：让 KV Blocks 依次经过每个 Query Shard
 
-Ring-style CP 固定本地 $Q_r$，把 $K,V$ blocks 沿环传递。每收到一块，就计算本地 Query 对该块的 attention contribution，同时发送上一块、接收下一块：
+Ring-style CP 固定本地 $$Q_r$$，把 $$K,V$$ blocks 沿环传递。每收到一块，就计算本地 Query 对该块的 attention contribution，同时发送上一块、接收下一块：
 
 ```text
 step 0: Q_r × local KV_r
@@ -181,7 +181,7 @@ step 2: Q_r × KV_(r-2)
 ...
 ```
 
-不能分别对每个 KV block 做 Softmax 后再把 outputs 相加，因为 Softmax denominator 是全局的。Blockwise exact attention 要维护 online statistics。若第 $j$ 块得到 local maximum $m_j$、exponential sum $l_j$ 和未归一化 weighted value $u_j$，合并到 running state 时需要按新的最大值重新缩放：
+不能分别对每个 KV block 做 Softmax 后再把 outputs 相加，因为 Softmax denominator 是全局的。Blockwise exact attention 要维护 online statistics。若第 $$j$$ 块得到 local maximum $$m_j$$、exponential sum $$l_j$$ 和未归一化 weighted value $$u_j$$，合并到 running state 时需要按新的最大值重新缩放：
 
 $$
 m'=\max(m,m_j)
@@ -201,9 +201,9 @@ $$
 O=\frac{u}{l}
 $$
 
-这些统计量按每个 Query row 独立维护，初始为 $m=-\infty,l=0,u=0$。在 causal 或 padding mask 下，若某个 KV block 对某一行完全被遮蔽，实现应直接跳过该块（避免对全 $-\infty$ 行计算 $-\infty-(-\infty)$ 产生 NaN），并在首个有效块上直接初始化 running state；最终仅对 $l>0$ 的行计算 $u/l$，完全无合法 Key 的空行则按后端约定置零或跳过。
+这些统计量按每个 Query row 独立维护，初始为 $$m=-\infty,l=0,u=0$$。在 causal 或 padding mask 下，若某个 KV block 对某一行完全被遮蔽，实现应直接跳过该块（避免对全 $$-\infty$$ 行计算 $$-\infty-(-\infty)$$ 产生 NaN），并在首个有效块上直接初始化 running state；最终仅对 $$l>0$$ 的行计算 $$u/l$$，完全无合法 Key 的空行则按后端约定置零或跳过。
 
-这样无需物化完整 attention matrix，也无需在单卡保存完整 KV（仅需双缓冲保存当前计算块与下一接收块，临时 KV 显存为 $O(S/p)$）。P2P 传输能否隐藏，取决于每个 local attention block 的计算时间是否足以覆盖下一块 KV 的通信。
+这样无需物化完整 attention matrix，也无需在单卡保存完整 KV（仅需双缓冲保存当前计算块与下一接收块，临时 KV 显存为 $$O(S/p)$$）。P2P 传输能否隐藏，取决于每个 local attention block 的计算时间是否足以覆盖下一块 KV 的通信。
 
 ## All-to-All：在 Sequence 与 Head 维之间转置
 
@@ -223,9 +223,9 @@ after A2A:
 
 ## CP 通信方式不是一个固定算法：Ring vs Ulysses 通信量对比
 
-用具体公式对比三种经典路径的单卡前向发送量，差异会一目了然。设序列总长为 $S$、micro-batch 为 $B$、CP 并发度为 $p$、Query head 数为 $n_q$（$H=n_q d_h$）、KV head 数为 $n_{kv}$、单元素字节数为 $b$：
+用具体公式对比三种经典路径的单卡前向发送量，差异会一目了然。设序列总长为 $$S$$、micro-batch 为 $$B$$、CP 并发度为 $$p$$、Query head 数为 $$n_q$$（$$H=n_q d_h$$）、KV head 数为 $$n_{kv}$$、单元素字节数为 $$b$$：
 
-**AllGather KV 与 P2P Ring**：两者单卡前向发送量**完全相同**，都是把本地 $K_r,V_r$ 传遍其余 $p-1$ 张卡：
+**AllGather KV 与 P2P Ring**：两者单卡前向发送量**完全相同**，都是把本地 $$K_r,V_r$$ 传遍其余 $$p-1$$ 张卡：
 
 $$
 V_{\mathrm{Ring/AG}}
@@ -233,9 +233,9 @@ V_{\mathrm{Ring/AG}}
 \frac{p-1}{p}\cdot 2 S B n_{kv} d_h b
 $$
 
-区别在于：AllGather KV 会在每张卡上一次性物化完整 $O(S)$ 的 KV 显存且通信暴露在计算前；Ring Attention 则以 $O(S/p)$ 临时 KV 流式传输，并可把第 $k$ 步 P2P 隐藏在第 $k-1$ 步 block attention 计算之后。
+区别在于：AllGather KV 会在每张卡上一次性物化完整 $$O(S)$$ 的 KV 显存且通信暴露在计算前；Ring Attention 则以 $$O(S/p)$$ 临时 KV 流式传输，并可把第 $$k$$ 步 P2P 隐藏在第 $$k-1$$ 步 block attention 计算之后。
 
-**Ulysses All-to-All**（在 $p \le n_{kv}$ 无需复制 KV head 时）：前向进入 Attention 前对 $Q,K,V$ 做一次 All-to-All，离开 Attention 后对输出 $O$ 再做一次 All-to-All，每张卡仅向其余 $p-1$ 张卡发送自己本地 $(S/p)$ 切片中不属于本卡 head 的 $\frac{p-1}{p}$ 部分：
+**Ulysses All-to-All**（在 $$p \le n_{kv}$$ 无需复制 KV head 时）：前向进入 Attention 前对 $$Q,K,V$$ 做一次 All-to-All，离开 Attention 后对输出 $$O$$ 再做一次 All-to-All，每张卡仅向其余 $$p-1$$ 张卡发送自己本地 $$(S/p)$$ 切片中不属于本卡 head 的 $$\frac{p-1}{p}$$ 部分：
 
 $$
 V_{\mathrm{Ulysses}}
@@ -243,18 +243,18 @@ V_{\mathrm{Ulysses}}
 \frac{p-1}{p^2}\cdot 2 S B (n_q+n_{kv}) d_h b
 $$
 
-代入 $p=8$ 就能看出 MHA（多头注意力，$n_{kv}=n_q$）与 GQA（以 $8:1$ 为例，$n_{kv}=n_q/8$）的反转：
+代入 $$p=8$$ 就能看出 MHA（多头注意力，$$n_{kv}=n_q$$）与 GQA（以 $$8:1$$ 为例，$$n_{kv}=n_q/8$$）的反转：
 
-- **MHA（$p=8$）**：Ring/AG-KV 单卡发送 $1.75\,SBHb$（且随 $p$ 增大趋近常数 $2\,SBHb$），而 Ulysses 单卡仅发送 $0.4375\,SBHb$——随 $p$ 按 $O(1/p)$ 递减，仅为 Ring 的 $1/4$；
-- **GQA 8:1（$p=8$）**：Ring/AG-KV 只传极小的 $K,V$，单卡骤降至 $0.2188\,SBHb$；而 Ulysses 仍须转置全部 $n_q$ 个头的 $Q$ 与 $O$，单卡为 $0.2461\,SBHb$，不仅略高于 Ring，一旦 $p>n_{kv}$ 还会触及 KV head 复制上限。
+- **MHA（$$p=8$$）**：Ring/AG-KV 单卡发送 $$1.75\,SBHb$$（且随 $$p$$ 增大趋近常数 $$2\,SBHb$$），而 Ulysses 单卡仅发送 $$0.4375\,SBHb$$——随 $$p$$ 按 $$O(1/p)$$ 递减，仅为 Ring 的 $$1/4$$；
+- **GQA 8:1（$$p=8$$）**：Ring/AG-KV 只传极小的 $$K,V$$，单卡骤降至 $$0.2188\,SBHb$$；而 Ulysses 仍须转置全部 $$n_q$$ 个头的 $$Q$$ 与 $$O$$，单卡为 $$0.2461\,SBHb$$，不仅略高于 Ring，一旦 $$p>n_{kv}$$ 还会触及 KV head 复制上限。
 
 现代训练栈通常同时提供多种 Context Parallel 通信路径：
 
 | 方式 | 核心动作 | 单卡前向发送量 | 优势 | 主要约束 |
 | --- | --- | --- | --- | --- |
-| AllGather | 聚合完整 KV 后计算 | $\frac{p-1}{p}\cdot 2SBn_{kv}d_hb$ | 简单，GQA 下流量很小 | 临时 $O(S)$ KV 显存与暴露通信较大 |
-| P2P/Ring | KV blocks 环形流动 | $\frac{p-1}{p}\cdot 2SBn_{kv}d_hb$ | $O(S/p)$ 临时 KV，可与计算重叠，不受 head 数限制 | 多步调度、mask 与因果负载均衡复杂 |
-| All-to-All | sequence/head layout 转置 | $\frac{p-1}{p^2}\cdot 2SB(n_q+n_{kv})d_hb$ | MHA 下通信按 $O(1/p)$ 缩小，直接复用 FlashAttention | 受 $n_q/n_{kv}$ 上限与跨节点 A2A 拓扑限制 |
+| AllGather | 聚合完整 KV 后计算 | $$\frac{p-1}{p}\cdot 2SBn_{kv}d_hb$$ | 简单，GQA 下流量很小 | 临时 $$O(S)$$ KV 显存与暴露通信较大 |
+| P2P/Ring | KV blocks 环形流动 | $$\frac{p-1}{p}\cdot 2SBn_{kv}d_hb$$ | $$O(S/p)$$ 临时 KV，可与计算重叠，不受 head 数限制 | 多步调度、mask 与因果负载均衡复杂 |
+| All-to-All | sequence/head layout 转置 | $$\frac{p-1}{p^2}\cdot 2SB(n_q+n_{kv})d_hb$$ | MHA 下通信按 $$O(1/p)$$ 缩小，直接复用 FlashAttention | 受 $$n_q/n_{kv}$$ 上限与跨节点 A2A 拓扑限制 |
 | A2A+P2P | 节点内 A2A、节点间 P2P 等分层组合 | 混合分段 | 贴合节点内外分层互联带宽 | process groups 与调优更复杂 |
 
 Megatron Core 当前把这些路径暴露为 `p2p`、`all_gather`、`a2a` 与 `a2a+p2p`。选择依据应是模型的 Q/KV head 数、sequence length、节点内外拓扑、通信能否重叠和 kernel block shape，而不是只看算法名字。
@@ -267,7 +267,7 @@ Megatron Core 当前把这些路径暴露为 `p2p`、`all_gather`、`a2a` 与 `a
 - 后期 Query shard 要处理更多有效 KV blocks；
 - 不同 ranks 的有效 attention work 明显不均衡。
 
-经典的均衡解法是**首尾互补分块（striped / dual-chunk pairing）**：把序列切成 $2p$ 块而非 $p$ 块，让每个 rank 同时持有对称的一前一后两块。例如 $p=4$ 时把序列切为 `0..7` 共 8 块：
+经典的均衡解法是**首尾互补分块（striped / dual-chunk pairing）**：把序列切成 $$2p$$ 块而非 $$p$$ 块，让每个 rank 同时持有对称的一前一后两块。例如 $$p=4$$ 时把序列切为 `0..7` 共 8 块：
 
 ```text
 rank 0: chunks (0, 7)  → 有效因果计算量权重 1 + 8 = 9
@@ -286,13 +286,13 @@ Sequence sharding 后至少有三类隐式状态需要显式化。
 
 ### Global Position
 
-只有 Rank $r$ 持有一段连续 token 时，第 $j$ 个本地 token 才能写成：
+只有 Rank $$r$$ 持有一段连续 token 时，第 $$j$$ 个本地 token 才能写成：
 
 $$
 \mathrm{position}=\mathrm{offset}_r+j
 $$
 
-若采用上面的首尾互补配对或其他非连续分片，必须使用显式映射 $\mathrm{position}=\mathrm{index\_map}_r[j]$。例如全局位置 `0..7` 中，rank 0 持有 `[0,1,6,7]`，单个 `offset_r + j` 无法表示后半段。若使用 packed sequences，还要由 segment ID 与边界得到样本内的 position IDs；物理全局下标、样本内 RoPE 位置和 causal 可见性不能混为同一整数。
+若采用上面的首尾互补配对或其他非连续分片，必须使用显式映射 $$\mathrm{position}=\mathrm{index\_map}_r[j]$$。例如在全局位置 `0..7` 中（如 $$p=2$$、每块 2 个 token 时），rank 0 持有 `[0,1,6,7]`，单个 `offset_r + j` 无法表示后半段。若使用 packed sequences，还要由 segment ID 与边界得到样本内的 position IDs；物理全局下标、样本内 RoPE 位置和 causal 可见性不能混为同一整数。
 
 ### Attention Mask
 
@@ -330,13 +330,13 @@ $$
 
 CP 先决定每个 CP rank 拥有全局 sequence 的哪一段；在每个 CP shard 内，TP/SP 还可以进一步处理这段局部 sequence。
 
-若全局 $S$ 个 tokens，CP size 为 $c$，TP/SP size 为 $t$，某些 SP-resident activations 的每 rank token 数可能近似为：
+若全局 $$S$$ 个 tokens，CP size 为 $$c$$，TP/SP size 为 $$t$$，某些 SP-resident activations 的每 rank token 数可能近似为：
 
 $$
 S_{local}\approx\frac{S}{c\times t}
 $$
 
-但不能由这个公式推断所有 tensors 都除以 $ct$：
+但不能由这个公式推断所有 tensors 都除以 $$ct$$：
 
 - TP linear 内部可能暂时 AllGather SP shards；
 - CP attention 会交换或重排 KV/context；
@@ -344,7 +344,7 @@ $$
 - gradient synchronization 还要结合 DP×CP replicas；
 - fused kernel 可能要求额外 padding 与 alignment。
 
-正确做法是逐算子标注 placement，而不是给整个模型贴一个“sequence 已除以 $ct$”的标签。
+正确做法是逐算子标注 placement，而不是给整个模型贴一个“sequence 已除以 $$ct$$”的标签。
 
 ## GQA、MQA 与 MLA 怎样改变 CP 成本
 
@@ -358,7 +358,7 @@ V_{KV/token}
 2\times n_{kv}\times d_h\times bytes(dtype)
 $$
 
-减小 $n_{kv}$ 会直接减少 CP 通信。MLA 则可能传递压缩 latent 和位置相关分量，具体收益取决于训练实现是否能在 Attention 计算前后保持压缩表示，而不是在通信前就展开为完整 K/V。
+减小 $$n_{kv}$$ 会直接减少 CP 通信。MLA 则可能传递压缩 latent 和位置相关分量，具体收益取决于训练实现是否能在 Attention 计算前后保持压缩表示，而不是在通信前就展开为完整 K/V。
 
 因此同一个 CP degree 在 MHA、GQA 和 MLA 上的瓶颈可能完全不同。配置必须基于真实 boundary tensors 测量。
 
@@ -454,7 +454,7 @@ SP 的价值在于缩短完整 activation 的驻留区间，并让 LayerNorm、d
 
 ### “CP 会把 Attention 计算复杂度除以设备数，所以一定线性加速”
 
-每 rank 计算量下降，但全局 dense Attention 的 $O(S^2)$ 工作没有消失；还增加了 KV/context 通信、负载均衡和 kernel 变小的成本。
+每 rank 计算量下降，但全局 dense Attention 的 $$O(S^2)$$ 工作没有消失；还增加了 KV/context 通信、负载均衡和 kernel 变小的成本。
 
 ### “Local Token Index 就是 Position ID”
 
@@ -477,7 +477,7 @@ Sequence Parallel 与 Context Parallel 的共同点只是沿 token 维分片；�
 7. SP、CP、TP、PP、DP 组成多维 mesh，每个 tensor 和 collective 都要落在正确 group；
 8. 最优方案取决于激活显存、Q/KV heads、网络拓扑、block shape 与 recomputation 成本。
 
-下一篇会进入分布式 Checkpoint：当参数、Optimizer State 和 RNG 已经分散在多维 device mesh 上，怎样保存一份可验证、可异步提交，并能在不同并行度下恢复的训练状态。
+下一篇会进入[分布式 Checkpoint]({% post_url 2026-08-17-distributed-checkpoint-resharding-async-save %})：当参数、Optimizer State 和 RNG 已经分散在多维 device mesh 上，怎样保存一份可验证、可异步提交，并能在不同并行度下恢复的训练状态。
 
 ## 参考资料
 

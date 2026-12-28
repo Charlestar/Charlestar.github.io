@@ -317,7 +317,7 @@ KV Cache 存放每一层历史 token 的 Key 和 Value，在后续每个 Decode�
 - 局部量化偏差会在长上下文注意力权重中持续累积放大；
 - 分页/分块（paged/block）缓存布局直接决定 scale 元数据的存放方式。
 
-推理引擎支持 FP8 GEMM 与支持 FP8 KV Cache 注意力 kernel 是两项独立能力。启用前应单独验证注意力精度、每 token 真实 KV 字节数、在线反量化开销以及长上下文任务表现。另外，普通 E4M3 KV、MXFP8 与 NVFP4 属于不同编码体系，不可混用（博客另有 NVFP4 KV Cache 专文展开讨论）。
+推理引擎支持 FP8 GEMM 与支持 FP8 KV Cache 注意力 kernel 是两项独立能力。启用前应单独验证注意力精度、每 token 真实 KV 字节数、在线反量化开销以及长上下文任务表现。另外，普通 E4M3 KV、MXFP8 与 NVFP4 属于不同编码体系，不可混用（详见本博客 [NVFP4 KV Cache 专题]({% post_url 2026-06-02-nvfp4-kv-cacheblackwell %})）。
 
 ## FP8 通信也独立于计算
 
@@ -495,7 +495,7 @@ print({"E4M3FN_max": decode_fp8(0x7E),
 
 从 `E4M3FN` 与 `E5M2`，到普通 block FP8 与 `MXFP8`，再到 current 与 delayed scaling，每项选择都需要落实到清晰的数值契约；只有进一步对齐乘法输入、累加精度、输出格式与真实硬件 kernel，存储层面的位宽压缩才能真正兑现为运行时加速。
 
-FP8 通过浮点指数位来缓解跨数量级表示难题；下一篇 [SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 则面向等距格点的 INT8 W8A8 路线，展示如何通过等价通道缩放把难以量化的激活异常值迁移给更容易处理的权重。两条路线编码结构与执行契约各异，非常适合对照阅读。
+FP8 通过浮点指数位来缓解跨数量级表示难题；同系列下一篇 [GPTQ]({% post_url 2026-10-15-gptq-second-order-reconstruction %}) 将深入二阶误差补偿的权重量化，而后续的 [SmoothQuant]({% post_url 2026-08-02-smoothquant-w8a8-activation-outliers %}) 则面向等距格点的 INT8 W8A8 路线，展示如何通过等价通道缩放把难以量化的激活异常值迁移给更容易处理的权重。浮点低比特与整数缩放两条路线编码结构与执行契约各异，非常适合对照阅读。
 
 ## 参考资料
 

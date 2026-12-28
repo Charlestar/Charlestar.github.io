@@ -13,7 +13,7 @@ mathjax: true
 tags: [GPU优化, FlashInfer, LLM推理]
 ---
 
-FlashAttention 证明了改变数据搬运方式可以显著加速精确注意力，但在线 LLM serving 面对的问题远比一组规则的 $Q, K, V$ 矩阵复杂：每个请求的长度不同，KV Cache（键值缓存）分散在非连续的物理页中，batch 组成每轮都在变化，prefill（预填充）与 decode（解码）阶段的 Query 长度迥异，而且还可能同时叠加 GQA（Grouped-Query Attention，分组查询注意力）、MLA（Multi-head Latent Attention，多头潜在注意力）、低精度缓存、滑动窗口和自定义 mask。
+FlashAttention 证明了改变数据搬运方式可以显著加速精确注意力，但在线 LLM serving 面对的问题远比一组规则的 $$Q, K, V$$ 矩阵复杂：每个请求的长度不同，KV Cache（键值缓存）分散在非连续的物理页中，batch 组成每轮都在变化，prefill（预填充）与 decode（解码）阶段的 Query 长度迥异，而且还可能同时叠加 GQA（Grouped-Query Attention，分组查询注意力）、MLA（Multi-head Latent Attention，多头潜在注意力）、低精度缓存、滑动窗口和自定义 mask。
 
 FlashInfer 的定位，正是为这类高度动态的推理负载提供可组合的 GPU kernel 与生成基础设施。它专注于底层计算与调度，不负责 HTTP 接口、请求队列或业务路由；上层的 vLLM、SGLang 等推理引擎（serving runtime）可以把核心算子委托给它执行。
 
@@ -44,7 +44,7 @@ request C: chunked prefill 256,   KV length 4096
 request D: speculative verify 5,  KV length 1200
 ```
 
-即使数学上都在计算缩放点积注意力 $\operatorname{softmax}\!\left(\frac{QK^T}{\sqrt{d}}\right)V$（其中 $d$ 为 `head_dim`，并按需叠加 causal 等 mask），不同形状下的最优并行与访存方式也截然不同：
+即使数学上都在计算缩放点积注意力 $$\operatorname{softmax}\!\left(\frac{QK^T}{\sqrt{d}}\right)V$$（其中 $$d$$ 为 `head_dim`，并按需叠加 causal 等 mask），不同形状下的最优并行与访存方式也截然不同：
 
 - **长 Query 的 prefill**：多条 Query 共享同一批 KV，矩阵规模大、数据复用高，容易吃满 Tensor Core 算力（偏计算受限）；
 - **单 token decode**：1 个 Query 向量要扫描很长的历史 KV，数据复用极低，瓶颈主要落在显存带宽（偏内存带宽受限）；
@@ -74,7 +74,7 @@ paged_kv_indices = [7, 2, 9, 1, 5, 8]
 last_page_len = [3, 4, 1]
 ```
 
-其中 `indptr[i]:indptr[i+1]` 切片给出第 $i$ 个请求占用的物理 page IDs。对至少占用 1 页的请求，其有效 KV token 总长度为 `kv_len = (num_pages - 1) * page_size + last_page_len`（空 KV 时页数为 0）：
+其中 `indptr[i]:indptr[i+1]` 切片给出第 $$i$$ 个请求占用的物理 page IDs。对至少占用 1 页的请求，其有效 KV token 总长度为 `kv_len = (num_pages - 1) * page_size + last_page_len`（空 KV 时页数为 0）：
 
 ```text
 request 0 pages = indices[0:2] = [7, 2]    -> 1*4 + 3 = 7 KV tokens
@@ -143,14 +143,14 @@ qo_indptr + page table + lengths + heads + dtype
 
 ## Attention State 为什么可以合并
 
-对于同一个固定 Query 向量 $q$，把它的 KV 集合拆成互不重叠的两段 $A$ 和 $B$。记注意力打分为 $s_j = q \cdot k_j / \sqrt{d}$，在子集 $A$ 上执行局部注意力时，只需保存**两个状态**，就能无损保留合并所需的全部信息：
+对于同一个固定 Query 向量 $$q$$，把它的 KV 集合拆成互不重叠的两段 $$A$$ 和 $$B$$。记注意力打分为 $$s_j = q \cdot k_j / \sqrt{d}$$，在子集 $$A$$ 上执行局部注意力时，只需保存**两个状态**，就能无损保留合并所需的全部信息：
 
-- 局部归一化输出向量：$O_A = \dfrac{\sum_{j \in A} e^{s_j} v_j}{\sum_{j \in A} e^{s_j}}$；
+- 局部归一化输出向量：$$O_A = \dfrac{\sum_{j \in A} e^{s_j} v_j}{\sum_{j \in A} e^{s_j}}$$；
 - 局部对数归一化因子（log-sum-exp）：$$\mathrm{LSE}_A = \log \sum_{j \in A} e^{s_j}$$。
 
-这与 FlashAttention 在线 Softmax 内部维护的 $(o, m, l)$（局部输出、当前最大打分、平移后的指数和）完全等价——因为 $\mathrm{LSE} = m + \log l$ 把两个标量统计量压缩成了一个数值稳定的标量（实现中常使用以 2 为底的 $\log_2$ 以匹配硬件 `exp2` 指令）。
+这与 FlashAttention 在线 Softmax 内部维护的 $$(o, m, l)$$（局部输出、当前最大打分、平移后的指数和）完全等价——因为 $$\mathrm{LSE} = m + \log l$$ 把两个标量统计量压缩成了一个数值稳定的标量（实现中常使用以 2 为底的 $$\log_2$$ 以匹配硬件 `exp2` 指令）。
 
-已知两段各自的状态 $S(A) = (O_A, \mathrm{LSE}_A)$ 和 $S(B) = (O_B, \mathrm{LSE}_B)$ 后，合集 $A \cup B$ 的精确注意力状态可以直接解析合成：
+已知两段各自的状态 $$S(A) = (O_A, \mathrm{LSE}_A)$$ 和 $$S(B) = (O_B, \mathrm{LSE}_B)$$ 后，合集 $$A \cup B$$ 的精确注意力状态可以直接解析合成：
 
 $$
 \mathrm{LSE}_{A\cup B} = \log\left(e^{\mathrm{LSE}_A} + e^{\mathrm{LSE}_B}\right)
@@ -177,7 +177,7 @@ $$
 
 ## Cascade Attention 解决什么
 
-假设一批请求共享同一段很长的系统前缀 $(K_s, V_s)$，同时各自带有不同的私有后缀 $(K_i, V_i)$。朴素做法会为每条请求独立扫一遍共享前缀：
+假设一批请求共享同一段很长的系统前缀 $$(K_s, V_s)$$，同时各自带有不同的私有后缀 $$(K_i, V_i)$$。朴素做法会为每条请求独立扫一遍共享前缀：
 
 ```text
 Q0 attends [shared prefix + suffix0]
@@ -185,9 +185,9 @@ Q1 attends [shared prefix + suffix1]
 Q2 attends [shared prefix + suffix2]
 ```
 
-当批内有 $B$ 条 decode 请求时，同一份 $(K_s, V_s)$ 要从 HBM 重复读取 $B$ 次。Cascade Attention 把共享前缀与私有后缀拆成两级：先将多条请求的 Query 打包在一起，对共享前缀 $(K_s, V_s)$ 做一次批量注意力，把多次内存带宽受限的扫描合并为一次数据复用更高的加载，分别算出每条 Query 各自的前缀状态 $S_{q_i}(\text{prefix})$；再与每条请求独立算出的私有后缀状态 $S_{q_i}(\text{suffix}_i)$ 合并。
+当批内有 $$B$$ 条 decode 请求时，同一份 $$(K_s, V_s)$$ 要从 HBM 重复读取 $$B$$ 次。Cascade Attention 把共享前缀与私有后缀拆成两级：先将多条请求的 Query 打包在一起，对共享前缀 $$(K_s, V_s)$$ 做一次批量注意力，把多次内存带宽受限的扫描合并为一次数据复用更高的加载，分别算出每条 Query 各自的前缀状态 $$S_{q_i}(\text{prefix})$$；再与每条请求独立算出的私有后缀状态 $$S_{q_i}(\text{suffix}_i)$$ 合并。
 
-这里要分清共享的边界：**Cascade Attention 共享的是前缀 $(K_s, V_s)$ 的显存读取机会，而不是不同 Query 的注意力输出**。每条 Query 对应的状态 $S_{q_i}(\text{prefix})$ 仍依赖各自的 $q_i$，不能因为前缀相同就把请求 A 的注意力状态直接套给请求 B；正如官方[递归注意力定义](https://docs.flashinfer.ai/tutorials/recursive_attention.html)所强调的，状态合并始终发生在“同一个固定 Query + 互不重叠 KV 子集”的前提下。
+这里要分清共享的边界：**Cascade Attention 共享的是前缀 $$(K_s, V_s)$$ 的显存读取机会，而不是不同 Query 的注意力输出**。每条 Query 对应的状态 $$S_{q_i}(\text{prefix})$$ 仍依赖各自的 $$q_i$$，不能因为前缀相同就把请求 A 的注意力状态直接套给请求 B；正如官方[递归注意力定义](https://docs.flashinfer.ai/tutorials/recursive_attention.html)所强调的，状态合并始终发生在“同一个固定 Query + 互不重叠 KV 子集”的前提下。
 
 它与 RadixAttention 等前缀缓存机制正好分工互补：上层 runtime 负责识别哪些请求的 KV 前缀物理共享，底层 FlashInfer kernel 负责利用这份共享树结构把重复访存压下来。
 
@@ -244,7 +244,7 @@ actual workload: indptr + lengths + valid counts
 
 ## FlashInfer 不只包含 Attention
 
-项目当前还覆盖 sampling、speculative sampling（投机采样验证）、RoPE/page 操作、量化、grouped GEMM（分组矩阵乘法）与 MoE（Mixture of Experts，混合专家模型）等 serving kernel。它们遵循同一设计逻辑：针对 LLM runtime 中高频出现、但输入形状动态多变的算子，提供可组合的优化实现与调度接口。
+项目当前还覆盖 sampling、speculative sampling（推测采样验证）、RoPE/page 操作、量化、grouped GEMM（分组矩阵乘法）与 MoE（Mixture of Experts，混合专家模型）等 serving kernel。它们遵循同一设计逻辑：针对 LLM runtime 中高频出现、但输入形状动态多变的算子，提供可组合的优化实现与调度接口。
 
 这不意味着上层 engine 会整套绑定 FlashInfer。一个生产系统完全可能组合使用 FlashInfer attention、另一套 MoE 通信库以及 PyTorch sampling；排查后端分派（backend dispatch）时，需要逐算子、逐阶段确认。
 

@@ -56,9 +56,9 @@ A\in\mathbb{R}^{d\times f},
 B\in\mathbb{R}^{f\times d}
 $$
 
-$M$ 合并了 batch 与 sequence 维，$d$ 是 hidden size，$f$ 是扩展后的 FFN dimension，$\phi$ 是 GeLU、SiLU 或 gated activation 的一部分。
+$$M$$ 合并了 batch 与 sequence 维，$$d$$ 是 hidden size，$$f$$ 是扩展后的 FFN dimension，$$\phi$$ 是 GeLU、SiLU 或 gated activation 的一部分。
 
-若用 $p$ 张 GPU，最直观但低效的切法是把第一个 GEMM 的 reduction 维切开：每个 rank 只能得到 partial $XA$，必须先 AllReduce 才能应用 nonlinear $\phi$。非线性不满足：
+若用 $$p$$ 张 GPU，最直观但低效的切法是把第一个 GEMM 的 reduction 维切开：每个 rank 只能得到 partial $$XA$$，必须先 AllReduce 才能应用 nonlinear $$\phi$$。非线性不满足：
 
 $$
 \phi(U+V)=\phi(U)+\phi(V)
@@ -70,7 +70,7 @@ Megatron 的切法把 collective 推迟到整个 MLP 末尾。
 
 ## Column Parallel：切第一层的 Output Features
 
-按数学记号把 $A$ 沿列均匀切成 $p$ 份（假设 $f$ 能被 $p$ 整除）：
+按数学记号把 $$A$$ 沿列均匀切成 $$p$$ 份（假设 $$f$$ 能被 $$p$$ 整除）：
 
 $$
 A=[A_1,A_2,\dots,A_p]
@@ -82,7 +82,7 @@ $$
 A_r\in\mathbb{R}^{d\times (f/p)}
 $$
 
-输入 $X$ 在 TP group 内复制，各 rank 独立计算：
+输入 $$X$$ 在 TP group 内复制，各 rank 独立计算：
 
 $$
 H_r=\phi(XA_r)\in\mathbb{R}^{M\times (f/p)}
@@ -94,9 +94,9 @@ $$
 H=[H_1,H_2,\dots,H_p]
 $$
 
-因为每个 output feature 完全由对应的 $A_r$ 产生，非线性也逐元素作用，rank 之间不必在 $\phi$ 前通信。
+因为每个 output feature 完全由对应的 $$A_r$$ 产生，非线性也逐元素作用，rank 之间不必在 $$\phi$$ 前通信。
 
-这称为 Column Parallel Linear。需要注意的是，PyTorch 的 `nn.Linear` 按 `[out_features, in_features]` 存储权重并计算 $X W^T$，因此数学上沿 $A = W^T$ 的列切分，落到 PyTorch 物理权重张量上是沿第 0 维（`out_features`）切分；“Column”描述的是 $XA$ 的数学方向，切分时不应只凭数组维号拍脑袋。
+这称为 Column Parallel Linear。需要注意的是，PyTorch 的 `nn.Linear` 按 `[out_features, in_features]` 存储权重并计算 $$X W^T$$，因此数学上沿 $$A = W^T$$ 的列切分，落到 PyTorch 物理权重张量上是沿第 0 维（`out_features`）切分；“Column”描述的是 $$XA$$ 的数学方向，切分时不应只凭数组维号拍脑袋。
 
 Column-parallel forward 的状态是：
 
@@ -108,7 +108,7 @@ output: output-feature sharded
 
 ## Row Parallel：切第二层的 Input Features
 
-第二层输入 $H$ 已沿 feature dimension 分为 $H_r$。对应地把 $B$ 沿行切开（对应 PyTorch `[out_features, in_features]` 权重的第 1 维 `in_features`）：
+第二层输入 $$H$$ 已沿 feature dimension 分为 $$H_r$$。对应地把 $$B$$ 沿行切开（对应 PyTorch `[out_features, in_features]` 权重的第 1 维 `in_features`）：
 
 $$
 B=
@@ -136,7 +136,7 @@ $$
 Y_r=H_rB_r
 $$
 
-然后对 $Y_r$ 做 AllReduce sum：
+然后对 $$Y_r$$ 做 AllReduce sum：
 
 $$
 Y=\operatorname{AllReduceSum}(Y_r)
@@ -184,11 +184,11 @@ $$
 
 如果 MLP 使用 SwiGLU，gate/up 两个 projections 通常一起按 output features 切分；每个 rank 本地做 `SiLU(gate_r) * up_r`，再把结果交给 row-parallel down projection。只要 gated operands 使用相同 shard ownership，仍不需要在激活中间 AllGather。
 
-## Backward 中 Collective 出现在哪里：$f$ 与 $g$ 共轭算子
+## Backward 中 Collective 出现在哪里：$$f$$ 与 $$g$$ 共轭算子
 
-Row-parallel forward 用 AllReduce 把各卡的局部输出相加得到 $Y=\sum_{r=1}^p Y_r$。进入 Backward 时，因为 $Y$ 是各 $Y_r$ 的直接求和，$\partial L/\partial Y_r = \partial L/\partial Y$，所以每张卡拿到 replicated 的 $\partial L/\partial Y$ 后，**不需要通信**就能直接算出本地的权重梯度 $\partial L/\partial B_r = H_r^T (\partial L/\partial Y)$ 以及沿特征维分片的激活梯度 $\partial L/\partial H_r = (\partial L/\partial Y) B_r^T$。
+Row-parallel forward 用 AllReduce 把各卡的局部输出相加得到 $$Y=\sum_{r=1}^p Y_r$$。进入 Backward 时，因为 $$Y$$ 是各 $$Y_r$$ 的直接求和，$$\partial L/\partial Y_r = \partial L/\partial Y$$，所以每张卡拿到 replicated 的 $$\partial L/\partial Y$$ 后，**不需要通信**就能直接算出本地的权重梯度 $$\partial L/\partial B_r = H_r^T (\partial L/\partial Y)$$ 以及沿特征维分片的激活梯度 $$\partial L/\partial H_r = (\partial L/\partial Y) B_r^T$$。
 
-继续反传穿过本地非线性到达 Column Parallel 后，各 rank 可以本地算出自己的权重梯度 $\partial L/\partial A_r$，但对 replicated 输入 $X$ 只能产生各自那份局部输入梯度：
+继续反传穿过本地非线性到达 Column Parallel 后，各 rank 可以本地算出自己的权重梯度 $$\partial L/\partial A_r$$，但对 replicated 输入 $$X$$ 只能产生各自那份局部输入梯度：
 
 $$
 \frac{\partial L}{\partial X}
@@ -197,14 +197,14 @@ $$
 \frac{\partial L}{\partial (XA_r)}A_r^T
 $$
 
-每个 rank 只持有求和中的一项，因此必须在这里做一次 **AllReduce Sum**，才能把完整的 $\partial L/\partial X$ 传给更早的 replicated layer。
+每个 rank 只持有求和中的一项，因此必须在这里做一次 **AllReduce Sum**，才能把完整的 $$\partial L/\partial X$$ 传给更早的 replicated layer。
 
-Megatron-LM 原论文把这对前反向完全对称的通信边界抽象为一对**共轭算子（conjugate operators）$f$ 与 $g$**：
+Megatron-LM 原论文把这对前反向完全对称的通信边界抽象为一对**共轭算子（conjugate operators）$$f$$ 与 $$g$$**：
 
 | 算子 | 位置 | Forward 行为 | Backward 行为 |
 | --- | --- | --- | --- |
-| $f$ | Column Parallel 输入边界 | 恒等映射（Identity，无通信） | AllReduce Sum（合并局部输入梯度） |
-| $g$ | Row Parallel 输出边界 | AllReduce Sum（合并局部输出） | 恒等映射（Identity，无通信） |
+| $$f$$ | Column Parallel 输入边界 | 恒等映射（Identity，无通信） | AllReduce Sum（合并局部输入梯度） |
+| $$g$$ | Row Parallel 输出边界 | AllReduce Sum（合并局部输出） | 恒等映射（Identity，无通信） |
 
 两者的前向与反向互为镜像：
 
@@ -216,7 +216,7 @@ backward:
   dX ←──[f: AllReduce]── Column local ← φ' ← Row local ←──[g: no-op]── dY
 ```
 
-把它落到整个 Transformer layer（1 个 Self-Attention + 1 个 MLP）：前向共触发 **2 次** AllReduce（两个 $g$），反向共触发 **2 次** AllReduce（两个 $f$），单层总计 **4 次** $[M, d]$ 张量的 AllReduce。采用 Ring AllReduce 时，单卡单层发送量约为 $4 \times 2\frac{p-1}{p}Md = 8\frac{p-1}{p}Md$ 个元素（BF16/FP16 下约 $16\frac{p-1}{p}Md$ bytes）。实际框架可能用 ReduceScatter/AllGather 拆分或与 GEMM 融合来表达相同语义，但张量的逻辑放置必须严格满足这套对称性。
+把它落到整个 Transformer layer（1 个 Self-Attention + 1 个 MLP）：前向共触发 **2 次** AllReduce（两个 $$g$$），反向共触发 **2 次** AllReduce（两个 $$f$$），单层总计 **4 次** $$[M, d]$$ 张量的 AllReduce。采用 Ring AllReduce 时，单卡单层发送量约为 $$4 \times 2\frac{p-1}{p}Md = 8\frac{p-1}{p}Md$$ 个元素（BF16/FP16 下约 $$16\frac{p-1}{p}Md$$ bytes）。实际框架可能用 ReduceScatter/AllGather 拆分或与 GEMM 融合来表达相同语义，但张量的逻辑放置必须严格满足这套对称性。
 
 ## Attention 怎样复用同一结构
 
@@ -240,7 +240,7 @@ $$
 
 QKV projection 很适合 Column Parallel：每个 TP rank 持有一部分 heads 的 projection columns，本地生成这些 heads 的 Q/K/V。Attention Softmax 在一个 head 内完成，只要完整 head 不跨 rank，就无需为 score 或 probability 做 TP collective。
 
-Output projection 对应 Row Parallel：每个 rank 持有与本地 heads 对应的 $W^O$ rows，生成 partial hidden output，最后 AllReduce sum。
+Output projection 对应 Row Parallel：每个 rank 持有与本地 heads 对应的 $$W^O$$ rows，生成 partial hidden output，最后 AllReduce sum。
 
 数据流为：
 
@@ -264,7 +264,7 @@ $$
 n_h\bmod p=0
 $$
 
-GQA（Grouped-Query Attention，分组查询注意力）或 MLA（Multi-head Latent Attention，多头潜在注意力）还要考虑 KV heads 数量 $n_{kv}$ 或压缩潜变量（latent）的归属。若 $n_{kv}<p$：
+GQA（Grouped-Query Attention，分组查询注意力）或 MLA（Multi-head Latent Attention，多头潜在注意力）还要考虑 KV heads 数量 $$n_{kv}$$ 或压缩潜变量（latent）的归属。若 $$n_{kv}<p$$：
 
 - 某些 ranks 可能没有独立 KV head；
 - runtime 可以复制 KV heads 给多个 ranks；
@@ -281,7 +281,7 @@ $$
 E\in\mathbb{R}^{V\times d}
 $$
 
-可以沿 vocabulary rows 切到 TP ranks。Rank $r$ 只保存自己的 token id 区间 $[v_r,v_{r+1})$。对输入 ids：
+可以沿 vocabulary rows 切到 TP ranks。Rank $$r$$ 只保存自己的 token id 区间 $$[v_r,v_{r+1})$$。对输入 ids：
 
 1. 判断每个 id 是否属于本 rank；
 2. 属于则做本地 lookup，否则输出 0；
@@ -307,14 +307,14 @@ $$
 Z_r=X E_r^T\in\mathbb{R}^{M\times (V/p)}
 $$
 
-直接 AllGather 完整 logits 会产生巨大的 $[M, V]$ 激活（例如词表 $V=128{,}000$）。分布式 Softmax/Cross Entropy 只需要三次针对**每 token 标量**（长度 $M$ 而非 $M\times V$）的轻量 AllReduce：
+直接 AllGather 完整 logits 会产生巨大的 $$[M, V]$$ 激活（例如词表 $$V=128{,}000$$）。分布式 Softmax/Cross Entropy 只需要三次针对**每 token 标量**（长度 $$M$$ 而非 $$M\times V$$）的轻量 AllReduce：
 
 1. 各 rank 计算 local max，再 AllReduce max 得到 global max；
 2. 各 rank 计算稳定的 local exp sum，再 AllReduce sum 得到 global denominator；
 3. target token 所在 rank 取 target logit，其余 ranks 给 0，再 AllReduce sum；
 4. 用 global denominator 与 target logit 计算 loss。
 
-公式上（对单个 token 位置，记真实标签为 $y$）：
+公式上（对单个 token 位置，记真实标签为 $$y$$）：
 
 $$
 m=\max_r\max_{j\in\mathcal{V}_r}z_j
@@ -328,17 +328,17 @@ $$
 \ell=-z_y+m+\log D
 $$
 
-这样完整 vocab logits 从未在单 rank 物化，通信量从 $O(MV)$ 降到 $O(M)$。更重要的是，由于 $\partial\ell/\partial z_j = e^{z_j-m}/D - \mathbb{I}(j=y)$ 所需的全局 $m$ 与 $D$ 已在每张卡上就绪，Backward 可以**零额外通信**直接算出本地 logits 梯度分片 $\partial\ell/\partial Z_r$（随后仅在 LM head 反传回输入 $X$ 时按 $f$ 算子做常规 AllReduce）。
+这样完整 vocab logits 从未在单 rank 物化，通信量从 $$O(MV)$$ 降到 $$O(M)$$。更重要的是，由于 $$\partial\ell/\partial z_j = e^{z_j-m}/D - \mathbb{I}(j=y)$$ 所需的全局 $$m$$ 与 $$D$$ 已在每张卡上就绪，Backward 可以**零额外通信**直接算出本地 logits 梯度分片 $$\partial\ell/\partial Z_r$$（随后仅在 LM head 反传回输入 $$X$$ 时按 $$f$$ 算子做常规 AllReduce）。
 
 ## Tensor Parallel 能节省哪些显存
 
-理想情况下，适合切分的 layer parameters 与其 gradients/optimizer states 可近似除以 $p$：
+理想情况下，适合切分的 layer parameters 与其 gradients/optimizer states 可近似除以 $$p$$：
 
 $$
 M_{parameters,TP}\approx\frac{M_{parameters}}{p}
 $$
 
-但 activation 不会全部自动除以 $p$：
+但 activation 不会全部自动除以 $$p$$：
 
 - Column-parallel outputs 沿 feature sharded；
 - Row-parallel collective 后输出通常 replicated；
@@ -358,10 +358,10 @@ Megatron Sequence Parallel（SP）复用 TP process group，把原本在每个 T
 - attention/TP linear 计算前仍会按需要 AllGather sequence；
 - CP 则让整网 activations 沿 sequence 分片，并为 attention 交换跨 rank KV/context。
 
-一个简化的 SP+TP block 边界，本质上是把原始 TP 的 $(f, g)$ 替换为新的共轭算子对 $(\bar{f}, \bar{g})$：
+一个简化的 SP+TP block 边界，本质上是把原始 TP 的 $$(f, g)$$ 替换为新的共轭算子对 $$(\bar{f}, \bar{g})$$：
 
-- **$\bar{f}$**（进入 Column Parallel 前）：Forward 做沿 sequence 维的 **AllGather**，Backward 做 **ReduceScatter**；
-- **$\bar{g}$**（离开 Row Parallel 后）：Forward 做沿 sequence 维的 **ReduceScatter**，Backward 做 **AllGather**。
+- **$$\bar{f}$$**（进入 Column Parallel 前）：Forward 做沿 sequence 维的 **AllGather**，Backward 做 **ReduceScatter**；
+- **$$\bar{g}$$**（离开 Row Parallel 后）：Forward 做沿 sequence 维的 **ReduceScatter**，Backward 做 **AllGather**。
 
 数据流如下：
 
@@ -374,9 +374,9 @@ sequence-sharded residual [S/p, B, d]
   → local dropout + residual add
 ```
 
-由于一次 Ring AllReduce 本身就等价于 1 次 ReduceScatter 加 1 次 AllGather，SP 把每层前向的 2 次 AllReduce 改写为 2 次 AllGather 加 2 次 ReduceScatter（反向对称变为 2 次 ReduceScatter 加 2 次 AllGather），**总通信字节数与原始 TP 完全一致**，却把 LayerNorm、dropout 与 residual 区域的激活驻留显存压缩为原来的 $1/p$。
+由于一次 Ring AllReduce 本身就等价于 1 次 ReduceScatter 加 1 次 AllGather，SP 把每层前向的 2 次 AllReduce 改写为 2 次 AllGather 加 2 次 ReduceScatter（反向对称变为 2 次 ReduceScatter 加 2 次 AllGather），**总通信字节数与原始 TP 完全一致**，却把 LayerNorm、dropout 与 residual 区域的激活驻留显存压缩为原来的 $$1/p$$。
 
-还有一个容易遗漏的梯度细节：SP 切分的是 LayerNorm 的**激活**，而 LayerNorm 自身的缩放与偏置参数（$\gamma, \beta$）仍在 TP 组内复制。每张卡只基于本地 $S/p$ 个 token 计算了这部分参数的局部梯度，因此反向结束后还须在 TP 组内对 LayerNorm 参数梯度做一次极小体积（$O(d)$）的 AllReduce 同步。若 forward placement 标注不清，最容易出现重复 AllGather、错误 residual add、漏同步 LayerNorm 梯度，或同一个 token 在多个 ranks 上重复进入 MoE dispatch。
+还有一个容易遗漏的梯度细节：SP 切分的是 LayerNorm 的**激活**，而 LayerNorm 自身的缩放与偏置参数（$$\gamma, \beta$$）仍在 TP 组内复制。每张卡只基于本地 $$S/p$$ 个 token 计算了这部分参数的局部梯度，因此反向结束后还须在 TP 组内对 LayerNorm 参数梯度做一次极小体积（$$O(d)$$）的 AllReduce 同步（同理，若 Row-Parallel 的输出 bias 放在 ReduceScatter 之后的 fused bias-dropout-add 中叠加，其偏置参数梯度也须在 TP 组内做一次 $$O(d)$$ AllReduce）。若 forward placement 标注不清，最容易出现重复 AllGather、错误 residual add、漏同步 LayerNorm 梯度，或同一个 token 在多个 ranks 上重复进入 MoE dispatch。
 
 ## Sequence Parallel 与 Context Parallel 不可混用概念
 
@@ -436,7 +436,7 @@ layer L TP collective
 
 ## TP Size 增大为何会出现递减收益
 
-每 rank 的 GEMM 维度随 $p$ 变小：
+每 rank 的 GEMM 维度随 $$p$$ 变小：
 
 $$
 f_{local}=\frac{f}{p}
@@ -469,7 +469,7 @@ Profiler 应标出每个 layer 的 GEMM、collective issue、wait 和 dependent 
 
 ## Bias、Dropout 与 RNG 也有 Placement
 
-Column-parallel bias 可以随 output features sharded，本地直接加入。Row-parallel bias 属于完整 output，若每个 rank 都在 partial output 上先加一次，AllReduce 后会被重复 $p$ 次；应在求和之后加，或按明确缩放/fusion 处理。
+Column-parallel bias 可以随 output features sharded，本地直接加入。Row-parallel bias 属于完整 output，若每个 rank 都在 partial output 上先加一次，AllReduce 后会被重复 $$p$$ 次；应在求和之后加，或按明确缩放/fusion 处理。
 
 Dropout mask 影响数值可复现：
 
@@ -550,9 +550,9 @@ assert_close(Y_tp, Y_ref)
 
 ## 性能 Benchmark 应覆盖哪些 Shape
 
-训练中的 $M$ 通常为 micro-batch × sequence length；推理 Prefill、Decode 的 $M$ 差异更大。TP kernel/collective 测试至少覆盖：
+训练中的 $$M$$ 通常为 micro-batch × sequence length；推理 Prefill、Decode 的 $$M$$ 差异更大。TP kernel/collective 测试至少覆盖：
 
-- QKV projection 的 $d\times(Q+K+V)$ shape；
+- QKV projection 的 $$d\times(Q+K+V)$$ shape；
 - GQA/MLA 下不对称 head dimensions；
 - gated MLP 的双分支 projection；
 - row-parallel down/output projection；
@@ -643,7 +643,7 @@ Megatron-style Tensor Parallel 的核心是一对互补矩阵切分：
 9. TP size 由显存、shape、heads、网络和 global parallel plan 共同决定；
 10. 每个 tensor 的 logical placement 必须贯穿 forward、backward、optimizer 与 checkpoint。
 
-Tensor Parallel 沿 layer 宽度切分计算。当模型层数多到单组 TP 仍难以承载、需要跨更多节点扩展时，就需要沿模型深度切层的 Pipeline Parallel（参见系列中的 Pipeline Parallel 专题），用 micro-batches、1F1B 与 interleaving 控制气泡和显存，再叠加 Data Parallel/ZeRO 组成完整的 3D 并行训练方案。
+Tensor Parallel 沿 layer 宽度切分计算。当模型层数多到单组 TP 仍难以承载、需要跨更多节点扩展时，就需要沿模型深度切层的 Pipeline Parallel（参见系列中的 [Pipeline Parallel 专题]({% post_url 2026-08-11-pipeline-parallel-microbatch-1f1b %})），用 micro-batches、1F1B 与 interleaving 控制气泡和显存，再叠加 Data Parallel/ZeRO 组成完整的 3D 并行训练方案。
 
 ## 参考资料
 

@@ -500,7 +500,7 @@ Tool Calling 通常包含两部分：选择工具，以及生成符合该工具�
 - 后端解析器自身的安全缺陷；
 - 错误消息回显内部文件、规则或服务实现细节。
 
-2025 年公开披露的 XGrammar 递归处理拒绝服务问题就是一个直接提醒：即使目标只是“约束输出”，Grammar 编译与匹配仍必须有深度限制、资源预算、版本修复和隔离边界。
+2025–2026 年先后公开披露的 XGrammar 无限递归与多层嵌套拒绝服务问题（`GHSA-5cmr-4px5-23pc`、`GHSA-7rgv-gqhr-fxg3`）就是直接提醒：即使目标只是“约束输出”，Grammar 编译与匹配仍必须有深度限制、资源预算、版本修复和隔离边界。
 
 推荐在进入模型调度队列之前完成：
 
@@ -669,4 +669,5 @@ Grammar-Constrained Decoding 把“希望模型遵守格式”变成“非法格
 - Leviathan et al., [Fast Inference from Transformers via Speculative Decoding](https://proceedings.mlr.press/v202/leviathan23a.html)
 - [XGrammar 官方仓库与文档](https://github.com/mlc-ai/xgrammar)
 - [vLLM Structured Outputs 文档](https://docs.vllm.ai/en/latest/features/structured_outputs/)
-- [XGrammar GHSA-7rgv-gqhr-fxg3 安全公告](https://github.com/mlc-ai/xgrammar/security/advisories/GHSA-7rgv-gqhr-fxg3)
+- [XGrammar GHSA-5cmr-4px5-23pc 安全公告（CVE-2025-57809，无限递归 DoS）](https://github.com/mlc-ai/xgrammar/security/advisories/GHSA-5cmr-4px5-23pc)
+- [XGrammar GHSA-7rgv-gqhr-fxg3 安全公告（CVE-2026-25048，多层嵌套 DoS）](https://github.com/mlc-ai/xgrammar/security/advisories/GHSA-7rgv-gqhr-fxg3)

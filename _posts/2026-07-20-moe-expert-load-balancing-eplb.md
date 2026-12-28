@@ -15,7 +15,7 @@ tags: [MoE, 专家并行, LLM推理]
 
 MoE 的 router 为每个 token 选择少数 experts。即使长期看每个 expert 获得的 token 数相近，一次在线 batch 仍可能很倾斜；如果某些主题、语言或请求类型反复命中同一组 experts，热点还会持续存在。
 
-在 Expert Parallel 中，这种倾斜会同时放大三段开销：热点 rank 接收更多 dispatch 数据、执行更大的 expert GEMM，也最晚完成 combine。其余 rank 即使早已算完，也只能原地等待最慢者。在未做流水线重叠的同步执行下，整层延迟更接近最慢 rank 的端到端耗时：
+在 [Expert Parallel]({% post_url 2026-07-17-expert-parallel-moe-token-dispatch %}) 中，这种倾斜会同时放大三段开销：热点 rank 接收更多 dispatch 数据、执行更大的 expert GEMM，也最晚完成 combine。其余 rank 即使早已算完，也只能原地等待最慢者。在未做流水线重叠的同步执行下，整层延迟更接近最慢 rank 的端到端耗时：
 
 $$
 T_{MoE}\approx\max_r
@@ -33,7 +33,7 @@ $$
 
 ## 先区分逻辑 expert 与物理 expert
 
-模型 checkpoint 定义 $E$ 个逻辑 experts：
+模型 checkpoint 定义 $$E$$ 个逻辑 experts：
 
 ```text
 logical experts: e0, e1, e2, ..., e(E-1)
@@ -74,7 +74,7 @@ DeepSeek 开源 EPLB 的输出正是这两类映射，以及每个逻辑 expert 
 
 ### Expert load
 
-设本层在一轮非空 batch 中共有 $N_a>0$ 个有效 assignments（空 batch 无有效路由观测，跳过统计），逻辑 expert $e$ 收到 $n_e$ 个，则均值与专家级不均衡比为：
+设本层在一轮非空 batch 中共有 $$N_a>0$$ 个有效 assignments（空 batch 无有效路由观测，跳过统计），逻辑 expert $$e$$ 收到 $$n_e$$ 个，则均值与专家级不均衡比为：
 
 $$
 \bar n_e=\frac{N_a}{E}
@@ -88,7 +88,7 @@ $$
 
 ### Rank load
 
-设整个专家并行组包含 $P_e$ 个 ranks，其中 rank $r$ 上托管的物理专家副本集合为 $\mathcal P_r$，单个物理副本 $p$ 收到的 assignment 数为 $\ell_p$，则该 rank 的总负载与 rank 级不均衡比为：
+设整个专家并行组包含 $$P_e$$ 个 ranks，其中 rank $$r$$ 上托管的物理专家副本集合为 $$\mathcal P_r$$，单个物理副本 $$p$$ 收到的 assignment 数为 $$\ell_p$$，则该 rank 的总负载与 rank 级不均衡比为：
 
 $$
 L_r=\sum_{p\in\mathcal P_r}\ell_p
@@ -103,36 +103,36 @@ $$
 
 ### Node load 与跨节点 traffic
 
-节点 $m$ 的总负载为其内部各 rank 负载之和：
+节点 $$m$$ 的总负载为其内部各 rank 负载之和：
 
 $$
 L_m=\sum_{r\in m}L_r
 $$
 
-节点间均衡不仅影响算力利用率，还直接决定跨节点 RDMA 入流量（同样可用 $\max_m L_m$ 相对节点均值衡量）。如果某个热门 expert group 的所有副本都挤在同一台机器，命中该组的 token 就会集中压向这台机器的网卡。
+节点间均衡不仅影响算力利用率，还直接决定跨节点 RDMA 入流量（同样可用 $$\max_m L_m$$ 相对节点均值衡量）。如果某个热门 expert group 的所有副本都挤在同一台机器，命中该组的 token 就会集中压向这台机器的网卡。
 
 三个指标都需要逐层统计，因为不同 MoE layers 的专家分工差异明显。把所有层合并成一个全局平均，很容易掩盖少数关键层的严重热点。
 
 ## 训练时辅助损失在做什么
 
-经典 Top-$k$ routing 如果只优化语言建模主目标，router 往往会把大量 token 集中到少数 experts 上（即“专家坍缩”）。为此，训练框架通常引入辅助负载均衡损失（auxiliary load-balancing loss），促使路由概率与实际选中频率尽量均匀。
+经典 Top-$$k$$ routing 如果只优化语言建模主目标，router 往往会把大量 token 集中到少数 experts 上（即“专家坍缩”）。为此，训练框架通常引入辅助负载均衡损失（auxiliary load-balancing loss），促使路由概率与实际选中频率尽量均匀。
 
-一种常见写法是：对第 $e$ 个专家，设 $f_e$ 为本 batch 中被选中落入该专家的 token 占比（归一化满足 $\sum_e f_e=1$），$q_e$ 为路由给该专家的平均概率（满足 $\sum_e q_e=1$），$\alpha$ 为损失权重系数，则：
+一种常见写法是：对第 $$e$$ 个专家，设 $$f_e$$ 为本 batch 中被选中落入该专家的 token 占比（归一化满足 $$\sum_e f_e=1$$），$$q_e$$ 为路由给该专家的平均概率（满足 $$\sum_e q_e=1$$），$$\alpha$$ 为损失权重系数，则：
 
 $$
 L_{balance}
 =\alpha E\sum_{e=1}^{E}f_eq_e
 $$
 
-当所有专家完全均匀（$f_e = q_e = 1/E$）时，$E\sum_{e=1}^E f_e q_e = 1$ 取得下界；路由越集中，点积越大、惩罚越重。Switch Transformer、GShard 等模型的具体系数与归一化细节略有差别，但核心思想一致：给热点路由施加额外梯度惩罚。
+在 $$f_e \approx q_e$$ 或两者同序正相关的近似下，由 Cauchy–Schwarz / 排序不等式可得 $$E\sum_{e=1}^E f_e q_e \ge 1$$，当所有专家完全均匀（$$f_e = q_e = 1/E$$）时取到下界/基准值 $$1$$；路由越向少数专家集中，点积越大、惩罚越重。Switch Transformer、GShard 等模型的具体系数与归一化细节略有差别，但核心思想一致：给热点路由施加额外梯度惩罚。
 
-问题在于，auxiliary loss 的梯度会与语言建模主目标共同更新 router。$\alpha$ 太小，均衡力度不够；$\alpha$ 太大，模型会为了凑均匀而放弃最匹配的专家，形成所谓干扰梯度（interference gradient）。
+问题在于，auxiliary loss 的梯度会与语言建模主目标共同更新 router。$$\alpha$$ 太小，均衡力度不够；$$\alpha$$ 太大，模型会为了凑均匀而放弃最匹配的专家，形成所谓干扰梯度（interference gradient）。
 
 这属于训练阶段的模型设计。进入推理部署后，serving runtime 只能忠实执行 checkpoint 已经学到的 router，无法在推理时临时加回训练 loss 来修复热点。
 
 ## Auxiliary-loss-free balancing 的思路
 
-DeepSeek-V3 提出了一种不把全局均衡项直接写进主训练损失的策略。核心做法是在 Top-$k$ 选择前，为每个 expert 的亲和度打分（affinity score）加上一个动态偏置项 $b_e$：
+DeepSeek-V3 提出了一种不把全局均衡项直接写进主训练损失的策略。核心做法是在 Top-$$k$$ 选择前，为每个 expert 的亲和度打分（affinity score）加上一个动态偏置项 $$b_e$$：
 
 $$
 s'_e(x)=s_e(x)+b_e
@@ -140,10 +140,10 @@ $$
 
 Top-$$k$$ 选人时看加偏置后的 $$s'_e(x)$$，但最终加权合并专家输出时，门控权重仍按原始打分 $$s_e(x)$$ 计算。训练期间根据近期负载动态调整 $$b_e$$：
 
-- expert 过载（$n_e > \bar n$）时，降低其偏置 $b_e$；
-- expert 欠载（$n_e < \bar n$）时，提高其偏置 $b_e$。
+- expert 过载（$$n_e > \bar n$$）时，降低其偏置 $$b_e$$；
+- expert 欠载（$$n_e < \bar n$$）时，提高其偏置 $$b_e$$。
 
-用简化形式写出更新规则（其中 $\eta>0$ 为偏置更新步长，$\bar n$ 为专家平均负载）：
+用简化形式写出更新规则（其中 $$\eta>0$$ 为偏置更新步长，$$\bar n$$ 为专家平均负载）：
 
 $$
 b_e^{(t+1)}
@@ -178,18 +178,18 @@ DeepSeek EPLB 的核心函数接收形如：
 weight[layer, logical_expert]
 ```
 
-的负载矩阵。`weight[l,e]` 表示第 $l$ 层逻辑 expert $e$ 的预计工作量。仓库明确说明“如何预测 expert load”不在其范围内，常见输入是历史统计的 moving average。
+的负载矩阵。`weight[l,e]` 表示第 $$l$$ 层逻辑 expert $$e$$ 的预计工作量。仓库明确说明“如何预测 expert load”不在其范围内，常见输入是历史统计的 moving average。
 
-一个常用的平滑方式是指数移动平均（EMA，平滑系数 $\beta\in(0,1)$）：
+一个常用的平滑方式是指数移动平均（EMA，平滑系数 $$\beta\in(0,1)$$）：
 
 $$
 \hat n_e^{(t)}
 =\beta\hat n_e^{(t-1)}+(1-\beta)n_e^{(t)}
 $$
 
-$\beta$ 越接近 1，放置方案越稳定但追踪新热点越慢；$\beta$ 越小，响应越快却容易被单轮 batch 噪声带偏，引发频繁迁移。
+$$\beta$$ 越接近 1，放置方案越稳定但追踪新热点越慢；$$\beta$$ 越小，响应越快却容易被单轮 batch 噪声带偏，引发频繁迁移。
 
-负载权重也不必局限于纯 token count。如果不同 experts 的 GEMM kernel、量化格式或访存特征有差异，可以用拟合系数 $a,b,c$ 将 token 数、通信字节与计算时间组合成综合服务时间估计：
+负载权重也不必局限于纯 token count。如果不同 experts 的 GEMM kernel、量化格式或访存特征有差异，可以用拟合系数 $$a,b,c$$ 将 token 数、通信字节与计算时间组合成综合服务时间估计：
 
 $$
 w_e
@@ -200,15 +200,15 @@ $$
 
 ## 怎样给热点 expert 分配副本
 
-设逻辑 experts 数为 $E$，可用物理 slots 数为 $E+R$，其中 $R$ 是 redundant experts 数。每个逻辑 expert 至少有一个副本，额外 $R$ 个 slots 分给热点。
+设逻辑 experts 数为 $$E$$，可用物理 slots 数为 $$E+R$$，其中 $$R$$ 是 redundant experts 数。每个逻辑 expert 至少有一个副本，额外 $$R$$ 个 slots 分给热点。
 
-若 expert $e$ 有 $c_e$ 个副本，并能理想均匀分流，它的单副本负载近似：
+若 expert $$e$$ 有 $$c_e$$ 个副本，并能理想均匀分流，它的单副本负载近似：
 
 $$
 \ell_e=\frac{w_e}{c_e}
 $$
 
-目标是选择整数 $c_e\ge1$，满足：
+目标是选择整数 $$c_e\ge1$$，满足：
 
 $$
 \sum_e c_e=E+R
@@ -220,7 +220,7 @@ $$
 \min \max_e\frac{w_e}{c_e}
 $$
 
-EPLB 采用一个直观且对最小化 $\max_e(w_e/c_e)$ 目标严格最优的贪心过程：每一步都把下一个冗余副本分给当前单副本负载 `weight / replica_count` 最高的逻辑专家，直接压低当前的“木桶短板”。伪代码如下：
+EPLB 采用一个直观且对最小化 $$\max_e(w_e/c_e)$$ 目标严格最优的贪心过程：每一步都把下一个冗余副本分给当前单副本负载 `weight / replica_count` 最高的逻辑专家，直接压低当前的“木桶短板”。伪代码如下：
 
 ```text
 replica_count[e] = 1 for every logical expert
@@ -258,7 +258,7 @@ e3 replicas=1 → 20
 
 复制权重只是第一步。Router 仍输出 logical expert，runtime 必须在其合法副本中选一个 physical destination。
 
-最简单的静态均匀分流可以使用 round-robin 或 hash（其中 `logical_count[e]` 记录逻辑专家 $e$ 的有效副本数，用来截去矩形映射表中的无效填充位）：
+最简单的静态均匀分流可以使用 round-robin 或 hash（其中 `logical_count[e]` 记录逻辑专家 $$e$$ 的有效副本数，用来截去矩形映射表中的无效填充位）：
 
 ```text
 replicas = logical_to_physical[e][:logical_count[e]]
@@ -275,11 +275,11 @@ p = replicas[hash(request_id, token_position, layer_id) % len(replicas)]
 
 选择过程本身不能比要节省的 latency 更贵。Decode 小 batch 若为了每个 token 运行一次全局调度或同步所有 rank load，可能得不偿失。
 
-还要保持确定性映射的边界：同一 assignment 只能发给一个副本；combine 仍把结果映射回原 logical expert/Top-$k$ slot。副本不是让一个 token 重复算多次再投票。
+还要保持确定性映射的边界：同一 assignment 只能发给一个副本；combine 仍把结果映射回原 logical expert/Top-$$k$$ slot。副本不是让一个 token 重复算多次再投票。
 
 ## 把物理 experts 装箱到 GPUs
 
-得到副本集合后，还要把 physical experts 放入固定容量的 GPU slots。设每张 GPU 必须保存 $S$ 个 experts，EPLB 的 `balanced_packing` 按负载从大到小处理，并把每个 expert 放入当前总负载最小、且仍有 slot 的 GPU。
+得到副本集合后，还要把 physical experts 放入固定容量的 GPU slots。设每张 GPU 必须保存 $$S$$ 个 experts，EPLB 的 `balanced_packing` 按负载从大到小处理，并把每个 expert 放入当前总负载最小、且仍有 slot 的 GPU。
 
 这相当于带等数量约束的贪心装箱（greedy bin packing）：
 
@@ -346,7 +346,7 @@ J
 +\lambda_3 M_{migration}
 $$
 
-其中 $V_{inter-node}$ 表示候选方案下的跨节点通信量，$M_{migration}$ 表示从当前方案切换过去所需搬运或加载的专家权重字节数，$\lambda_1,\lambda_2,\lambda_3$ 为基于实测硬件 profile 标定的代价权重，而非拍脑袋的固定经验值。
+其中 $$V_{inter-node}$$ 表示候选方案下的跨节点通信量，$$M_{migration}$$ 表示从当前方案切换过去所需搬运或加载的专家权重字节数，$$\lambda_1,\lambda_2,\lambda_3$$ 为基于实测硬件 profile 标定的代价权重，而非拍脑袋的固定经验值。
 
 ## Prefill 与 Decode 为什么可能用不同 Plan
 
@@ -456,9 +456,9 @@ M_{expert}
 =3HIb_w
 $$
 
-其中 $H$ 是 hidden size，$I$ 是 expert intermediate size，$b_w$ 是每权重字节数；量化 scale、alignment 和 runtime layout 还会增加开销。
+其中 $$H$$ 是 hidden size，$$I$$ 是 expert intermediate size，$$b_w$$ 是每权重字节数；量化 scale、alignment 和 runtime layout 还会增加开销。
 
-如果每层增加 $R$ 个冗余副本，单层的集群额外权重显存约为 $R\times M_{expert}$。换算到整个模型（设共有 $L_{moe}$ 个 MoE 层）并均匀分摊到 $P_e$ 张 GPU 上，集群总增额与单卡增额分别约为：
+如果每层增加 $$R$$ 个冗余副本，单层的集群额外权重显存约为 $$R\times M_{expert}$$。换算到整个模型（设共有 $$L_{moe}$$ 个 MoE 层）并均匀分摊到 $$P_e$$ 张 GPU 上，集群总增额与单卡增额分别约为：
 
 $$
 M_{redundant,total}\approx L_{moe}\cdot R\cdot M_{expert},
@@ -513,7 +513,7 @@ assert p in logical_to_physical[logical]
 
 ### Assignment 守恒
 
-切换 plan 前后，logical Top-$k$ ids 与 router weights 完全相同；每个 assignment 恰好选择一个 physical replica。
+切换 plan 前后，logical Top-$$k$$ ids 与 router weights 完全相同；每个 assignment 恰好选择一个 physical replica。
 
 ### 数值对照
 
@@ -644,12 +644,12 @@ MoE 负载均衡不是一个开关，而是从模型训练到物理部署的多�
 可以用五条边界把它理清：
 
 1. 训练 auxiliary loss 或 dynamic bias 决定逻辑 experts 怎样被选中；
-2. EPLB 不改变 Top-$k$ 逻辑选择，只复制热点 experts 并调整物理 placement；
+2. EPLB 不改变 Top-$$k$$ 逻辑选择，只复制热点 experts 并调整物理 placement；
 3. Expert 均衡不等于 rank/node 均衡，必须把多个 experts 的负载与网络拓扑合并观察；
 4. 副本用权重显存换 straggler 改善，最终应以 TTFT/TPOT goodput 衡量；
 5. Rebalance 是带 generation 的分布式 rollout，不是原地改一张索引表。
 
-当 logical/physical 两层被清楚分开，训练策略、EPLB、DeepEP 就能各司其职：模型决定哪些 experts 合适，EPLB 决定等价副本放在哪里，DeepEP 负责 token 怎样高效到达那里。再向更大集群扩展时，问题就变成 Wide EP：当一个 EP group 横跨数十乃至数百 GPU，怎样控制 fan-out、层次化通信、并行分组和全局负载波动。
+当 logical/physical 两层被清楚分开，训练策略、EPLB、[DeepEP]({% post_url 2026-07-23-deepep-moe-dispatch-combine %}) 就能各司其职：模型决定哪些 experts 合适，EPLB 决定等价副本放在哪里，DeepEP 负责 token 怎样高效到达那里。再向更大集群扩展时，问题就变成 [Wide EP]({% post_url 2026-07-26-wide-expert-parallel-moe-serving %})：当一个 EP group 横跨数十乃至数百 GPU，怎样控制 fan-out、层次化通信、并行分组和全局负载波动。
 
 ## 参考资料
 

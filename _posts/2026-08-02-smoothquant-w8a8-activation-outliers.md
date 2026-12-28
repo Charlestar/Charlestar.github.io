@@ -478,7 +478,7 @@ SmoothQuant 的精髓不在于“把异常值抹掉”，而是巧用线性层�
 
 工程落地必须按顺序打通三道关卡：先在浮点域验证共享分支、$$\gamma/\beta$$ 与归约轴的等价折叠，再选定合适的编码与激活量化粒度，最后确保底层 kernel 真正以融合方式执行 INT8×INT8 矩阵乘。
 
-W8A8 把权重与激活同时压到 8 bit，主打原生 INT8 计算；接下来的 [AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 将进一步把权重压到 4 bit（W4A16），而 [W4A8]({% post_url 2026-08-04-w4a8-progressive-quantization-kernel %}) 则探索如何用 4-bit 权重存储去高效喂给 8-bit 矩阵乘指令。阅读后续两篇时，不妨始终把“权重存储位宽”与“矩阵乘操作数精度”分开对照。
+W8A8 把权重与激活同时压到 8 bit，主打原生 INT8 计算；本系列下一篇 [QLoRA]({% post_url 2026-10-15-qlora-nf4-frozen-base %}) 将转向冻结 4-bit 权重的微调范式，而后续的 [AWQ]({% post_url 2026-08-03-awq-activation-aware-weight-quantization %}) 与 [W4A8]({% post_url 2026-08-04-w4a8-progressive-quantization-kernel %}) 则分别沿着“4-bit 权重 + 16-bit 激活（W4A16）”与“4-bit 权重存储喂给 8-bit 矩阵乘”两条推理路线继续推进。对照阅读这些 4-bit 方案时，不妨始终把“权重存储位宽”与“矩阵乘操作数精度”分开审视。
 
 ## 参考资料
 

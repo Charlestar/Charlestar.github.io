@@ -42,19 +42,19 @@ QuantSpec 不删除 KV 条目，而是用较少 bit 近似它们。草稿仍能�
 
 ## 推测解码的收益由什么决定
 
-设草稿一次提出 $\gamma$ 个 token：
+设草稿一次提出 $$\gamma$$ 个 token：
 
 $$
 g_1,g_2,\ldots,g_\gamma
 $$
 
-目标模型对整段候选做一次前向，得到各位置的分布 $p_1,\ldots,p_\gamma$。草稿生成时的分布记为 $q_1,\ldots,q_\gamma$。经典随机采样验证会以：
+目标模型将上一轮新提交的边界 token 与整段候选一并做一次前向，得到各位置的分布 $$p_1,\ldots,p_{\gamma+1}$$（其中 $$p_{\gamma+1}$$ 用于全部候选通过时采样额外 bonus token）。草稿生成时的分布记为 $$q_1,\ldots,q_\gamma$$。经典随机采样验证会以：
 
 $$
 \min\left(1,\frac{p_i(g_i)}{q_i(g_i)}\right)
 $$
 
-的概率接受 $g_i$；首次拒绝时从修正分布采样，并丢弃后续候选。若全部接受，还可以从目标模型额外得到一个 token。
+的概率接受 $$g_i$$；首次拒绝时从修正分布采样，并丢弃后续候选。若全部接受，还可以从 $$p_{\gamma+1}$$ 额外得到一个 token。
 
 于是每轮时间可以粗略写成：
 
@@ -69,7 +69,7 @@ $$
 
 QuantSpec 同时在两个方向调整这笔账：
 
-1. 用 INT4 权重与 INT4 KV 视图降低 $T_{draft}$；
+1. 用 INT4 权重与 INT4 KV 视图降低 $$T_{draft}$$；
 2. 草稿与目标共享架构、保留全部上下文位置，以维持较高接受率。
 
 ## “自推测”不是再加载一个模型
@@ -88,8 +88,8 @@ QuantSpec 的 draft path 与 target path 使用相同架构和参数语义，但
 
 QuantSpec 的核心是 hierarchical quantization。对已经量化的历史 KV，不分别保存一份 draft INT4 cache 和一份 target INT8 cache，而是拆成两个 4-bit 分量：
 
-- $C_U^{\text{INT4}}$：上 4-bit，也是草稿直接使用的粗粒度表示；
-- $C_L^{\text{INT4}}$：对上 4-bit 量化残差再次量化得到的下 4-bit；
+- $$C_U^{\text{INT4}}$$：上 4-bit，也是草稿直接使用的粗粒度表示；
+- $$C_L^{\text{INT4}}$$：对上 4-bit 量化残差再次量化得到的下 4-bit；
 - 目标路径把二者组合，得到更细的 INT8 表示。
 
 论文将二者拼合为 8-bit 整数表示：
@@ -99,29 +99,29 @@ C^{\text{INT8}}
 = 2^4 C_U^{\text{INT4}} + C_L^{\text{INT4}}
 $$
 
-沿用 QuantSpec 论文的参数化约定，把 INT8 反量化的缩放因子（scale）和浮点域加性偏置分别记为 $S^{\text{INT8}}$ 与 $Z^{\text{INT8}}$（论文称后者为 zero point），重构浮点值的公式写作：
+沿用 QuantSpec 论文的参数化约定，把 INT8 反量化的缩放因子（scale）和浮点域加性偏置分别记为 $$S^{\text{INT8}}$$ 与 $$Z^{\text{INT8}}$$（论文称后者为 zero point），重构浮点值的公式写作：
 
 $$
 C^{\text{FP}}
 = C^{\text{INT8}}S^{\text{INT8}}+Z^{\text{INT8}}
 $$
 
-如果工程实现习惯保存**整数域**零点 $z$，反量化形式则会写成：
+如果工程实现习惯保存**整数域**零点 $$z$$，反量化形式则会写成：
 
 $$
 C^{\text{FP}}=(C^{\text{INT8}}-z)S^{\text{INT8}}
 $$
 
-当 $Z^{\text{INT8}}=-zS^{\text{INT8}}$ 时两式完全等价。对接 kernel、checkpoint 或量化工具时，先确认元数据里保存的是整数零点 $z$，还是已经乘过 scale 的浮点偏置 $Z^{\text{INT8}}$ 即可。
+当 $$Z^{\text{INT8}}=-zS^{\text{INT8}}$$ 时两式完全等价。对接 kernel、checkpoint 或量化工具时，先确认元数据里保存的是整数零点 $$z$$，还是已经乘过 scale 的浮点偏置 $$Z^{\text{INT8}}$$ 即可。
 
-为什么要把两层 4-bit 设计成 $2^4 C_U^{\text{INT4}} + C_L^{\text{INT4}}$？从反量化直觉来看非常清楚：
+为什么要把两层 4-bit 设计成 $$2^4 C_U^{\text{INT4}} + C_L^{\text{INT4}}$$？从反量化直觉来看非常清楚：
 
-1. 上层 $C_U^{\text{INT4}}$ 使用步长 $S_U$ 和浮点偏置 $Z_U$ 做非对称（asymmetric）四舍五入量化，给出粗近似 $C_U^{\text{INT4}} S_U + Z_U$；
-2. 这一步留下的量化残差 $r = C^{\text{FP}} - (C_U^{\text{INT4}} S_U + Z_U)$ 大致以 0 为中心，幅度落在 $\pm \frac{1}{2} S_U$ 附近；
-3. 下层 $C_L^{\text{INT4}}$ 用更细的步长 $S^{\text{INT8}} = S_U / 2^4$ 对残差 $r$ 做对称（symmetric）量化，相当于把粗糙的 4-bit 网格再细分成 16 份；
-4. 把粗近似与残差补偿相加，恰好得到 $(C_U^{\text{INT4}}\cdot 2^4 + C_L^{\text{INT4}})S^{\text{INT8}} + Z_U$，令 $Z^{\text{INT8}} = Z_U$ 即与上式严丝合缝。
+1. 上层 $$C_U^{\text{INT4}}$$ 使用步长 $$S_U$$ 和浮点偏置 $$Z_U$$ 做非对称（asymmetric）四舍五入量化，给出粗近似 $$C_U^{\text{INT4}} S_U + Z_U$$；
+2. 这一步留下的量化残差 $$r = C^{\text{FP}} - (C_U^{\text{INT4}} S_U + Z_U)$$ 大致以 0 为中心，幅度落在 $$\pm \frac{1}{2} S_U$$ 附近；
+3. 下层 $$C_L^{\text{INT4}}$$ 用更细的步长 $$S^{\text{INT8}} = S_U / 2^4$$ 对残差 $$r$$ 做对称（symmetric）量化，相当于把粗糙的 4-bit 网格再细分成 16 份；
+4. 把粗近似与残差补偿相加，恰好得到 $$(C_U^{\text{INT4}}\cdot 2^4 + C_L^{\text{INT4}})S^{\text{INT8}} + Z_U$$，令 $$Z^{\text{INT8}} = Z_U$$ 即与上式严丝合缝。
 
-因此，draft 路径只需读取 $C_U^{\text{INT4}}$ 就能拿到可用的 INT4 近似，target 路径同时读取 $C_U^{\text{INT4}}$ 与 $C_L^{\text{INT4}}$ 就能无额外重算地恢复出 INT8 精度。两条路径共享位平面（bit plane），不必在每轮开始时把 INT8 重新量化成另一份 INT4 cache。
+因此，draft 路径只需读取 $$C_U^{\text{INT4}}$$ 就能拿到可用的 INT4 近似，target 路径同时读取 $$C_U^{\text{INT4}}$$ 与 $$C_L^{\text{INT4}}$$ 就能无额外重算地恢复出 INT8 精度。两条路径共享位平面（bit plane），不必在每轮开始时把 INT8 重新量化成另一份 INT4 cache。
 
 可以把同一个缓存条目想象成两层叠加的精度视图：
 
@@ -134,7 +134,7 @@ $$
 
 ### 为什么上、下 4-bit 的量化方式不同
 
-由上面的构造可以看出：原始 KV 值本身分布往往不对称，所以上层 $C_U^{\text{INT4}}$ 采用 asymmetric round-to-nearest；扣除上层粗近似后，残差围绕 0 对称分布，因此下层 $C_L^{\text{INT4}}$ 采用 symmetric round-to-nearest 更贴合残差形态。
+由上面的构造可以看出：原始 KV 值本身分布往往不对称，所以上层 $$C_U^{\text{INT4}}$$ 采用 asymmetric round-to-nearest；扣除上层粗近似后，残差围绕 0 对称分布，因此下层 $$C_L^{\text{INT4}}$$ 采用 symmetric round-to-nearest 更贴合残差形态。
 
 这与直接截取普通 INT8 整数的高 4 位有所不同：QuantSpec 从四舍五入残差出发构造两层位平面，确保单独拿出上层就已经是误差受控的 INT4 近似，下层再精准补偿被舍去的小数部分。
 
@@ -145,7 +145,7 @@ Key 和 Value 的异常值结构并不相同。QuantSpec 延续 KV 量化研究�
 - K 使用 channel-wise 分组量化：固定 channel，在一组连续 token 中估计尺度；
 - V 使用 token-wise 分组量化：固定 token，在一组 channel 中估计尺度；
 - 两者都采用 per-group asymmetric quantization；
-- 论文实验把 group size $G$ 设为 head dimension，以平衡误差与 metadata/执行开销。
+- 论文实验把 group size $$G$$ 设为 head dimension，以平衡误差与 metadata/执行开销。
 
 一个普通对称量化公式可以帮助理解 scale 的含义：
 
@@ -167,7 +167,7 @@ confirmed prefix | g1 | g2 | g3 | g4
                          ^ target rejects here
 ```
 
-只有 $g_1$ 被接受；$g_2$ 需要替换为修正 token，$g_3,g_4$ 必须丢弃。如果每生成一个候选就把 KV 合并进分组量化 cache，拒绝时就要：
+只有 $$g_1$$ 被接受；$$g_2$$ 需要替换为修正 token，$$g_3,g_4$$ 必须丢弃。如果每生成一个候选就把 KV 合并进分组量化 cache，拒绝时就要：
 
 1. 找到候选所在量化 group；
 2. 解包或反量化整组；
@@ -183,7 +183,7 @@ QuantSpec 用 double full-precision buffer 同时解决这两个问题。
 
 ## 双缓冲如何维护可提交边界
 
-Full-precision 区总容量为 $2G$，分成两个长度为 $G$ 的部分：
+Full-precision 区总容量为 $$2G$$，分成两个长度为 $$G$$ 的部分：
 
 $$
 [C_{F_1}, C_{F_2}]
@@ -191,10 +191,10 @@ $$
 
 它们的职责不同：
 
-- $C_{F_1}$ 保存已经确认、但暂未量化的最近一组 token；
-- $C_{F_2}$ 接收本轮及后续 decode 新产生的 token，其中可能包含未验证候选。
+- $$C_{F_1}$$ 保存已经确认、但暂未量化的最近一组 token；
+- $$C_{F_2}$$ 接收本轮及后续 decode 新产生的 token，其中可能包含未验证候选。
 
-在长前缀场景下，prefill（预填充）完成后较早的历史前缀会压缩为 $C_U,C_L$，最近 $G$ 到 $2G$ 个 token 保持全精度：其中 $C_{F_1}$ 固定容纳已确认的一组 $G$ 个 token，其余由 $C_{F_2}$ 容纳；decode 时新产生的 KV 追加到 $C_{F_2}$。若整个输入前缀本身不足 $G$ 个 token，则先全部留在全精度缓冲区中，等累积足够多的已确认 token 后再进入分组量化与轮换流程。
+在长前缀场景下，prefill（预填充）完成后较早的历史前缀会压缩为 $$C_U,C_L$$，最近 $$G$$ 到 $$2G$$ 个 token 保持全精度：其中 $$C_{F_1}$$ 固定容纳已确认的一组 $$G$$ 个 token，其余由 $$C_{F_2}$$ 容纳；decode 时新产生的 KV 追加到 $$C_{F_2}$$。若整个输入前缀本身不足 $$G$$ 个 token，则先全部留在全精度缓冲区中，等累积足够多的已确认 token 后再进入分组量化与轮换流程。
 
 一次推测轮次的状态变化可以写成：
 
@@ -216,9 +216,9 @@ $$
    否则保留 F1，继续填充 F2；不能把未确认候选当作已满的一组
 ```
 
-上述流程显式加入了容量边界约束：单轮草稿长度 $\gamma$ 不能超过 $C_{F_2}$ 的剩余空间，防止越过 $2G$ 的总缓冲容量。由于所有未确认候选都隔离在全精度缓冲区 $C_{F_2}$ 中，回滚只需修改逻辑长度指针，无需触碰已经打包的量化历史；同时量化频率从“每生成一步都量化”摊销为“大约每确认 $G$ 个 token 量化一次”。
+上述流程显式加入了容量边界约束：计入上一轮刚提交、尚未物化 KV 的修正/奖励边界 token 后，本轮目标前向实际需向 $$C_{F_2}$$ 写入 $$1+\gamma$$ 个新 KV 槽位，因此 $$1+\gamma$$ 不能超过 $$C_{F_2}$$ 的剩余空间（或须提前为该边界 token 预留槽位），防止越过 $$2G$$ 的总缓冲容量。由于所有未确认候选都隔离在全精度缓冲区 $$C_{F_2}$$ 中，回滚只需修改逻辑长度指针，无需触碰已经打包的量化历史；同时量化频率从“每生成一步都量化”摊销为“大约每确认 $$G$$ 个 token 量化一次”。
 
-当有效前缀不少于 $G$ 时，最近至少 $G$ 个 token 始终保持全精度，这也能显著缩小草稿与目标在局部上下文上的 logits 差异。对自然语言生成而言，近期上下文通常对下一词影响很强；而较远的历史信息则继续完整保存在分层量化缓存中，避免了稀疏淘汰丢掉远端证据的问题。
+当有效前缀不少于 $$G$$ 时，最近至少 $$G$$ 个 token 始终保持全精度，这也能显著缩小草稿与目标在局部上下文上的 logits 差异。对自然语言生成而言，近期上下文通常对下一词影响很强；而较远的历史信息则继续完整保存在分层量化缓存中，避免了稀疏淘汰丢掉远端证据的问题。
 
 ## 一轮 QuantSpec 的完整流程
 
@@ -226,15 +226,15 @@ $$
 
 ### 1. Prefill
 
-目标模型处理完整 prompt，生成初始 KV。除 recent buffer 外的前缀被量化为 upper/lower 两个 INT4 位平面；长前缀的最近 $G$ 至 $2G$ 个条目保留 full precision，不足 $G$ 时保留实际全部条目。
+目标模型处理完整 prompt，生成初始 KV。除 recent buffer 外的前缀被量化为 upper/lower 两个 INT4 位平面；长前缀的最近 $$G$$ 至 $$2G$$ 个条目保留 full precision，不足 $$G$$ 时保留实际全部条目。
 
 ### 2. Draft
 
-量化权重路径连续运行 $\gamma$ 次。Attention 对旧历史只加载 $C_U$，对近期部分读取 $C_{F_1},C_{F_2}$。每次生成的候选 KV 追加到 $C_{F_2}$，并保存草稿概率 $q_i$。
+量化权重路径连续运行 $$\gamma$$ 次。Attention 对旧历史只加载 $$C_U$$，对近期部分读取 $$C_{F_1},C_{F_2}$$。每次生成的候选 KV 追加到 $$C_{F_2}$$，并保存草稿概率 $$q_i$$。
 
 ### 3. Verify
 
-目标路径一次处理候选序列。旧历史同时读取 $C_U$ 与 $C_L$ 恢复 INT8，近期仍用 full precision buffer，得到目标分布 $p_i$。
+目标路径一次处理候选序列。旧历史同时读取 $$C_U$$ 与 $$C_L$$ 恢复 INT8，近期仍用 full precision buffer，得到目标分布 $$p_i$$。
 
 ### 4. Accept 或 correct
 
@@ -242,11 +242,11 @@ $$
 
 ### 5. KV rollback
 
-把 $C_{F_2}$ 的逻辑长度截到目标模型已经为之计算出有效 KV 的接受前缀；首个被拒候选及其后的候选 KV 都要丢弃。拒绝时采样出的修正 token、以及全接受时产生的额外 token，此刻只是已经提交的输出 token：验证 forward 并没有以它为输入，因此它的 KV 要在下一次 forward（或显式的额外 forward）中计算，不能把被拒候选的 KV 改名后继续使用。量化历史不受影响。
+把 $$C_{F_2}$$ 的逻辑长度截到目标模型已经为之计算出有效 KV 的接受前缀；首个被拒候选及其后的候选 KV 都要丢弃。拒绝时采样出的修正 token、以及全接受时产生的额外 token，此刻只是已经提交的输出 token：验证 forward 并没有以它为输入，因此它的 KV 要在下一次 forward（或显式的额外 forward）中计算，不能把被拒候选的 KV 改名后继续使用。量化历史不受影响。
 
 ### 6. Buffer rotation
 
-当 recent 区达到容量条件且本轮验证已经结束，量化稳定的 $C_{F_1}$ 并追加到 $C_U,C_L$；再把 $C_{F_2}$ 中已确认部分向前移动，为下轮候选腾出空间。
+当 recent 区达到容量条件且本轮验证已经结束，量化稳定的 $$C_{F_1}$$ 并追加到 $$C_U,C_L$$；再把 $$C_{F_2}$$ 中已确认部分向前移动，为下轮候选腾出空间。
 
 这套顺序体现了一个关键不变量：**任何进入不可逆量化历史的 KV，都必须对应已经提交的上下文 token，并且由 target path 对该 token 作为输入完成过计算。**
 
@@ -275,7 +275,7 @@ $$
 - 与 value 累积；
 - 合并 full-precision recent buffer 对应的 attention 分块。
 
-论文将量化历史视作多个 Flash Decoding chunk，再把最长 $2G$ 的 full-precision 区作为额外 chunk，最后用 log-sum-exp 语义合并各块结果。这让双缓冲不会破坏 Flash Decoding 的分块并行方式。
+论文将量化历史视作多个 Flash Decoding chunk，再把最长 $$2G$$ 的 full-precision 区作为额外 chunk，最后用 log-sum-exp 语义合并各块结果。这让双缓冲不会破坏 Flash Decoding 的分块并行方式。
 
 论文报告自定义 kernel 在其测试配置下，相对 FP16 FlashAttention kernel 有显著加速；这是 kernel-level 对比，不能直接当成端到端生成倍数。端到端还包括权重层、draft 多轮、target verify、sampling 和 buffer 管理。
 
@@ -291,7 +291,7 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 
 ## 如何阅读论文里的 2.49 倍
 
-论文在 RTX A6000 节点上评测 Llama-2-7B-32K-Instruct 与 LWM-Text-Chat-128k，batch size 为 1，覆盖 PG19、Multi-LexSum 和长上下文摘要数据。报告的最高约 $2.49\times$ 是 128K 特定设置相对自回归目标基线的结果，同时该设置下多个稀疏 KV 对比基线出现了显存溢出（OOM）。
+论文在 RTX A6000 节点上评测 Llama-2-7B-32K-Instruct 与 LWM-Text-Chat-128k，batch size 为 1，覆盖 PG19、Multi-LexSum 与 $$\infty\text{BENCH Sum}$$ 等长上下文摘要数据。报告的最高约 $$2.49\times$$ 是 128K 特定设置相对自回归目标基线的结果，同时该设置下多个稀疏 KV 对比基线出现了显存溢出（OOM）。
 
 这个数字成立于论文配置，不能直接外推到：
 
@@ -321,7 +321,7 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 
 ### 阶段三：加入 self-draft
 
-先不做随机接受，只记录相同 prefix 下 draft 与 target 的 top-1 一致率、概率 KL 和接受长度分布。调整 $\gamma$ 时同时观察 draft 成本与 wasted verify work。
+先不做随机接受，只记录相同 prefix 下 draft 与 target 的 top-1 一致率、概率 KL 和接受长度分布。调整 $$\gamma$$ 时同时观察 draft 成本与 wasted verify work。
 
 ### 阶段四：加入事务式 KV
 
@@ -330,7 +330,7 @@ QuantSpec 的消融提供了一个比“量化总能加速”更细的结论：
 - 第一个候选就拒绝；
 - 中间候选拒绝；
 - 全部接受并追加 extra token；
-- $C_{F_2}$ 恰好跨过容量边界；
+- $$C_{F_2}$$ 恰好跨过容量边界；
 - 客户端取消发生在 draft 与 verify 之间；
 - batch 中不同请求接受长度不同。
 
@@ -355,7 +355,7 @@ QuantSpec 论文给出的是面向研究验证的系统原型，并非 vLLM 或 
 - block allocator 必须知道两种 packed plane 的物理地址；
 - scheduler 要为 draft/verify 预留 lookahead slots；
 - batch 中每个请求有独立的 speculative frontier；
-- CUDA graph 要覆盖不同 $\gamma$ 和 rollback 长度，或建立有限 shape bucket；
+- CUDA Graph 要覆盖不同 $$\gamma$$ 和 rollback 长度，或建立有限 shape bucket；
 - prefix cache 命中条目需要兼容量化 scale 与模型配置；
 - tensor parallel 下 cache plane 与验证结果必须一致提交。
 

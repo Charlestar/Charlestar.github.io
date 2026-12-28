@@ -270,7 +270,7 @@ Jev 所说的“不生成文本”，也不表示网络上不存在 JSON 字符�
 
 上线时先让它旁路给建议，用真实结果验证政策；之后逐步接管可恢复、低副作用的动作。对账户修改、资金、资源删除等动作，即使模型给出强烈肯定，也仍须通过独立的权限、确认和执行前状态检查。决策置信度不能替代授权，也不能替代 [Agent 工作流]({% post_url 2026-05-14-langgraph-mcp-practical-guide %})的幂等与恢复机制。
 
-本文配套的离线检查可复算 Score、分组校准反例与成本门控：
+本文配套的离线检查脚本位于站点仓库的 [`scripts/reviews/sep30-jev-examples.mjs`](https://github.com/Charlestar/Charlestar.github.io/blob/master/scripts/reviews/sep30-jev-examples.mjs)，在仓库根目录运行即可复算 Score、分组校准反例与成本门控：
 
 ```sh
 node scripts/reviews/sep30-jev-examples.mjs

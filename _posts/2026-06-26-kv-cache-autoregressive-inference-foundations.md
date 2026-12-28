@@ -41,13 +41,13 @@ $$
 x_1,x_2,\ldots,x_L
 $$
 
-模型第一次前向得到下一个 token $x_{L+1}$。为了生成 $x_{L+2}$，输入变成：
+模型第一次前向得到下一个 token $$x_{L+1}$$。为了生成 $$x_{L+2}$$，输入变成：
 
 $$
 x_1,x_2,\ldots,x_L,x_{L+1}
 $$
 
-在 decoder-only Transformer 的第 $\ell$ 层，输入隐藏状态矩阵 $X^{(\ell)}$ 分别乘以线性投影权重 $W_Q^{(\ell)}, W_K^{(\ell)}, W_V^{(\ell)}$，得到 Query、Key 和 Value：
+在 decoder-only Transformer 的第 $$\ell$$ 层，输入隐藏状态矩阵 $$X^{(\ell)}$$ 分别乘以线性投影权重 $$W_Q^{(\ell)}, W_K^{(\ell)}, W_V^{(\ell)}$$，得到 Query、Key 和 Value：
 
 $$
 Q^{(\ell)}=X^{(\ell)}W_Q^{(\ell)}
@@ -58,9 +58,9 @@ K^{(\ell)}=X^{(\ell)}W_K^{(\ell)},\qquad
 V^{(\ell)}=X^{(\ell)}W_V^{(\ell)}
 $$
 
-为什么可以直接复用历史位置的 K 和 V？直觉来自**因果掩码（causal mask）**：在标准 decoder-only 模型中，位置 $i$ 只能关注自己及更早的位置 $1\ldots i$，完全看不到未来的新 token $x_{L+1}$。因此，只要处于确定性推理路径（关闭训练时的 dropout 等随机操作），且模型权重、前缀 token、位置编码与 mask 配置保持不变，历史位置 $1\ldots L$ 的隐藏状态与 K/V 数值就不会因序列变长而改变。反之，若某些特殊位置编码会随总序列长度变化而改写旧位置，或模型包含非因果的全序列操作，就不能仅凭文本前缀相同就认定历史缓存等价。
+为什么可以直接复用历史位置的 K 和 V？直觉来自**因果掩码（causal mask）**：在标准 decoder-only 模型中，位置 $$i$$ 只能关注自己及更早的位置 $$1\ldots i$$，完全看不到未来的新 token $$x_{L+1}$$。因此，只要处于确定性推理路径（关闭训练时的 dropout 等随机操作），且模型权重、前缀 token、位置编码与 mask 配置保持不变，历史位置 $$1\ldots L$$ 的隐藏状态与 K/V 数值就不会因序列变长而改变。反之，若某些特殊位置编码会随总序列长度变化而改写旧位置，或模型包含非因果的全序列操作，就不能仅凭文本前缀相同就认定历史缓存等价。
 
-在满足因果复用条件时，新一轮真正新增的只有位置 $L+1$ 对应的：
+在满足因果复用条件时，新一轮真正新增的只有位置 $$L+1$$ 对应的：
 
 $$
 k_{L+1}^{(\ell)},v_{L+1}^{(\ell)}
@@ -72,13 +72,13 @@ $$
 K_{1:L}^{(\ell)},V_{1:L}^{(\ell)}
 $$
 
-这就是可以缓存的依据。Query 则不同：普通增量 decode 只需要新位置的 $q_{L+1}$ 来预测下一个 token，历史 Query 不会在未来步骤再次使用，所以通常不保存 Q Cache。
+这就是可以缓存的依据。Query 则不同：普通增量 decode 只需要新位置的 $$q_{L+1}$$ 来预测下一个 token，历史 Query 不会在未来步骤再次使用，所以通常不保存 Q Cache。
 
 “KV Cache”这个名字不是随意省略 Q；它反映了自回归 attention 的真实复用方向。
 
 ## 一轮 Decode 如何使用缓存
 
-对单个 attention head（单头维度记为 $d$），当前第 $t$ 个新 token 的 query 为：
+对单个 attention head（单头维度记为 $$d$$），当前第 $$t$$ 个新 token 的 query 为：
 
 $$
 q_t\in\mathbb{R}^{1\times d}
@@ -91,7 +91,7 @@ K_{1:t}\in\mathbb{R}^{t\times d},\qquad
 V_{1:t}\in\mathbb{R}^{t\times d}
 $$
 
-本轮 attention 先计算新 query 对全部 $t$ 个位置的相似度打分 $s_t \in \mathbb{R}^{1\times t}$，再归一化成注意力权重 $p_t$，最后对历史 Value 加权求和得到输出 $o_t \in \mathbb{R}^{1\times d}$：
+本轮 attention 先计算新 query 对全部 $$t$$ 个位置的相似度打分 $$s_t \in \mathbb{R}^{1\times t}$$，再归一化成注意力权重 $$p_t$$，最后对历史 Value 加权求和得到输出 $$o_t \in \mathbb{R}^{1\times d}$$：
 
 $$
 s_t=\frac{q_tK_{1:t}^T}{\sqrt d}
@@ -116,7 +116,7 @@ after : same cache becomes input state for next step
 
 每个 Transformer layer 都有自己的 K/V，因为每层 hidden state 和投影权重不同。某一层的 cache 不能直接被另一层使用。
 
-对于 $L_{layers}$ 层模型，一个请求实际上维护的是：
+对于 $$L_{layers}$$ 层模型，一个请求实际上维护的是：
 
 ```text
 layer 0:          K/V for all cached positions
@@ -148,7 +148,7 @@ Prefill 计算量大、token 并行度高，通常偏计算密集；decode 每�
 
 ## 不使用 Cache 时，复杂度怎样增长
 
-考虑标准自回归采样（不含推测解码验证与提前终止）：设输入 prompt 长度为正整数 $L\ge1$，需要生成 $T\ge1$ 个输出 token。把输出第一个生成 token 的 prompt 前向记为第 $t=0$ 步（输入长度为 $L$），后续每步的输入长度依次为 $L+1,\ldots,L+T-1$。
+考虑标准自回归采样（不含推测解码验证与提前终止）：设输入 prompt 长度为正整数 $$L\ge1$$，需要生成 $$T\ge1$$ 个输出 token。把输出第一个生成 token 的 prompt 前向记为第 $$t=0$$ 步（输入长度为 $$L$$），后续每步的输入长度依次为 $$L+1,\ldots,L+T-1$$。
 
 先看线性投影与 MLP 的 token 计算次数。不使用 cache 时，每步都要把当前整个序列重算一遍，累计处理的 token 总数为：
 
@@ -163,16 +163,16 @@ $$
 L+T-1
 $$
 
-个 token 各算一次投影与 MLP：prompt 的 $L$ 个 token 在 prefill 阶段算一次，前 $T-1$ 个已生成 token 在各自进入下一步 decode 时各算一次；最后一个返回给用户的输出 token 不必再送回模型前向。
+个 token 各算一次投影与 MLP：prompt 的 $$L$$ 个 token 在 prefill 阶段算一次，前 $$T-1$$ 个已生成 token 在各自进入下一步 decode 时各算一次；最后一个返回给用户的输出 token 不必再送回模型前向。
 
-再看 Dense attention 的 Query-Key 配对计算量。对于长度为 $n$ 的因果注意力，第 $i$ 个位置关注前 $i$ 个位置，完整因果下三角恰好包含 $\frac{n(n+1)}{2}$ 次点积配对。不使用 cache 时，每一步都要把迄今为止的整个下三角重算一遍：
+再看 Dense attention 的 Query-Key 配对计算量。对于长度为 $$n$$ 的因果注意力，第 $$i$$ 个位置关注前 $$i$$ 个位置，完整因果下三角恰好包含 $$\frac{n(n+1)}{2}$$ 次点积配对。不使用 cache 时，每一步都要把迄今为止的整个下三角重算一遍：
 
 $$
 \sum_{t=0}^{T-1}\frac{(L+t)(L+t+1)}{2}
 =\Theta\!\left(TL^2+LT^2+T^3\right)
 $$
 
-启用 KV Cache 后，prefill 阶段先算完边长为 $L$ 的因果下三角，随后 $T-1$ 步 decode 每次只为新来的那一行 Query 计算 $L+t$ 次点积：
+启用 KV Cache 后，prefill 阶段先算完边长为 $$L$$ 的因果下三角，随后 $$T-1$$ 步 decode 每次只为新来的那一行 Query 计算 $$L+t$$ 次点积：
 
 $$
 \frac{L(L+1)}{2}+\sum_{t=1}^{T-1}(L+t)
@@ -180,24 +180,24 @@ $$
 =\Theta\!\left(L^2+TL+T^2\right)
 $$
 
-这个恒等式非常直观：**有缓存时，整次生成恰好只算了一遍边长为 $L+T-1$ 的因果下三角；没缓存时，每生成一个新 token 都要把不断变大的下三角从头重算一遍。** 端到端量级对比为：
+这个恒等式非常直观：**有缓存时，整次生成恰好只算了一遍边长为 $$L+T-1$$ 的因果下三角；没缓存时，每生成一个新 token 都要把不断变大的下三角从头重算一遍。** 端到端量级对比为：
 
 ```text
 recompute:  O(TL² + LT² + T³)
 cached:     O(L² + TL + T²)
 ```
 
-只有当 $L$ 与 $T$ 随总序列长度同阶增长时，二者才常被粗略简称为“累计三次”与“累计二次”；在长输入、短输出（$T\ll L$）场景下，保留 $L$ 与 $T$ 的展开式能更清楚地看出瓶颈落在何处。以上讨论聚焦算法工作量，不包含具体 kernel 融合、prefill 并行度与批处理效应。KV Cache 让增量生成从不可接受的重复前缀重算，收敛为每步随上下文线性增长的 attention 读取。
+只有当 $$L$$ 与 $$T$$ 随总序列长度同阶增长时，二者才常被粗略简称为“累计三次”与“累计二次”；在长输入、短输出（$$T\ll L$$）场景下，保留 $$L$$ 与 $$T$$ 的展开式能更清楚地看出瓶颈落在何处。以上讨论聚焦算法工作量，不包含具体 kernel 融合、prefill 并行度与批处理效应。KV Cache 让增量生成从不可接受的重复前缀重算，收敛为每步随上下文线性增长的 attention 读取。
 
 ## 每个 Token 的 KV Cache 占多少显存
 
 设：
 
-- 层数为 $L_{layers}$；
-- KV head 数为 $H_{kv}$；
-- 每个 head 维度为 $d$；
-- cache dtype 每元素字节数为 $b$；
-- token 数为 $N$。
+- 层数为 $$L_{layers}$$；
+- KV head 数为 $$H_{kv}$$；
+- 每个 head 维度为 $$d$$；
+- cache dtype 每元素字节数为 $$b$$；
+- token 数为 $$N$$。
 
 每层每 token 有 K 和 V 两份，因此：
 
@@ -213,7 +213,7 @@ Bytes_{KV}
 =N\cdot2L_{layers}H_{kv}db
 $$
 
-如果 batch 内有多个请求 $r$，长度各为 $N_r$：
+如果 batch 内有多个请求 $$r$$，长度各为 $$N_r$$：
 
 $$
 Bytes_{batch}
@@ -256,7 +256,7 @@ $$
 
 ## MHA、GQA、MQA 如何改变 Cache
 
-设 Query head 数为 $H_q$。
+设 Query head 数为 $$H_q$$。
 
 ### Multi-Head Attention
 
@@ -286,7 +286,7 @@ $$
 1<H_{kv}<H_q
 $$
 
-每组 Query heads 共享一个 KV head。例如 $H_q=32,H_{kv}=8$，每 4 个 Q heads 共用 K/V。
+每组 Query heads 共享一个 KV head。例如 $$H_q=32,H_{kv}=8$$，每 4 个 Q heads 共用 K/V。
 
 容量相对 MHA 的比例为：
 
@@ -295,13 +295,13 @@ $$
 =\frac{H_{kv}}{H_q}
 $$
 
-GQA 的目标是在 MHA 质量和 MQA 推理效率之间折中。博客已有一篇文章专门讨论其训练与模型质量；这里最需要记住的是：**KV head 数直接进入每 token 显存和每轮读取字节数。**
+GQA 的目标是在 MHA 质量和 MQA 推理效率之间折中。博客已有 [GQA 分组查询注意力详解]({% post_url 2026-03-17-GQA分组查询注意力详解 %}) 专门讨论其训练与模型质量；这里最需要记住的是：**KV head 数直接进入每 token 显存和每轮读取字节数。**
 
 ## Decode 为什么常受显存带宽限制
 
 普通 decode 阶段，每条请求每轮只新增一个 query。线性投影和 MLP 可以把整个 batch 拼成较大的矩阵乘法来吃满算力，但每条请求的注意力历史各不相同，attention 必须把该请求全部历史 K/V 从 HBM（高带宽显存）搬进芯片。
 
-从计算强度（arithmetic intensity，即每搬运 1 字节数据所执行的浮点运算次数）看，1 个 query 读入每个历史 K/V 元素，只做极少次乘加（在 FP16 下约 1 FLOP/byte 量级），远低于现代 GPU 动辄数百 FLOP/byte 的算力带宽比。因此 Tensor Core 大部分时间都在等显存供数。设本轮需读取的历史缓存总量为 $M_{KV,read}$，有效显存带宽为 $BW$，单看读取下界就有：
+从计算强度（arithmetic intensity，即每搬运 1 字节数据所执行的浮点运算次数）看，1 个 query 读入每个历史 K/V 元素，只做极少次乘加（MHA 在 FP16 下约 1 FLOP/byte 量级；GQA 会因 $$H_q / H_{kv}$$ 个 Query head 共享同一组 KV head 而把单 KV 复用的计算强度抬升同等倍率，例如 4 FLOP/byte），但仍远低于现代 GPU 动辄数百 FLOP/byte 的算力带宽比。因此 Tensor Core 大部分时间都在等显存供数。设本轮需读取的历史缓存总量为 $$M_{KV,read}$$，有效显存带宽为 $$BW$$，单看读取下界就有：
 
 $$
 T_{attention}\gtrsim\frac{M_{KV,read}}{BW}
@@ -371,7 +371,7 @@ Chunked prefill、prefix reuse 和 P/D transfer 都要保持全局 position 连�
 
 ## Cache Position 为什么不能等同于数组下标
 
-最简单单请求 cache 可以用 `cache_position=t` 写入第 $t$ 行。但在线引擎中：
+最简单单请求 cache 可以用 `cache_position=t` 写入第 $$t$$ 行。但在线引擎中：
 
 - batch 中请求长度不同；
 - 已完成请求会离开，新请求进入同一 batch row；
@@ -391,7 +391,7 @@ physical block ID + block offset
 
 Batch row 只是本轮 kernel 中的临时槽位。若 cache 直接把当前 batch index 当作长期归属，Continuous Batching（连续批处理）一旦在请求结束或加入时重排 batch，就可能让请求读到别人的历史。
 
-PagedAttention 的 block table 正是把逻辑位置映射到物理 blocks；本系列下一篇会专门解释这层虚拟内存式映射。
+[PagedAttention]({% post_url 2026-03-17-PagedAttention与vLLM内存管理 %}) 的 block table 正是把逻辑位置映射到物理 blocks；本系列下一篇会专门解释这层虚拟内存式映射。
 
 ## 为什么预分配最大长度会浪费显存
 
@@ -419,7 +419,7 @@ KV Cache 是状态本身；PagedAttention 是管理状态物理空间的方法�
 
 ## Block Size 是容量与 Kernel 的共同参数
 
-若每 block 容纳 $B_t$ 个 token，请求长度 $N$ 需要：
+若每 block 容纳 $$B_t$$ 个 token，请求长度 $$N$$ 需要：
 
 $$
 N_{blocks}=\left\lceil\frac{N}{B_t}\right\rceil
@@ -462,7 +462,7 @@ request B: [system prompt][user B]
 
 引擎通常以 block token 内容、父 block hash 和额外 identity 生成 cache key。只按原始文本字符串比较不够，因为 tokenizer/chat template 可能不同；只按 token IDs 比较在带 adapter 或多模态条件时也不够。
 
-Prefix reuse 减少 prefill 计算和 TTFT（首 Token 延迟），但不会减少后续 decode 对这些历史 K/V 的读取量。RadixAttention 会把不同长度的共享 prefix 组织成 radix tree，本系列已有文章单独展开这套数据结构。
+Prefix reuse 减少 prefill 计算和 TTFT（首 Token 延迟），但不会减少后续 decode 对这些历史 K/V 的读取量。[RadixAttention]({% post_url 2026-05-12-SGLang与RadixAttention详解 %}) 会把不同长度的共享 prefix 组织成 radix tree，本系列已有文章单独展开这套数据结构。
 
 ## Copy-on-Write 为什么会出现在 KV Cache 中
 
@@ -569,17 +569,17 @@ $$
 
 如果 attention kernel 先把 4-bit cache 全量解压到大临时 buffer，再计算，显存峰值和带宽收益可能下降。真正有效的路径应在读取 tile 时融合解量化，或直接使用低精度计算。
 
-NVFP4 文章会继续讨论 Blackwell 上的 4-bit 格式和硬件路径；这里先把它放在 KV 容量公式中的 `b` 项理解。
+[NVFP4 KV Cache]({% post_url 2026-06-02-nvfp4-kv-cacheblackwell %}) 文章会继续讨论 Blackwell 上的 4-bit 格式和硬件路径；这里先把它放在 KV 容量公式中的 `b` 项理解。
 
 ## Sliding Window 为什么可以限制 Cache 长度
 
-若模型每层只允许当前 token 关注最近 $W$ 个位置，那么更旧 K/V 对该层未来输出不再可见，可以使用 cyclic buffer：
+若模型每层只允许当前 token 关注最近 $$W$$ 个位置，那么更旧 K/V 对该层未来输出不再可见，可以使用 cyclic buffer：
 
 $$
 slot=t\bmod W
 $$
 
-每层最大缓存从 $N$ 限制为 $W$。但现代模型可能混合：
+每层最大缓存从 $$N$$ 限制为 $$W$$。但现代模型可能混合：
 
 - 部分层 full attention；
 - 部分层 sliding window；
@@ -592,13 +592,13 @@ Cache manager 因此可能需要多个 pools，按 KV heads、head dim、window 
 
 ## Tensor Parallel 下 Cache 如何分片
 
-在 head-wise Tensor Parallel 中，Q/K/V heads 分给不同 ranks。若 $H_{kv}$ 能被 TP size 整除，每张卡只保存本地 KV heads：
+在 head-wise Tensor Parallel 中，Q/K/V heads 分给不同 ranks。若 $$H_{kv}$$ 能被 TP size 整除，每张卡只保存本地 KV heads：
 
 $$
 Bytes_{KV,rank}\approx\frac{Bytes_{KV,total}}{TP}
 $$
 
-但 GQA/MQA 会出现 $H_{kv}<TP$。此时可能：
+但 GQA/MQA 会出现 $$H_{kv}<TP$$。此时可能：
 
 - 复制某些 KV heads 到多个 ranks；
 - 使用不同 attention parallel layout；
@@ -623,7 +623,7 @@ Decode 时新 Query 需要读取分布在多个 ranks 的 KV：
 
 Cache 容量随 CP 分摊，但单 token 延迟会因跨卡通信（collective/P2P）而增加。长上下文是否值得开启 CP，取决于单卡容量、KV read 时间和网络延迟。
 
-这与 Ring Attention 文章形成连接：训练/prefill 的长 Q 可以用大量本地计算隐藏 K/V 通信，decode 的 Q 很短，通信更容易暴露。
+这与 [Ring Attention]({% post_url 2026-06-17-ring-attention-sequence-parallelism %}) 文章形成连接：训练/prefill 的长 Q 可以用大量本地计算隐藏 K/V 通信，decode 的 Q 很短，通信更容易暴露。
 
 ## Prefix Cache、Session Cache 与模型状态不要混用
 
@@ -654,7 +654,7 @@ M_{GPU}
 +M_{reserve}
 $$
 
-将除 KV 之外的各项合计为 $M_{other}=M_{weights}+M_{activations}+M_{runtime}+M_{reserve}$，即可得到可分配的 KV pool 大小：
+将除 KV 之外的各项合计为 $$M_{other}=M_{weights}+M_{activations}+M_{runtime}+M_{reserve}$$，即可得到可分配的 KV pool 大小：
 
 $$
 M_{KVpool}
@@ -748,7 +748,7 @@ $$
 
 ### Position Off-by-One
 
-把当前 token 写入 slot $t+1$，或 attention 只读到 $t-1$，会造成输出偏差。需要用逐 token reference 比较每层 K/V 和 logits。
+把当前 token 写入 slot $$t+1$$，或 attention 只读到 $$t-1$$，会造成输出偏差。需要用逐 token reference 比较每层 K/V 和 logits。
 
 ### Batch Row 串线
 
@@ -845,7 +845,7 @@ D: cancelled mid-step
 
 KV Cache 来自 causal Transformer 的一个稳定性质：历史 token 的 K/V 不会因未来 token 到来而改变。Prefill 一次建立每层缓存，decode 每轮只追加新 token 的 K/V，并用新 Q 读取整个历史。
 
-它把重复计算问题转换成显存与带宽问题（其中 $b$ 为 cache dtype 每元素字节数）：
+它把重复计算问题转换成显存与带宽问题（其中 $$b$$ 为 cache dtype 每元素字节数）：
 
 $$
 Bytes_{token}
@@ -859,11 +859,12 @@ $$
 有了这些基础，本系列后续文章的分工会更清晰：
 
 ```text
-PagedAttention -> KV blocks 如何按需分配和映射
-RadixAttention -> 不同请求的公共 prefix 如何组织与复用
-SnapKV         -> 长提示词下如何用观察窗口筛选保留位置
-Mooncake/NIXL  -> KV blocks 如何跨节点、跨存储层流动与交接
-NVFP4 KV       -> 每个 cache element 如何进一步压缩至 4-bit 级别
+PagedAttention   -> KV blocks 如何按需分配和映射
+RadixAttention   -> 不同请求的公共 prefix 如何组织与复用
+SnapKV           -> 长提示词下如何用观察窗口筛选保留位置
+Mooncake/NIXL    -> KV blocks 如何跨节点、跨存储层流动与交接
+NVFP4 KV         -> 每个 cache element 如何进一步压缩至 4-bit 级别
+分离式 KV 隔离   -> 异步 RDMA 传输中止时如何以延迟释放避免跨请求 Use-After-Free
 ```
 
 KV Cache 并不是 attention 的附属数组，而是 LLM Serving 中最重要的动态状态。调度、内存、网络和 kernel 的许多设计，最终都在回答同一个问题：下一 token 所需的历史状态放在哪里、由谁拥有、何时读取、何时可以安全回收。
@@ -875,4 +876,4 @@ KV Cache 并不是 attention 的附属数组，而是 LLM Serving 中最重要�
 - [GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints](https://arxiv.org/abs/2305.13245)
 - [Efficient Memory Management for Large Language Model Serving with PagedAttention](https://arxiv.org/abs/2309.06180)
 - [TensorRT-LLM KV Cache System](https://nvidia.github.io/TensorRT-LLM/features/kvcache.html)
-- [TensorRT-LLM Attention](https://nvidia.github.io/TensorRT-LLM/latest/torch/attention.html)
+- [TensorRT-LLM Attention](https://github.com/NVIDIA/TensorRT-LLM/blob/main/docs/source/features/attention.md)

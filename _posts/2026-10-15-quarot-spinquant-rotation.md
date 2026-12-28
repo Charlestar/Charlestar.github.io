@@ -202,7 +202,7 @@ $$
 
 代入验证立得 $$\operatorname{RMS}_\epsilon(hR)W'_{\mathrm{in}}+b_{\mathrm{in}}=\operatorname{RMS}_\epsilon(h)RR^T\Gamma W_{\mathrm{in}}+b_{\mathrm{in}}=u$$，一模一样！在实际 Transformer 中，Attention 里的 $$W_Q,W_K,W_V$$ 共用同一个前序 RMSNorm，MLP 里的 `gate_proj` 与 `up_proj` 也共用同一个前序 RMSNorm，所有这些下游消费者都必须同步融合 $$\Gamma$$ 并左乘 $$R^T$$，缺一不可。到了子层末尾，把输出投影权重改写为 $$W'_{\mathrm{out}}=W_{\mathrm{out}}R$$、输出偏置改写为 $$b'_{\mathrm{out}}=b_{\mathrm{out}}R$$，子层输出就重新回到旋转残差基 $$R$$ 中，与主干残差无缝相加。[QuaRot v2，§3.4 与 Stage 1a](https://arxiv.org/html/2404.00456v2#S3.SS4)
 
-首尾两端也必须闭合：最开头的词嵌入矩阵（Embedding）输出先右乘 $$R$$ 送入旋转残差流；最末尾的最终 RMSNorm 先将自身增益融进 LM Head，LM Head 再左乘 $$R^T$$ 把隐状态还原回原始词表 logits。任何直接注入残差流的附加向量、共享参数或偏置，都必须遵守这套坐标约定。
+首尾两端也必须闭合：最开头的词嵌入矩阵（Embedding）输出先右乘 $$R$$ 送入旋转残差流；最末尾的最终 RMSNorm 先将自身增益融进 LM Head，LM Head 再左乘 $$R^T$$ 把隐状态还原回原始词表 logits。特别注意，若模型采用了词表权重共享（tied embeddings，即 Embedding 与 LM Head 共享同一张权重表），在将最终 RMSNorm 增益融进 LM Head 并分别施加旋转前，必须先解除共享（untie），否则改写一端会直接破坏另一端的等价性。任何直接注入残差流的附加向量、共享参数或偏置，都必须遵守这套坐标约定。
 
 需要注意的是，这套简洁的等变性质不能原样套用到标准 **LayerNorm** 上。LayerNorm 多了一步“减去各通道均值”，几何上等价于向“全 1 向量”的正交补空间投影；而一般正交矩阵并不保持全 1 方向，去均值与旋转通常不交换（对 OPT 这类 LayerNorm 架构，需先单独把去均值操作吸收进前驱线性层权重再做旋转）。实际校验预处理脚本时，必须逐项核对原始缩放参数、$$\epsilon$$、全部消费者分支与首尾残差基是否完整闭合。[固定版 QuaRot 融合与旋转代码](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/rotation_utils.py)、[norm 实现](https://github.com/spcl/QuaRot/blob/5008669b08c1f11f9b64d52d16fddd47ca754c5a/fake_quant/model_utils.py)
 

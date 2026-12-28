@@ -287,3 +287,14 @@ def capture_window(workload, prefix):
 这也回到开篇关于 `empty_cache()` 的疑问：它只负责把整段未使用的空闲缓存退还给 CUDA（供其他进程或非 PyTorch 库使用，或在特定场景辅助后续分配），既删不掉活跃对象，也不是修复引用泄漏的手段。更何况 native 分配器在申请失败时本来就会自动执行缓存回收与重试，每轮训练手动插一句 `empty_cache()` 往往只增开销、不治病根（详见 [`empty_cache` 文档](https://docs.pytorch.org/docs/2.8/generated/torch.cuda.memory.empty_cache.html)）。
 
 每次面对显存疑难，把三个问题逐一答实：**哪些对象必须活着？哪些 block 已能安全复用？哪些整段 segment 可以归还？** 把 Python 生命周期、CUDA stream 顺序与分配器地址布局一一对齐后，OOM 就不再是一句模糊的容量告警，而是一起证据确凿、可复现、可闭环验证的工程事件。
+
+## 参考资料
+
+- [PyTorch Blog: Understanding GPU Memory 1 — Visualizing All Allocations over Time](https://pytorch.org/blog/understanding-gpu-memory-1/)
+- [PyTorch 2.8 文档：Understanding CUDA Memory Usage](https://docs.pytorch.org/docs/2.8/torch_cuda_memory.html)
+- [PyTorch Memory Visualizer](https://pytorch.org/memory_viz)
+- [PyTorch 2.8 CUDA Semantics：Memory Management（`PYTORCH_CUDA_ALLOC_CONF`）](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+- [PyTorch 2.8 API：`torch.Tensor.record_stream`](https://docs.pytorch.org/docs/2.8/generated/torch.Tensor.record_stream.html)
+- [PyTorch 2.8 API：`torch.cuda.memory.empty_cache`](https://docs.pytorch.org/docs/2.8/generated/torch.cuda.memory.empty_cache.html)
+- [PyTorch v2.8.0 源码：`c10/cuda/CUDACachingAllocator.cpp`](https://github.com/pytorch/pytorch/blob/v2.8.0/c10/cuda/CUDACachingAllocator.cpp)
+- [PyTorch v2.8.0 源码：`torch/cuda/memory.py`](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/cuda/memory.py)

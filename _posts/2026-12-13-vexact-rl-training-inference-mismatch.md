@@ -54,7 +54,7 @@ $$
 | **Qwen3-30B-A3B MoE**（DAPO 训练） | vLLM（存在 TIM） | 前 280 步升至 `0.574`，随后**崩盘跌至 `0.255`** | 从峰值 `0.293` **暴跌至 `0.067`** | MoE 动态门控对数值扰动极度敏感，TIM 单独触发全局崩溃 |
 | **Qwen3-30B-A3B MoE**（DAPO 训练） | **VeXact（$$\delta_t = 0$$）** | 全程平稳上升至 **`0.753`** | 持续爬升至 **`0.534`**（约 8× 于崩溃组） | 消除 TIM 后，完全相同的超参与随机种子全程稳定收敛 |
 
-这组对照把悬案彻底钉死了：两组实验唯一的区别就是 `$$\delta_t$$ 是否为零`。特别是对包含稀疏专家门控的 MoE 模型而言，采样与训练之间一丁点浮点偏移就可能在临界位置触发不同的专家路由倾向，进而引发梯度范数剧烈震荡并迅速演变为不可逆的策略崩塌。
+这组对照把悬案彻底钉死了：两组实验唯一的区别就是“$$\delta_t$$ 是否为零”。特别是对包含稀疏专家门控的 MoE 模型而言，采样与训练之间一丁点浮点偏移就可能在临界位置触发不同的专家路由倾向，进而引发梯度范数剧烈震荡并迅速演变为不可逆的策略崩塌。
 
 ## 三、深度拆解：为什么 PPO/GRPO 里的“重算”和“直传”都会翻车？
 
@@ -119,19 +119,18 @@ $$
 1. **序列级拒绝采样（Sequence Rejection）必须锚定 $$r_{\mathrm{corr}}$$ 而非 $$r_{\mathrm{ppo}}$$**：如果要剔除整条失配过大的脏轨迹（$$\sum_{t=1}^T K_3(q_t) > \tau_{\mathrm{seq}}$$），门控信号 $$q_t$$ 选用 $$r_{\mathrm{corr}, t}$$ 显著优于选用 $$r_{\mathrm{ppo}, t}^{\mathrm{rollout}}$$。因为 $$r_{\mathrm{corr}}$$ 纯粹度量“训练与采样在起跑线上的硬件数值错位”，而 $$r_{\mathrm{ppo}}$$ 把正常的策略学习步幅也混了进去，容易误杀高价值的正常更新样本。
 2. **Token 级截断重要性采样（TIS）+ 基于 $$r_{\mathrm{corr}}$$ 的序列拒绝双层联防最逼近 VeXact**：
 
-$$
-\mathcal{L}_{\mathrm{TIS+SRS}} = \mathbf{1}\!\left[\sum_{t=1}^{T} K_3(r_{\mathrm{corr}, t}) \le \tau_{\mathrm{seq}}\right] \sum_{t=1}^{T} \min(r_{\mathrm{corr}, t},\, \tau_{\mathrm{tok}})\,\mathcal{L}_{\mathrm{ppo}}\!\left(r_{\mathrm{ppo}, t}^{\mathrm{train}}, A_t\right)
-$$
+   $$
+   \mathcal{L}_{\mathrm{TIS+SRS}} = \mathbf{1}\!\left[\sum_{t=1}^{T} K_3(r_{\mathrm{corr}, t}) \le \tau_{\mathrm{seq}}\right] \sum_{t=1}^{T} \min(r_{\mathrm{corr}, t},\, \tau_{\mathrm{tok}})\,\mathcal{L}_{\mathrm{ppo}}\!\left(r_{\mathrm{ppo}, t}^{\mathrm{train}}, A_t\right)
+   $$
 
-这一组合之所以奏效，是因为 TIM 同时在两个尺度上作案：局部单个 Token 的 $$\lvert \delta_t \rvert \approx 1.0$$ 尖刺靠外层 $$\min(r_{\mathrm{corr}, t}, \tau_{\mathrm{tok}})$$ 既完成了从训练分母向真实采样分母的换元、又削平了极端权重爆炸；而整条轨迹多步温和漂移的累积污染，则由外层基于 $$r_{\mathrm{corr}}$$ 的序列指示函数一票否决（选用 $$K_1$$ 或 $$K_3$$ 聚合差异不大，非负凸函数 $$K_3$$ 更稳健）。
+   这一组合之所以奏效，是因为 TIM 同时在两个尺度上作案：局部单个 Token 的 $$\lvert \delta_t \rvert \approx 1.0$$ 尖刺靠外层 $$\min(r_{\mathrm{corr}, t}, \tau_{\mathrm{tok}})$$ 既完成了从训练分母向真实采样分母的换元、又削平了极端权重爆炸；而整条轨迹多步温和漂移的累积污染，则由外层基于 $$r_{\mathrm{corr}}$$ 的序列指示函数一票否决（选用 $$K_1$$ 或 $$K_3$$ 聚合差异不大，非负凸函数 $$K_3$$ 更稳健）。
 3. **事后补丁不是银弹，且不能与异步策略陈旧度混为一谈**：事后拒绝只能丢掉已经花算力采出来的样本（损失一部分有效探索信号），且截断阈值 $$\tau_{\mathrm{tok}}, \tau_{\mathrm{seq}}$$ 若没有 VeXact 这样的零失配参考极难盲调；此外在异步 RL 流水线中，“策略版本落后（Staleness）”与“算子数值失配（TIM）”是两类机理完全不同的离策略源——能治陈旧度的 PPO 裁剪治不了 TIM，必须分开诊断。
 
-下面这段可在本地 CPU 上直接运行的 JavaScript 诊断算例，完整复现了：(1) 权重刚同步完（$$\theta = \theta_{\mathrm{old}}$$）时，为什么 Recomputation 的 $$K_1/K_3$$ 监控恒为 0 彻底漏报 TIM，而 Bypass 在第 0 步就产生非零虚假比率偏移；(2) 双层 `TIS + r_corr 序列拒绝` 如何同时压制单点 `|delta| = 0.95` 毛刺与整条高漂移轨迹，并在零失配轨迹上与 VeXact 严格一致。
+下面这段可在本地 CPU 上直接运行的 JavaScript 诊断算例，完整复现了：(1) 权重刚同步完（$$\theta = \theta_{\mathrm{old}}$$）时，为什么 Recomputation 的 $$K_3$$ 监控恒为 0 彻底漏报 TIM，而 Bypass 在第 0 步就产生非零虚假比率偏移；(2) 双层 `TIS + r_corr 序列拒绝` 如何在正向单点毛刺（$$\delta_t = +0.95$$，$$r_{\mathrm{corr}} \approx 2.59 > \tau_{\mathrm{tok}} = 1.5$$）上触发 Token 级截断、在整条高漂移轨迹上触发序列拒绝，并在零失配轨迹上与 VeXact 严格一致。
 
 <!-- example: vexact-tim-diagnostics -->
 ```javascript
 // PPO 比率 KL 估计器 (Schulman 2020) 与裁剪代理损失
-const k1Estimator = r => -Math.log(r);
 const k3Estimator = r => (r - 1) - Math.log(r); // 恒 >= 0，仅当 r === 1 时为 0
 
 function ppoClippedLoss(ratio, advantage, eps = 0.2) {
@@ -161,6 +160,8 @@ function diagnoseTrajectory({
   let recompLoss = 0;
   let bypassLoss = 0;
   let tisInnerLoss = 0;
+  let uncappedIsLoss = 0;
+  let truncatedTokens = 0;
   let skewDiffSum = 0;
 
   for (let t = 0; t < T; t += 1) {
@@ -174,9 +175,12 @@ function diagnoseTrajectory({
     k3BypassSum += k3Estimator(rRollout);
     k3CorrSum += k3Estimator(rCorr);
 
-    recompLoss += ppoClippedLoss(rTrain, adv, eps);
+    const tokenPpoLoss = ppoClippedLoss(rTrain, adv, eps);
+    recompLoss += tokenPpoLoss;
     bypassLoss += ppoClippedLoss(rRollout, adv, eps);
-    tisInnerLoss += Math.min(rCorr, tauTok) * ppoClippedLoss(rTrain, adv, eps);
+    uncappedIsLoss += rCorr * tokenPpoLoss;
+    if (rCorr > tauTok) truncatedTokens += 1;
+    tisInnerLoss += Math.min(rCorr, tauTok) * tokenPpoLoss;
 
     // 比较训练分母与采样分母下的零中心损失贡献偏移
     skewDiffSum += zeroCenteredContribution(rTrain, adv) - zeroCenteredContribution(rRollout, adv);
@@ -188,17 +192,18 @@ function diagnoseTrajectory({
     k3BypassMean: Number((k3BypassSum / T).toFixed(5)),
     k3CorrSum: Number(k3CorrSum.toFixed(5)),
     sequenceAccepted,
+    truncatedTokens,
     recompLoss: Number(recompLoss.toFixed(5)),
     bypassLoss: Number(bypassLoss.toFixed(5)),
+    uncappedIsLoss: Number(uncappedIsLoss.toFixed(5)),
     tisSrsLoss: sequenceAccepted ? Number(tisInnerLoss.toFixed(5)) : 0,
     skewDiffSum: Number(skewDiffSum.toFixed(5)),
   };
 }
 
-// 场景 A：刚同步完权重（第 1 个 mini-step，curr === trainerOld），但第 3 个 token 存在 |delta|=0.95 的 TIM 尖刺
+// 场景 A：刚同步完权重（第 1 个 mini-step，curr === trainerOld），但第 3 个 token 存在 delta = -0.95 的 TIM 尖刺
 const rolloutOld = [-0.28, -0.06, -0.31, -0.69];
 const trainerOldSpike = [-0.28, -0.06, -0.31, -1.64]; // delta = [0, 0, 0, -0.95]
-const trainerAfterMiniStep = [-0.26, -0.05, -0.33, -1.58]; // 经过一步正常小更新
 const advs = [1.2, 0.8, -0.9, -1.5];
 
 // 第 0 步快照：Recomputation 的 K3 监控完全为 0（失明），而 Bypass K3 与零中心损失偏移已显著非零
@@ -225,9 +230,20 @@ const severeDriftRejected = diagnoseTrajectory({
   advantages: advs,
   tauSeq: 0.25,
 });
+
+// 场景 D：正向单点尖刺（第 3 个 token delta = +0.95 => r_corr ≈ 2.59 > tauTok = 1.5），
+// 在序列门控允许保留轨迹（tauSeq = 1.0）时，触发 Token 级 TIS 截断以压平极端权重
+const positiveSpikeClipped = diagnoseTrajectory({
+  rolloutOldLogProbs: [-0.28, -0.06, -0.31, -1.64],
+  trainerOldLogProbs: [-0.28, -0.06, -0.31, -0.69], // delta = [0, 0, 0, +0.95]
+  trainerCurrLogProbs: [-0.26, -0.05, -0.33, -0.65],
+  advantages: advs,
+  tauTok: 1.5,
+  tauSeq: 1.0,
+});
 ```
 
-从 `step0Blindness` 可以一眼看穿为什么线上只盯 `ppo_kl` 抓不住 TIM 崩盘前兆：权重还没更新时，`k3RecompMean` 精准等于 **`0`**（训练器自己跟自己比当然零散度），可实际上采样侧与训练侧已经产生了显著的 `k3CorrSum` 与 `skewDiffSum`；而在 `vexactAligned` 零失配参考下，所有修正项自然退化为 `1`，重算、直传与 `TIS+SRS` 损失分毫不差地收敛到同一个真值。
+从 `step0Blindness` 可以一眼看穿为什么线上只盯 `ppo_kl` 抓不住 TIM 崩盘前兆：权重还没更新时，`k3RecompMean` 精准等于 **`0`**（训练器自己跟自己比当然零散度），可实际上采样侧与训练侧已经产生了显著的 `k3CorrSum` 与 `skewDiffSum`；在 `positiveSpikeClipped` 中，单个正向尖刺（$$\delta_t = +0.95$$、$$r_{\mathrm{corr}} \approx 2.59$$）被 Token 级截断 $$\min(r_{\mathrm{corr}}, 1.5)$$ 精准削平，避免未截断重要性权重放大损失尖峰；而在 `vexactAligned` 零失配参考下，所有修正项自然退化为 `1`，重算、直传与 `TIS+SRS` 损失分毫不差地收敛到同一个真值。
 
 ## 五、给 RL 后训练基础设施团队的落地建议与边界
 

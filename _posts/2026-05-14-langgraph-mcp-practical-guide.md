@@ -193,7 +193,7 @@ MCP 数据层基于 JSON-RPC。经典有状态会话的生命周期为：
 ```text
 client                              server
   │                                   │
-  ├──── initialize(version,           │
+  ├──── initialize(protocolVersion,   │
   │      clientInfo, capabilities) ──►│
   │                                   │
   │◄── protocolVersion, serverInfo, ──┤
@@ -275,7 +275,7 @@ async def search_papers(state: ResearchState, gateway: ToolGateway):
     return {"evidence": normalize_papers(result)}
 ```
 
-这段代码故意不绑定 MCP SDK 的具体 transport 类。升级 SDK 时只修改 gateway，graph 的状态与业务测试无需随之重写。
+注册到 LangGraph 时注意：`add_node` 不会按自定义参数名自动注入 `gateway`（标准节点签名为 `(state)`、`(state, config)` 或 `(state, runtime)`），实际绑定可通过闭包、`functools.partial` 预绑定，或将 `gateway` 放入 `runtime.context` 在节点内读取。这段代码故意不绑定 MCP SDK 的具体 transport 类。升级 SDK 时只修改 gateway，graph 的状态与业务测试无需随之重写。
 
 ## 失败恢复不等于“自动重试一切”
 

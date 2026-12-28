@@ -13,9 +13,9 @@ mathjax: true
 tags: [注意力机制, 分布式训练]
 ---
 
-FlashAttention 让单张 GPU 不再物化完整的 $N\times N$ attention matrix，但一条足够长的序列仍然可能放不进单卡。
+FlashAttention 让单张 GPU 不再物化完整的 $$N\times N$$ attention matrix，但一条足够长的序列仍然可能放不进单卡。
 
-原因不只来自 attention score。模型在训练时还要保存输入 hidden states、Q/K/V、输出、归一化统计与反向传播需要的状态；即使使用重计算，单卡也要容纳整条序列的 $O(Nd)$ 激活。序列从 32K 增长到 1M token 时，线性状态本身就足以越过显存上限，dense attention 的计算量更会按 $N^2$ 增长。
+原因不只来自 attention score。模型在训练时还要保存输入 hidden states、Q/K/V、输出、归一化统计与反向传播需要的状态；即使使用重计算，单卡也要容纳整条序列的 $$O(Nd)$$ 激活。序列从 32K 增长到 1M token 时，线性状态本身就足以越过显存上限，dense attention 的计算量更会按 $$N^2$$ 增长。
 
 Ring Attention 的思路是把序列切成多个连续块，每张设备只持有其中一块 Q/K/V。计算 attention 时，Q 留在本地，K/V block 沿设备组成的环逐站传递；每收到一块 K/V，就运行一次本地 blockwise attention，并用 online Softmax 把局部结果精确合并。
 
@@ -34,15 +34,15 @@ Q stays local; K/V rotate around the ring.
 
 ## 单卡 FlashAttention 的边界在哪里
 
-设 batch size 为 $B$、序列长度为 $N$、hidden size 为 $D$、注意力头维度为 $d$。FlashAttention 避免保存每个 head 的 $N\times N$ 中间矩阵，因此 attention 额外显存不再按 $O(N^2)$ 增长。
+设 batch size 为 $$B$$、序列长度为 $$N$$、hidden size 为 $$D$$、注意力头维度为 $$d$$。FlashAttention 避免保存每个 head 的 $$N\times N$$ 中间矩阵，因此 attention 额外显存不再按 $$O(N^2)$$ 增长。
 
-但模型仍然至少需要处理线性规模的状态（以 MHA 且 $D = Hd$ 为例）：
+但模型仍然至少需要处理线性规模的状态（以 MHA 且 $$D = Hd$$ 为例）：
 
 $$
 X,Q,K,V,O\in\mathbb{R}^{B\times N\times D}
 $$
 
-训练还会叠加各层激活、梯度、optimizer state 和临时 workspace。Activation checkpointing 能用重算换显存，不能让本地 $N$ 无限增长。
+训练还会叠加各层激活、梯度、optimizer state 和临时 workspace。Activation checkpointing 能用重算换显存，不能让本地 $$N$$ 无限增长。
 
 更重要的是，单 GPU 即使勉强放下输入，attention 算术量仍约为：
 
@@ -50,7 +50,7 @@ $$
 F_{attn}=O(BN^2dH)
 $$
 
-其中 $H$ 是 head 数。FlashAttention 优化 IO 与 kernel 效率，没有改变 dense attention 的二次计算。
+其中 $$H$$ 是 head 数。FlashAttention 优化 IO 与 kernel 效率，没有改变 dense attention 的二次计算。
 
 于是长上下文扩展有两个相互独立的问题：
 
@@ -61,21 +61,21 @@ Ring Attention 主要解决这两个系统问题，不减少模型原本要计�
 
 ## 为什么沿序列维切分
 
-假设有 $P$ 张设备，将长度 $N$ 的序列均匀切分，每张设备持有：
+假设有 $$P$$ 张设备，将长度 $$N$$ 的序列均匀切分，每张设备持有：
 
 $$
 N_{local}=\frac{N}{P}
 $$
 
-个连续 token。以单样本、单注意力头为例，设备 $p$ 持有：
+个连续 token。以单样本、单注意力头为例，设备 $$p$$ 持有：
 
 $$
 Q_p,K_p,V_p\in\mathbb{R}^{N_{\text{local}}\times d}
 $$
 
-这样 embedding、RMSNorm/LayerNorm、MLP 等按 token 独立的算子都可以在本地块执行。单卡激活长度从 $N$ 降到 $N/P$，理想情况下可处理的全局序列长度随设备数近似线性增长。
+这样 embedding、RMSNorm/LayerNorm、MLP 等按 token 独立的算子都可以在本地块执行。单卡激活长度从 $$N$$ 降到 $$N/P$$，理想情况下可处理的全局序列长度随设备数近似线性增长。
 
-难点集中在 self-attention。设备 $p$ 的每个 $Q_p$ 仍要看到全局：
+难点集中在 self-attention。设备 $$p$$ 的每个 $$Q_p$$ 仍要看到全局：
 
 $$
 K=[K_0;K_1;\ldots;K_{P-1}],
@@ -83,7 +83,7 @@ K=[K_0;K_1;\ldots;K_{P-1}],
 V=[V_0;V_1;\ldots;V_{P-1}]
 $$
 
-最直接的做法是 all-gather 所有 K/V 到每张卡，再运行本地 Q 对全局 KV 的 attention。计算是正确的，却让每张卡重新持有长度 $N$ 的 K/V，破坏了序列分片的容量目标。
+最直接的做法是 all-gather 所有 K/V 到每张卡，再运行本地 Q 对全局 KV 的 attention。计算是正确的，却让每张卡重新持有长度 $$N$$ 的 K/V，破坏了序列分片的容量目标。
 
 Ring Attention 不 all-gather 完整 K/V，而是让每张卡任何时刻只接收一个远端 block，算完后再转发。
 
@@ -113,7 +113,7 @@ device 2 receives (K1,V1): Q2 x (K1,V1)
 device 3 receives (K2,V2): Q3 x (K2,V2)
 ```
 
-继续旋转，经过 $P$ 轮后，每个 $Q_p$ 与所有 K/V blocks 都完成 attention。K/V 始终以块为单位流动，每张卡只需本地 block、一个接收 buffer 和一个发送/计算中的 buffer，而不需要完整复制全序列。
+继续旋转，经过 $$P$$ 轮后，每个 $$Q_p$$ 与所有 K/V blocks 都完成 attention。K/V 始终以块为单位流动，每张卡只需本地 block、一个接收 buffer 和一个发送/计算中的 buffer，而不需要完整复制全序列。
 
 可以把 forward 抽象成：
 
@@ -132,17 +132,17 @@ for step in range(world_size):
 local_output = finalize(state)
 ```
 
-这是省略了具体通信 API 的教学版本：$P$ 次 block 计算只需 $P-1$ 次传输，最后一轮无需再把已见过的 K/V 绕回来；$P=1$ 时不通信。这里的 owner 公式对应前述环方向，mask 使用全局 Q/K 位置，而不是把 step 当作位置。关键不在 Python 循环，而在 `async_send_recv` 与 `block_attention` 是否能真正并发，以及 `merge_online_softmax` 是否保持全局 Softmax 的数值语义。
+这是省略了具体通信 API 的教学版本：$$P$$ 次 block 计算只需 $$P-1$$ 次传输，最后一轮无需再把已见过的 K/V 绕回来；$$P=1$$ 时不通信。这里的 owner 公式对应前述环方向，mask 使用全局 Q/K 位置，而不是把 step 当作位置。关键不在 Python 循环，而在 `async_send_recv` 与 `block_attention` 是否能真正并发，以及 `merge_online_softmax` 是否保持全局 Softmax 的数值语义。
 
 ## 局部 Softmax 为什么不能直接相加
 
-设备 $p$ 的 Q block 分别对多个 K blocks 计算 score（为书写简洁，暂将缩放因子 $1/\sqrt{d}$ 吸收进 $Q_p$ 或分数中）：
+设备 $$p$$ 的 Q block 分别对多个 K blocks 计算 score（为书写简洁，暂将缩放因子 $$1/\sqrt{d}$$ 吸收进 $$Q_p$$ 或分数中）：
 
 $$
 S^{(j)}=Q_pK_j^T
 $$
 
-若对每个 $S^{(j)}$ 单独做 Softmax，再把输出相加：
+若对每个 $$S^{(j)}$$ 单独做 Softmax，再把输出相加：
 
 $$
 \sum_j \operatorname{softmax}(S^{(j)})V_j
@@ -152,11 +152,11 @@ $$
 
 正确合并需要维护每个 query row 的：
 
-- 当前全局最大值 $m$；
-- 按该最大值缩放后的指数和 $\ell$；
-- 未最终归一化的 value 累积 $\widetilde O$。
+- 当前全局最大值 $$m$$；
+- 按该最大值缩放后的指数和 $$\ell$$；
+- 未最终归一化的 value 累积 $$\widetilde O$$。
 
-对新 score block $S$：
+对新 score block $$S$$：
 
 $$
 m' = \max(m,\operatorname{rowmax}(S))
@@ -174,13 +174,13 @@ $$
 +e^{S-m'}V
 $$
 
-所有 K/V blocks 处理完后，每行输出向量除以对应行的标量 $\ell_i$：
+所有 K/V blocks 处理完后，每行输出向量除以对应行的标量 $$\ell_i$$：
 
 $$
 O=\operatorname{diag}(\ell)^{-1}\widetilde O
 $$
 
-初始状态为 $m=-\infty,\ell=0,\widetilde O=0$。全 mask 的局部行必须返回“无贡献”状态，并在 merge 中直接跳过；两个空状态不能通过 $e^{-\infty-(-\infty)}$ 合并。第一个有效块到来时旧状态权重取 0，后续非空块再使用上述递推。全局仍无有效 key 的行，需按接口约定返回零输出或拒绝输入，不能执行 $0/0$。这对 padding、分段文档与 causal 的未来 shard 尤其重要。
+初始状态为 $$m=-\infty,\ell=0,\widetilde O=0$$。全 mask 的局部行必须返回“无贡献”状态，并在 merge 中直接跳过；两个空状态不能通过 $$e^{-\infty-(-\infty)}$$ 合并。第一个有效块到来时旧状态权重取 0，后续非空块再使用上述递推。全局仍无有效 key 的行，需按接口约定返回零输出或拒绝输入，不能执行 $$0/0$$。这对 padding、分段文档与 causal 的未来 shard 尤其重要。
 
 这与 FlashAttention 跨片上 tiles 合并 Softmax 是同一个代数性质。区别只是边界变了：FlashAttention 的 KV tiles 在单卡 HBM 与 SRAM 间流动，Ring Attention 的 KV blocks 还要跨设备网络流动。
 
@@ -219,7 +219,7 @@ Online Softmax 统计可以在内层 kernel 中处理完一个设备 block 后�
 1. 对当前 K/V block 做本地 attention；
 2. 将下一块 K/V 异步传入，同时把当前块传出。
 
-若单步计算时间为 $T_{compute}$，通信时间为 $T_{comm}$，理想流水线的 step 时间近似为：
+若单步计算时间为 $$T_{compute}$$，通信时间为 $$T_{comm}$$，理想流水线的 step 时间近似为：
 
 $$
 T_{step}\approx\max(T_{compute},T_{comm})
@@ -231,29 +231,29 @@ $$
 T_{compute}\ge T_{comm}
 $$
 
-通信位于计算阴影内，对关键路径几乎不增加额外时间。若 block 太小或网络太慢，$T_{comm}>T_{compute}$，GPU 会等下一块数据，环就变成通信受限。
+通信位于计算阴影内，对关键路径几乎不增加额外时间。若 block 太小或网络太慢，$$T_{comm}>T_{compute}$$，GPU 会等下一块数据，环就变成通信受限。
 
-从具体计算量与字节数来看，单样本、单步完整块 attention（包含 $QK^T$ 与 $PV$ 两次矩阵乘法，共 $H$ 个 Query heads）的算术量约为：
+从具体计算量与字节数来看，单样本、单步完整块 attention（包含 $$QK^T$$ 与 $$PV$$ 两次矩阵乘法，共 $$H$$ 个 Query heads）的算术量约为：
 
 $$
 F_{\text{step}}\approx 4H\left(\frac{N}{P}\right)^2 d \quad \text{FLOPs}
 $$
 
-而单步传输一块 K/V（共 $H_{kv}$ 个 KV heads，每元素占 $b$ 字节，系数 2 对应 K 与 V）的数据量约为：
+而单步传输一块 K/V（共 $$H_{kv}$$ 个 KV heads，每元素占 $$b$$ 字节，系数 2 对应 K 与 V）的数据量约为：
 
 $$
 M_{\text{step}}\approx 2H_{kv}\left(\frac{N}{P}\right)d\cdot b \quad \text{bytes}
 $$
 
-设单卡有效算力为 $F_{\text{GPU}}$（FLOP/s）、单向互联带宽为 $BW$（byte/s），则通信被计算完全覆盖（$F_{\text{step}} / F_{\text{GPU}} \ge M_{\text{step}} / BW$）等价于本地块长满足：
+设单卡有效算力为 $$F_{\text{GPU}}$$（FLOP/s）、单向互联带宽为 $$BW$$（byte/s），则通信被计算完全覆盖（$$F_{\text{step}} / F_{\text{GPU}} \ge M_{\text{step}} / BW$$）等价于本地块长满足：
 
 $$
 \frac{N}{P}\ge\frac{b}{2}\cdot\frac{H_{kv}}{H}\cdot\frac{F_{\text{GPU}}}{BW}
 $$
 
-这把直觉变成了一把可量化的尺子：块长增大时，计算按 $(N/P)^2$ 增长，而通信只按 $(N/P)$ 线性增长，因此足够长的本地块更容易覆盖通信。以 MHA（$H_{kv}=H$）、BF16（$b=2$）为例，临界块长直接简化为 $F_{\text{GPU}}/BW$：若单卡有效算力为 200 TFLOP/s，节点内 NVLink 有效单向带宽为 200 GB/s，每卡只需持有约 1000 个 token 即可隐藏通信；一旦跨节点带宽降至 25 GB/s，临界块长就升至约 8000 个 token。采用 GQA 缩小 $H_{kv}/H$ 后，通信量按比例下降，隐藏通信会更加容易。
+这把直觉变成了一把可量化的尺子：块长增大时，计算按 $$(N/P)^2$$ 增长，而通信只按 $$(N/P)$$ 线性增长，因此足够长的本地块更容易覆盖通信。以 MHA（$$H_{kv}=H$$）、BF16（$$b=2$$）为例，临界块长直接简化为 $$F_{\text{GPU}}/BW$$：若单卡有效算力为 200 TFLOP/s，节点内 NVLink 有效单向带宽为 200 GB/s，每卡只需持有约 1000 个 token 即可隐藏通信；一旦跨节点带宽降至 25 GB/s，临界块长就升至约 8000 个 token。采用 GQA 缩小 $$H_{kv}/H$$ 后，通信量按比例下降，隐藏通信会更加容易。
 
-当然，这并不代表序列越长越快。全局 dense attention 的总计算量仍为二次方，只是计算/通信比更有利；绝对训练时间依然会随 $N^2$ 快速上升。
+当然，这并不代表序列越长越快。全局 dense attention 的总计算量仍为二次方，只是计算/通信比更有利；绝对训练时间依然会随 $$N^2$$ 快速上升。
 
 ## 双缓冲是重叠成立的基础
 
@@ -286,16 +286,16 @@ compute stream      : use A -> record done       |
 
 ## 每张卡到底通信多少数据
 
-一个 K/V block 要沿环经过其他设备。每次远端轮转每张卡发送和接收一块，共 $P-1$ 次。忽略本地计算、metadata 和 padding，每卡 forward 的**发送量**近似为：
+一个 K/V block 要沿环经过其他设备。每次远端轮转每张卡发送和接收一块，共 $$P-1$$ 次。忽略本地计算、metadata 和 padding，每卡 forward 的**发送量**近似为：
 
 $$
 M_{\text{send}}
 \approx 2(P-1)\frac{N}{P}Hd\cdot b
 $$
 
-其中 $b$ 为每元素字节数，系数 2 对应 K 与 V 两份张量，这里统计的是单向发送字节数（均匀环中每张卡的接收量同样为 $M_{\text{recv}}=M_{\text{send}}$；若监控统计收发双向总流量则需相加）。上式按 batch 为 1 的 MHA 计算；若模型使用 GQA，应将 $H$ 替换为 KV head 数 $H_{kv}$。
+其中 $$b$$ 为每元素字节数，系数 2 对应 K 与 V 两份张量，这里统计的是单向发送字节数（均匀环中每张卡的接收量同样为 $$M_{\text{recv}}=M_{\text{send}}$$；若监控统计收发双向总流量则需相加）。上式按 batch 为 1 的 MHA 计算；若模型使用 GQA，应将 $$H$$ 替换为 KV head 数 $$H_{kv}$$。
 
-当 $P$ 增大时，$(P-1)/P$ 接近 1，因此每卡总通信量在量级上约为全序列一份 K/V，而不是把完整 K/V 一次性常驻显存。
+当 $$P$$ 增大时，$$(P-1)/P$$ 接近 1，因此每卡总通信量在量级上约为全序列一份 K/V，而不是把完整 K/V 一次性常驻显存。
 
 这里的“没有额外通信开销”应谨慎理解。论文指在满足 overlap 条件时，通信不增加关键路径时间；网络仍然实际传输了数据，占用了链路和 buffer，也可能与其他 TP/DP collectives 竞争。
 
@@ -305,7 +305,7 @@ $$
 
 Non-causal self-attention 中，每个 Q block 都需要所有 K/V blocks，每张卡做相同数量的 block matmul，负载自然均衡。
 
-Autoregressive causal attention 只允许全局位置 $q$ 看到 $k\le q$。若设备按连续顺序持有：
+Autoregressive causal attention 只允许全局位置 $$q$$ 看到 $$k\le q$$。若设备按连续顺序持有：
 
 ```text
 device 0: earliest tokens
@@ -320,7 +320,7 @@ device 3: latest tokens
 - device 1 需要 device 0 全块和本地下三角；
 - device 3 几乎需要所有先前 blocks。
 
-工作量形成三角形：早期 rank 少，后期 rank 多。若所有 rank 仍同步走 $P$ 个 ring steps，早期设备会跳过大量未来 K/V 计算，却要等待最慢设备完成，造成负载不均衡。
+工作量形成三角形：早期 rank 少，后期 rank 多。若所有 rank 仍同步走 $$P$$ 个 ring steps，早期设备会跳过大量未来 K/V 计算，却要等待最慢设备完成，造成负载不均衡。
 
 基础实现可以根据全局 block index 整块跳过：
 
@@ -337,7 +337,7 @@ else:
 
 ## 位置编码必须使用全局位置
 
-每张卡的本地 token index 从 0 到 $N/P-1$，但模型位置应对应全局范围：
+每张卡的本地 token index 从 0 到 $$N/P-1$$，但模型位置应对应全局范围：
 
 ```text
 device p local index i -> global position p * N_local + i
@@ -370,7 +370,7 @@ Ring 描述的是 attention 的全局依赖通信；blockwise Transformer 则把
 
 ## Backward 需要让梯度也沿环传播
 
-训练时每个 Q-K/V block 交互都会产生梯度贡献。Forward 中 K/V block 沿环经过所有 Q owners；Backward 沿用暂略 $1/\sqrt{d}$ 缩放的单 head 记号，需要计算：
+训练时每个 Q-K/V block 交互都会产生梯度贡献。Forward 中 K/V block 沿环经过所有 Q owners；Backward 沿用暂略 $$1/\sqrt{d}$$ 缩放的单 head 记号，需要计算：
 
 $$
 dQ=dSK,
@@ -378,7 +378,7 @@ dQ=dSK,
 \quad dV=P^TdO
 $$
 
-本地 Q owner 可以直接在片上累积来自各 K/V blocks 的 $dQ$。而对于流动中的某个 K/V block，来自不同 Q owners 的 $dK,dV$ 梯度需要在它沿环移动时一路累加，最终回到原 owner。
+本地 Q owner 可以直接在片上累积来自各 K/V blocks 的 $$dQ$$。而对于流动中的某个 K/V block，来自不同 Q owners 的 $$dK,dV$$ 梯度需要在它沿环移动时一路累加，最终回到原 owner。
 
 概念时间线是：
 
@@ -389,7 +389,7 @@ backward: K/V block + accumulating (dK, dV) visit every Q shard and return to ow
 
 实现还要恢复或重算 forward 的 Softmax statistics。像 FlashAttention backward 一样，可以保存每行 logsumexp，再按块重算 score/probability，避免存储全局 attention matrix。
 
-注意，Backward 阶段每步不仅要传递 $K, V$（用于重算局部概率与计算 $dQ$），还要把累积中的 $dK, dV$ 一同沿环传递，因此通信量约为 Forward 的两倍；叠加重算与求导后，计算量和 buffer 生命周期复杂度也显著高于 Forward。评估 Ring Attention 训练性能不能只测 forward，否则会严重低估梯度环流与重计算的真实开销。
+注意，Backward 阶段每步不仅要传递 $$K, V$$（用于重算局部概率与计算 $$dQ$$），还要把累积中的 $$dK, dV$$ 一同沿环传递，因此通信量约为 Forward 的两倍；叠加重算与求导后，计算量和 buffer 生命周期复杂度也显著高于 Forward。评估 Ring Attention 训练性能不能只测 forward，否则会严重低估梯度环流与重计算的真实开销。
 
 ## 与 Tensor Parallel 怎样组合
 
@@ -435,7 +435,7 @@ $$
 
 ## 训练与推理的适用方式不同
 
-Ring Attention 最自然的场景是长序列训练或长 prompt prefill：所有 Q positions 都需要输出，$N^2/P$ 的本地计算足够大，容易覆盖 K/V 通信。
+Ring Attention 最自然的场景是长序列训练或长 prompt prefill：所有 Q positions 都需要输出，$$N^2/P$$ 的本地计算足够大，容易覆盖 K/V 通信。
 
 单 token decode 不同。每轮每条序列只有一个新 Q，却要读取完整历史 KV：
 
@@ -462,7 +462,7 @@ distributed KV length = N
 
 ### 计算仍是二次
 
-设备数 $P$ 将每卡主要计算降到约 $O(N^2/P)$，若保持每卡本地序列长度不变并让 $N\propto P$，则每卡计算会随 $P$ 增长，而不是保持常数。
+设备数 $$P$$ 将每卡主要计算降到约 $$O(N^2/P)$$，若保持每卡本地序列长度不变并让 $$N\propto P$$，则每卡计算会随 $$P$$ 增长，而不是保持常数。
 
 ### 网络拓扑有上限
 
@@ -478,7 +478,7 @@ Tokenizer、样本打包、checkpoint、dataloader 与 host-to-device pipeline �
 
 ### Dense Attention 不是所有场景的最佳选择
 
-当任务允许近似、局部性或检索结构，稀疏 attention、RAG 或 recurrent state 可能用更低算力解决问题。Ring Attention 的价值是保留标准 dense attention 语义，而不是宣称 dense $N^2$ 永远最经济。
+当任务允许近似、局部性或检索结构，稀疏 attention、RAG 或 recurrent state 可能用更低算力解决问题。Ring Attention 的价值是保留标准 dense attention 语义，而不是宣称 dense $$N^2$$ 永远最经济。
 
 ## 如何判断通信是否真的被覆盖
 
@@ -512,7 +512,7 @@ compute -> gap -> compute -> gap
 
 ## 一个容量与时间的估算示例
 
-假设全局序列 128K，使用 8 张 GPU 做 CP，每卡持有 16K token。仅从序列线性激活看，每卡容量约降为单卡完整序列的 $1/8$。
+假设全局序列 128K，使用 8 张 GPU 做 CP，每卡持有 16K token。仅从序列线性激活看，每卡容量约降为单卡完整序列的 $$1/8$$。
 
 每层 attention 需要 8 个 device-block interactions：
 
@@ -526,13 +526,13 @@ $$
 \max(3,2)=3\text{ ms}
 $$
 
-前 7 轮通信各自与当前计算重叠，最后一轮只需完成本地计算而无需再发起传输，因此理想总时间为 $(P-1)\max(T_{\text{compute}},T_{\text{comm}})+T_{\text{compute}}$。本例中为 $7\times 3 + 3 = 24\text{ ms}$（另加启动与同步成本）。若跨节点后单次传输变为 5 ms：
+前 7 轮通信各自与当前计算重叠，最后一轮只需完成本地计算而无需再发起传输，因此理想总时间为 $$(P-1)\max(T_{\text{compute}},T_{\text{comm}})+T_{\text{compute}}$$。本例中为 $$7\times 3 + 3 = 24\text{ ms}$$（另加启动与同步成本）。若跨节点后单次传输变为 5 ms：
 
 $$
 \max(3,5)=5\text{ ms}
 $$
 
-理想总时间便升至 $7\times 5 + 3 = 38\text{ ms}$（另加其他开销）。算法本身没有变化，网络拓扑改变已让关键路径从计算受限转为通信受限。
+理想总时间便升至 $$7\times 5 + 3 = 38\text{ ms}$$（另加其他开销）。算法本身没有变化，网络拓扑改变已让关键路径从计算受限转为通信受限。
 
 这是示意数字，不是特定硬件 benchmark。它说明部署前应先测目标 block size 的 local kernel 时间和真实 P2P 带宽，再判断 overlap 条件是否成立。
 
@@ -542,7 +542,7 @@ $$
 
 ### 分片边界
 
-- $N$ 能被 $P$ 整除与不能整除；
+- $$N$$ 能被 $$P$$ 整除与不能整除；
 - 尾 rank padding 与有效长度 mask；
 - Q/KV block 不同大小；
 - sequence packing 中多个文档不能互相 attention。
@@ -560,7 +560,7 @@ $$
 - FP32 reference 对 FP16/BF16；
 - 极端 score 下 online Softmax 稳定性；
 - 不同 ring order 的浮点归约差异；
-- forward output 与 $dQ,dK,dV$；
+- forward output 与 $$dQ,dK,dV$$；
 - dropout RNG 在分片后的确定性。
 
 ### 分布式失败
@@ -579,17 +579,17 @@ $$
 
 | 维度 | 目的 |
 | --- | --- |
-| 全局序列长度 $N$ | 观察二次计算与容量扩展 |
-| CP size $P$ | 观察 weak/strong scaling |
-| 本地 block length $N/P$ | 判断通信能否覆盖 |
+| 全局序列长度 $$N$$ | 观察二次计算与容量扩展 |
+| CP size $$P$$ | 观察 weak/strong scaling |
+| 本地 block length $$N/P$$ | 判断通信能否覆盖 |
 | 节点内/跨节点 | 分离 NVLink 与网络影响 |
 | causal/non-causal | 暴露负载不均衡 |
 | forward/backward | 包含梯度环流和重计算 |
 | 单独 CP / CP+TP | 观察通信竞争 |
 
-**Strong scaling** 固定全局 $N$，增加设备，期望单卡计算下降；但 block 变小后通信更难隐藏，效率通常不会线性。
+**Strong scaling** 固定全局 $$N$$，增加设备，期望单卡计算下降；但 block 变小后通信更难隐藏，效率通常不会线性。
 
-**Weak scaling** 固定每卡本地 token 数，随设备增加全局 $N$；容量近似线性增长，但 dense attention 让每卡需要处理更多远端 blocks，总计算仍增加。
+**Weak scaling** 固定每卡本地 token 数，随设备增加全局 $$N$$；容量近似线性增长，但 dense attention 让每卡需要处理更多远端 blocks，总计算仍增加。
 
 结果应报告：
 
@@ -611,7 +611,7 @@ Megatron 风格的 sequence parallel 常把 LayerNorm、Dropout 等 tensor-paral
 
 Ring Attention 则让 attention 本身的全局 K/V blocks 沿环移动，使单条 sequence 的 dense attention 跨设备完成。它通常更接近今天所说的 context parallelism。
 
-还有 All-to-All 型方法会重排 sequence/head 维。以 [DeepSpeed-Ulysses](https://github.com/deepspeedai/DeepSpeed/blob/master/blogs/deepspeed-ulysses/README.md) 的 MHA 布局为例，省略 batch 维，设序列长度为 $N$、head 数为 $H$、设备数为 $P$，并假设相关维度可整除：
+还有 All-to-All 型方法会重排 sequence/head 维。以 [DeepSpeed-Ulysses](https://github.com/deepspeedai/DeepSpeed/blob/master/blogs/deepspeed-ulysses/README.md) 的 MHA 布局为例，省略 batch 维，设序列长度为 $$N$$、head 数为 $$H$$、设备数为 $$P$$，并假设相关维度可整除：
 
 ```text
 attention 前：每卡 [N/P, H,   d]    部分序列、全部 heads
@@ -621,7 +621,7 @@ attention 中：每卡 [N,   H/P, d]    完整序列、部分 heads
 attention 后：每卡 [N/P, H,   d]    恢复按序列分片
 ```
 
-每卡在完整序列上独立计算自己负责的 heads，所以本地 kernel 拿得到全局 dense attention 所需的 K/V。GQA/MQA 还需要考虑 Q heads 与 KV heads 数不同带来的切分、分组或复制约束，不能直接把上面的 $H/P$ 套到任意模型。Ulysses 与 ring 的通信 primitive、拓扑敏感性和 causal 负载平衡也不同。
+每卡在完整序列上独立计算自己负责的 heads，所以本地 kernel 拿得到全局 dense attention 所需的 K/V。GQA/MQA 还需要考虑 Q heads 与 KV heads 数不同带来的切分、分组或复制约束，不能直接把上面的 $$H/P$$ 套到任意模型。Ulysses 与 ring 的通信 primitive、拓扑敏感性和 causal 负载平衡也不同。
 
 选型时不要只比较名称，要画出：
 
@@ -644,7 +644,7 @@ Q 与输出累积留在本地，K/V blocks 流动。这样每个输出有稳定 
 
 ### 用可结合的统计量代替完整中间结果
 
-Online Softmax 的 $(m,\ell,\widetilde O)$ 使不同块可精确合并。若一个算法能找到小规模、可结合的 sufficient statistics，就更容易做流式和分布式分块。
+Online Softmax 的 $$(m,\ell,\widetilde O)$$ 使不同块可精确合并。若一个算法能找到小规模、可结合的 sufficient statistics，就更容易做流式和分布式分块。
 
 ### 用算术强度覆盖通信
 
@@ -668,7 +668,7 @@ Ring Attention 将单 GPU 内的 blockwise attention 扩展到多设备：序列
 2. blockwise attention 计算足够长，下一块 K/V 的传输能用双缓冲隐藏；
 3. mask、全局 position、Softmax 统计和 backward 梯度在跨设备边界上保持一致。
 
-Ring Attention 保留 dense attention 语义，但不消除 $N^2$ 计算；causal 场景还会产生早晚 rank 工作不均衡，decode 的短 Q 也未必适合直接沿用训练环。它最适合说明一条重要边界：单卡 kernel 已经足够高效之后，长上下文的下一个瓶颈会转向 sequence placement、网络拓扑和通信/计算流水。
+Ring Attention 保留 dense attention 语义，但不消除 $$N^2$$ 计算；causal 场景还会产生早晚 rank 工作不均衡，decode 的短 Q 也未必适合直接沿用训练环。它最适合说明一条重要边界：单卡 kernel 已经足够高效之后，长上下文的下一个瓶颈会转向 sequence placement、网络拓扑和通信/计算流水。
 
 下一篇会转向 DeepSeek-V2 的 Multi-head Latent Attention：它不再沿设备分摊完整 K/V，而是改变每个 token 被缓存的表示，用低秩 latent 与矩阵吸收压缩 Decode 必须反复读取的数据。
 
