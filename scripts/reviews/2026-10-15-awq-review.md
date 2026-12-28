@@ -1,6 +1,6 @@
 # AWQ 独立审核记录
 
-审核日期：2026-10-15。正文：`_posts/2026-08-03-awq-activation-aware-weight-quantization.md`。
+审核日期：2026-10-15。正文：`_posts/2026-06-05-awq-activation-aware-weight-quantization.md`。
 
 writer 静止后独立全文审核概念、公式、维度、搜索代理、数值算例、实际代码、格式与性能边界。本轮保留原 date `2026-08-03 09:00:00 +0800`、作者、文件名/URL 和系列 metadata；只修改本篇及配套专项/审核记录。
 

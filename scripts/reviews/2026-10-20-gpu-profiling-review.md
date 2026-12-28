@@ -1,6 +1,6 @@
 # GPU 性能剖析独立审核
 
-日期：2026-10-20。对象：`2026-10-20-gpu-profiling-nsight-systems-compute.md` 全文、对应 research 记录与 `gpu-profiling-examples.mjs`。调研、写作和本次独审由不同代理承担；本记录不替代主代理的构建、页面和发布检查。
+日期：2026-10-20。对象：`2026-10-23-gpu-profiling-nsight-systems-compute.md` 全文、对应 research 记录与 `gpu-profiling-examples.mjs`。调研、写作和本次独审由不同代理承担；本记录不替代主代理的构建、页面和发布检查。
 
 ## 逐段核对
 

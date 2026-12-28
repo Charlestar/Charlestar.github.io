@@ -1,6 +1,6 @@
 # Mamba-2 与 SSD 独立全文审核
 
-日期：2026-10-21。对象：`2026-10-21-mamba2-ssd-state-chunk-matrix.md` 全文、调研交接与 `mamba2-ssd-examples.mjs`。在写作代理冻结交接后接管修改，不与写作代理并发编辑。
+日期：2026-10-21。对象：`2026-06-08-mamba2-ssd-state-chunk-matrix.md` 全文、调研交接与 `mamba2-ssd-examples.mjs`。在写作代理冻结交接后接管修改，不与写作代理并发编辑。
 
 ## 独立阅读范围
 

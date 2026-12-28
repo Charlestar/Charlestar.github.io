@@ -1,6 +1,6 @@
 # DualPath 新文独立复核
 
-- 日期：2026-12-13。对象：`_posts/2026-12-13-dualpath-agentic-kv-cache-storage-bandwidth.md`。
+- 日期：2026-12-13。对象：`_posts/2026-12-15-dualpath-agentic-kv-cache-storage-bandwidth.md`。
 - 一手核对：完整核对 [arXiv:2602.21548v2](https://arxiv.org/html/2602.21548v2) 的 §1–§3 瓶颈分析（Table 1–2）、§4 双路径数据流与公式 (1)–(9) 无瓶颈推导、§5 CNIC-Centric 流量隔离与 `1 μs` vs `5–7 μs` 提交开销、§6 双层自适应调度（Algorithm 1 与二分计算配额）以及 §7 三模型离线/在线评测。
 
 ## 内容核对要点

@@ -15,9 +15,9 @@ tags: [推理调度, 推测解码, LLM推理]
 
 在线上大模型推理服务中，有一个让算法评测、安全审计和强化学习排障团队反复头疼的现象：**明明把采样温度设为 `temperature = 0`（贪婪解码），把完全相同的 Prompt 发给同一组权重和同一张 GPU，两次拿到的回答却不一样**。
 
-很多人第一反应会怀疑随机数种子或采样实现，但真正的根源藏在更底层的系统耦合里——**浮点数加法不满足结合律**，撞上了推理引擎赖以为生的 **[连续批处理（Continuous Batching）]({% post_url 2026-06-04-continuous-batching-iteration-level-scheduling %})**。此前业界给出的主流方案是把底层算子全部改写为“批不变算子（Batch-Invariant Kernels）”，但代价极高：哪怕线上只有 1% 的请求需要确定性，整个集群也要跟着掉速。
+很多人第一反应会怀疑随机数种子或采样实现，但真正的根源藏在更底层的系统耦合里——**浮点数加法不满足结合律**，撞上了推理引擎赖以为生的 **[连续批处理（Continuous Batching）]({% post_url 2026-01-13-continuous-batching-iteration-level-scheduling %})**。此前业界给出的主流方案是把底层算子全部改写为“批不变算子（Batch-Invariant Kernels）”，但代价极高：哪怕线上只有 1% 的请求需要确定性，整个集群也要跟着掉速。
 
-2026 年被 **SOSP 2026** 录用的 [LLM-42](https://arxiv.org/abs/2601.17768v2)（Microsoft Research 与华盛顿大学，`arXiv:2601.17768v2`）换了一条完全不同的路：**既然非确定性快路径绝大部分时间都能算出和确定性路径一样的 token，为什么不把它当成 [推测解码]({% post_url 2026-05-12-推测解码SpeculativeDecoding原理与实践 %}) 里的“草稿模型”，先全速解码，再定期用固定形状的并行前向做确定性校验？**
+2026 年被 **SOSP 2026** 录用的 [LLM-42](https://arxiv.org/abs/2601.17768v2)（Microsoft Research 与华盛顿大学，`arXiv:2601.17768v2`）换了一条完全不同的路：**既然非确定性快路径绝大部分时间都能算出和确定性路径一样的 token，为什么不把它当成 [推测解码]({% post_url 2026-07-11-推测解码SpeculativeDecoding原理与实践 %}) 里的“草稿模型”，先全速解码，再定期用固定形状的并行前向做确定性校验？**
 
 本文沿“**非确定性的物理根源 → 批不变算子的全局税 → LLM-42 的四条实证洞察 → DVR 状态机与分组验证 → 全链路封堵与实测边界**”展开拆解。
 
@@ -104,13 +104,13 @@ const divergenceDemo = {
 LLM-42 的巧妙之处在于，它没有试图把批不变算子再手写优化 10%，而是反过来追问：**为了给指定请求提供比特级确定性，我们真的需要“整个集群所有算子都满足批不变”吗？** 论文 [§3](https://arxiv.org/html/2601.17768v2) 给出了四条改变游戏规则的观察：
 
 - **O1（偏差罕见，但一旦分叉会迅速雪崩）**：在 ShareGPT + Llama-3.1-8B 实测中，只要前缀状态一致，快路径算出的 token 绝大多数时候都和确定性参考完全相同，首段连续匹配长度常达数百 token；只有极少数临界位置会发生翻转，但翻转后由于自回归输入变了，后续几乎立刻全面偏离。这正好符合“**高频命中、偶发回滚**”的推测执行画像。
-- **O2（批不变过严，位置不变已足够）**：批不变要求 `batch_size = 1` 和 `batch_size = 64` 算出来一样；其实确定性验证真正需要的只是**位置不变性（Position-Invariance / 形状一致性）**——即**固定住验证批次的总形状**后，同一条请求放在批次里的第 0 槽还是第 7 槽，算出来完全一样。论文 Table 2 核查后发现，cuBLAS GEMM、关闭切分（`num_splits = 1`）的 [FlashAttention-3]({% post_url 2026-06-23-flashattention-3-hopper-asynchrony-fp8 %})、SGLang 原生 RMSNorm，以及基于硬件 NVLS/Multimem 或固定通道树的 AllReduce **天然满足位置不变性**！根本不需要重写为慢吞吞的批不变内核。
+- **O2（批不变过严，位置不变已足够）**：批不变要求 `batch_size = 1` 和 `batch_size = 64` 算出来一样；其实确定性验证真正需要的只是**位置不变性（Position-Invariance / 形状一致性）**——即**固定住验证批次的总形状**后，同一条请求放在批次里的第 0 槽还是第 7 槽，算出来完全一样。论文 Table 2 核查后发现，cuBLAS GEMM、关闭切分（`num_splits = 1`）的 [FlashAttention-3]({% post_url 2026-07-02-flashattention-3-hopper-asynchrony-fp8 %})、SGLang 原生 RMSNorm，以及基于硬件 NVLS/Multimem 或固定通道树的 AllReduce **天然满足位置不变性**！根本不需要重写为慢吞吞的批不变内核。
 - **O3（Prefill 与 Decode 不必用同一套归约顺序）**：推理确定性只要求“同一条请求重跑多次，每个位置的归约过程都和上次一样”，并不要求 Prefill 阶段和 Decode 阶段采用相同的算子。Prefill 阶段只要避免跨请求任意拼批即可天然确定，Decode 阶段则只需交给固定形状的验证器来把关。
 - **O4（按请求按需启用，拒绝全局税）**：真实服务流量里，往往只有基准评测、回归测试、金融/医疗审计、强化学习采样排障等子集需要严格确定性；大量开放对话请求完全不在乎 1 ULP 差异。把确定性做成每个请求的开关（`is_deterministic = True | False`），就能让非确定性流量零损耗全速跑。
 
 ## 三、Decode–Verify–Rollback（DVR）与分组验证
 
-基于 O1–O4，LLM-42 构建了一套名为 **Decode–Verify–Rollback（DVR）** 的推理执行引擎，架构上神似 [推测解码]({% post_url 2026-05-12-推测解码SpeculativeDecoding原理与实践 %})，只不过这里的“草稿生成器”就是**处于动态批处理快路径下的原模型自己**：
+基于 O1–O4，LLM-42 构建了一套名为 **Decode–Verify–Rollback（DVR）** 的推理执行引擎，架构上神似 [推测解码]({% post_url 2026-07-11-推测解码SpeculativeDecoding原理与实践 %})，只不过这里的“草稿生成器”就是**处于动态批处理快路径下的原模型自己**：
 
 ```text
 非确定性请求 ───────────────────────────────▶ [ 动态连续批处理 Fast Path ] ──▶ 直接输出
@@ -251,7 +251,7 @@ const groupedSmallWindowRun = simulateDvrRequest({
 有了 DVR 验证架构，只要推理执行链路上还有任何一个算子不满足“位置不变性”，确定性承诺依然会漏水。论文 [§4.4](https://arxiv.org/html/2601.17768v2) 补齐了三个生产环境最容易遗漏的环节：
 
 1. **验证阶段的 Attention 切分锁定**：验证器调用 FlashAttention-3 时显式固定 `num_splits = 1`，避免 split-KV 在长短不一的请求上引入额外跨块归约变化。
-2. **多卡 Tensor Parallel 的集合通信**：论文明确指出，常见的 NCCL **Ring AllReduce 既不批不变也不位置不变**（因为环状通信的切片边界与累加顺序会随槽位和通信块对齐变化，相关底层机理可参见 [NCCL 内部协议]({% post_url 2026-09-02-nccl-internals-topology-channel-protocol %}) 与 [GPU 集合通信]({% post_url 2026-08-20-gpu-collective-communication %})）。LLM-42 在多卡验证中改用 **CUDA 13.0+ 的硬件 Multimem / NVLS AllReduce**（利用 NVSwitch 硬件归约保证固定顺序）；在无 NVLS 硬件的拓扑上，则采用固定通道数的 Tree AllReduce。
+2. **多卡 Tensor Parallel 的集合通信**：论文明确指出，常见的 NCCL **Ring AllReduce 既不批不变也不位置不变**（因为环状通信的切片边界与累加顺序会随槽位和通信块对齐变化，相关底层机理可参见 [NCCL 内部协议]({% post_url 2026-10-16-nccl-internals-topology-channel-protocol %}) 与 [GPU 集合通信]({% post_url 2026-10-06-gpu-collective-communication %})）。LLM-42 在多卡验证中改用 **CUDA 13.0+ 的硬件 Multimem / NVLS AllReduce**（利用 NVSwitch 硬件归约保证固定顺序）；在无 NVLS 硬件的拓扑上，则采用固定通道数的 Tree AllReduce。
 3. **非零温度下的随机采样**：很多团队以为只有 `temperature = 0` 才能谈确定性，但评估与 RL 采样经常需要 `temperature > 0` 且可复现。PyTorch 内置的 `torch.multinomial` 在不同批次下不保证严格确定，LLM-42 直接复用 SGLang 引入的、带显式随机种子的 **Gumbel-Max 采样（`multinomial_with_seed`）** 取代它：为每个请求和每个 token 位置独立派生伪随机 Gumbel 噪声并做 `argmax`，彻底消除跨请求随机数状态污染。
 
 ## 五、实测数据与工程适用边界

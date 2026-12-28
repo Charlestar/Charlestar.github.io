@@ -2,7 +2,7 @@
 
 本文件记录额外分配的 2 篇文章，不并入 `2026-09-09-full-training.md` 的 12 篇计数。两篇均从 front matter 到参考资料逐行完整读完，共 2,125 行原文；核查不局限于上一轮评审意见。未执行真实 CUDA、RDMA 或 NCCL 作业。
 
-## 2026-08-30-gpudirect-rdma-data-path.md
+## 2026-05-26-gpudirect-rdma-data-path.md
 
 - 阅读状态：原文 973 行完整读完。
 - 全文核查点：host staging 与 direct path、Read/Write 方向、PCIe read 不对称、GPU VA/MR/rkey 身份、BAR1 与 pin/export/map/register 区分、nv-p2p callback、persistent API、DMA-BUF 对齐/导出/引用、拓扑/ACS/IOMMU、CUDA 可见性、allocation 与 suballocation 生命周期、注册缓存期望成本及驱逐、租户权限、NCCL/UCX/NIXL/Mooncake 分层、GDRCopy、失败重试、诊断实验与结尾不变量。
@@ -24,7 +24,7 @@
 - 数值/状态复核：注册期望成本按 miss 与 eviction 分开计数，未发现量纲错误；脚本枚举旧 DMA、slot 复用、新 DMA 的 3 种有效顺序，其中 1 种虽然拒绝旧 generation 发布仍损坏 B，排除该顺序需要物理访问生命周期约束。
 - 未验证边界：没有复现任一 NIC/provider 的 MR/MW 失效竞态，也没有运行 BAR1、CUDA memory ordering、RDMA atomic、ACS/IOMMU 或多租户隔离实验。NIXL/UCX 的所有 backend/version 支持组合未逐一执行；正文仍要求锁定实际版本、driver、allocator、memory type 与 transport。
 
-## 2026-09-02-nccl-internals-topology-channel-protocol.md
+## 2026-10-16-nccl-internals-topology-channel-protocol.md
 
 - 阅读状态：原文 1,152 行完整读完。
 - 全文核查点：API/comm/per-call config、enqueue/task/plan、重构开关、初始化拓扑与 graph search、channel/CTA、chunk/slice/step、Ring/Tree/PAT/CollNet/NVLS 候选矩阵、LL/LL128 编码、kernel work loop 与 CUDA Graph 生命周期、CE/CFT/device API、transport/proxy、registration/GDR/PXN、cost model、stream/group/多 communicator 顺序、revoke/shrink/async error、RAS、日志证据、nccl-tests 指标与实验矩阵。

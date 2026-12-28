@@ -1,7 +1,7 @@
 # 融合 LM Head 与交叉熵独立全文审核
 
 - 审核日期：2026-11-10。
-- 正文：`_posts/2026-11-10-fused-linear-cross-entropy.md`。
+- 正文：`_posts/2026-07-08-fused-linear-cross-entropy.md`。
 - 顺序：研究 → 作者完成正文与专项并冻结 → 独审全文、来源与代码，补修 → 冻结交主审。
 
 ## 全文覆盖

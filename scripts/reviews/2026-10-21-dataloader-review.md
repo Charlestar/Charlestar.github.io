@@ -1,6 +1,6 @@
 # 训练数据管线独立全文审核
 
-日期：2026-10-21。对象：`2026-10-21-training-data-pipeline-dataloader.md` 全文、调研交接记录与 `dataloader-examples.mjs`。写作代理交接冻结后，审核代理接管修改，未与写作代理并发编辑。本记录不替代主代理的完整构建、浏览器、CI 与线上检查。
+日期：2026-10-21。对象：`2026-03-14-training-data-pipeline-dataloader.md` 全文、调研交接记录与 `dataloader-examples.mjs`。写作代理交接冻结后，审核代理接管修改，未与写作代理并发编辑。本记录不替代主代理的完整构建、浏览器、CI 与线上检查。
 
 ## 独立读取与逐段核对
 

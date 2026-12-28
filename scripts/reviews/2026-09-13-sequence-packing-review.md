@@ -1,7 +1,7 @@
 # 序列打包与变长 Attention 独立最终审核记录
 
 - 审核日期：2026-09-13。
-- 正文：`_posts/2026-09-13-sequence-packing-variable-length-attention.md`。
+- 正文：`_posts/2026-06-12-sequence-packing-variable-length-attention.md`。
 - 角色与范围：writer 停笔交接后，独立完整阅读正文，不仅审阅 diff；核对年份/版本、全部段落的语义前提、公式、图表计数、Python 接口与 labels 例子，并补修。构建、浏览器、提交与部署由主进程另行验证。
 - 结论：以下补修与 CPU 参考检查完成后，未发现尚未处理的发布阻断项。本文是语义与固定接口分析，不是 FlashAttention 或分布式训练实测报告。
 

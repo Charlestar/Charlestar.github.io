@@ -6,7 +6,7 @@
 
 - 当前 `_posts` 为 77 篇；搜索标题、系列元数据及 RoPE/重计算/Roofline 正文命中后，确认本主题没有独立文章。
 - 建议标题：`RoPE：相对位置怎样进入 Attention，长上下文又改变了什么`。
-- 固定交接文件：`_posts/2026-09-09-rope-relative-position-context-extension.md`。
+- 固定交接文件：`_posts/2026-01-06-rope-relative-position-context-extension.md`。
 - 建议 `series: attention-long-context`、`series_order: 5`、`technology_year: 2021`、`mathjax: true`、`tags: [注意力机制, KV Cache, LLM推理]`。order 5 在现有 FlashAttention=10 之前，不改旧文。
 - 与 GQA 的 KV-head 共享、MLA 的 decoupled RoPE、CP 的全局位置规则形成衔接；不重复讲 FlashAttention 分块算法。
 - 未发现仓库及其 D:\、D:\Codes\ 祖先目录的 AGENTS.md。

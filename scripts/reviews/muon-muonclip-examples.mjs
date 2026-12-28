@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-27-muon-muonclip-matrix-orthogonalized-optimizer.md', import.meta.url),
+  new URL('../../_posts/2026-10-29-muon-muonclip-matrix-orthogonalized-optimizer.md', import.meta.url),
   'utf8',
 );
 

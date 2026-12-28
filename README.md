@@ -47,7 +47,7 @@ python -B scripts/quantization-acceptance.py --self-test
 python -B scripts/quantization-acceptance.py --input evidence.json
 ```
 
-输入格式和可复算样本见[量化验收篇](_posts/2026-10-15-quantization-acceptance-engineering.md)。两个模式互斥；输入错误、数值范围错误和 packing parity 失败会非零退出。成功输出仍保留全栈 `incomplete`：它只检查所提供的 CPU 数值/布局数据，不认证来源、不同数据组的同源关系、真实 GPU 内核、模型任务质量或服务性能。独立专项由既有 `run-examples.mjs` 自动执行。
+输入格式和可复算样本见[量化验收篇](_posts/2026-11-28-quantization-acceptance-engineering.md)。两个模式互斥；输入错误、数值范围错误和 packing parity 失败会非零退出。成功输出仍保留全栈 `incomplete`：它只检查所提供的 CPU 数值/布局数据，不认证来源、不同数据组的同源关系、真实 GPU 内核、模型任务质量或服务性能。独立专项由既有 `run-examples.mjs` 自动执行。
 
 ## 撰写文章
 

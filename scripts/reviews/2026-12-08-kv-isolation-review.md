@@ -1,6 +1,6 @@
 # 分离式推理 KV 跨请求隔离新文独立复核
 
-- 日期：2026-12-08。对象：`_posts/2026-12-08-disaggregated-kv-cache-isolation-deferred-release.md`。
+- 日期：2026-12-08。对象：`_posts/2026-12-05-disaggregated-kv-cache-isolation-deferred-release.md`。
 - 一手核对：完整核对 [SGLang 2026-10-26 安全更新公告](https://www.lmsys.org/blog/2026-10-26-cf-security/) 中的 Cloudflare 事件时间窗（2026-08-27 至 2026-09-09）、1,048,576 vs 681,280 容量错配、分布式 Use-After-Free 四条底层事实、入口退役与延迟释放协议、社区审计 `#38961` 衍生的六类硬化细节、GPU Adler-32 校验与否决长度校验的原因，以及 2×H100 / 2×H200 基准区间。
 
 ## 内容核对要点

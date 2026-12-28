@@ -1,7 +1,7 @@
 # AdamW 研究与作者交接记录
 
 - 日期：2026-11-10。
-- 正文：`_posts/2026-11-10-adamw-optimizer-state-weight-decay.md`。
+- 正文：`_posts/2026-03-27-adamw-optimizer-state-weight-decay.md`。
 - 研究由 `article_research` 逐项交接，作者完成正文与从正文提取的 CPU 专项，独立审核另记。
 - 范围：实数 dense gradient、minimize、固定 beta、无 AMSGrad；框架语义固定 PyTorch v2.8.0。
 

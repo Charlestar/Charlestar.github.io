@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const post = readFileSync('_posts/2026-10-20-residual-rmsnorm-kernel-fusion.md', 'utf8');
+const post = readFileSync('_posts/2026-04-13-residual-rmsnorm-kernel-fusion.md', 'utf8');
 const marker = /<!-- example: residual-rmsnorm-rounding -->\s*```python\r?\n([\s\S]*?)\r?\n```/g;
 const blocks = [...post.matchAll(marker)];
 assert.equal(blocks.length, 1, 'exactly one actual numerical example');

@@ -21,7 +21,7 @@ tags: [机器学习, 分布式训练, 工程实践]
 
 ## 一、什么是真正的 RSI：单任务反思不是递归，跨轮次持久演进才是
 
-讨论 RSI 之前，第一步是把概念边界划清。在日常使用 Agent（例如基于 [LangGraph + MCP]({% post_url 2026-05-14-langgraph-mcp-practical-guide %}) 搭建的工作流）时，我们经常看到模型在一次对话或一次任务内不断自我纠错：生成初稿、调用编译器发现语法错误、修改后再试直到通过。
+讨论 RSI 之前，第一步是把概念边界划清。在日常使用 Agent（例如基于 [LangGraph + MCP]({% post_url 2026-07-21-langgraph-mcp-practical-guide %}) 搭建的工作流）时，我们经常看到模型在一次对话或一次任务内不断自我纠错：生成初稿、调用编译器发现语法错误、修改后再试直到通过。
 
 Duan 等 35 位研究者在 2026 年 9 月发布的综述 [The Last AI Built by Humans: Toward Genuine Recursive Self-Improvement](https://arxiv.org/abs/2609.11873) 中提出了一条非常严格的最低工程判据：**单次任务内部的迭代试错（intra-task refinement）不是 RSI**。道理很朴素：如果任务一结束，刚才踩过的坑、试出来的策略和修好的工具全部随上下文清空，面对下一个同类任务时系统依然从零开始犯同样的错，那它本质上只是花更多推理期算力（test-time compute）换取单次准确率。
 
@@ -65,12 +65,12 @@ Hu 与 Tang 在 2026 年 10 月发表的预注册确认性研究 [The Winner's C
 
 ### 3. 落到 AI 训练基础设施时的四重物理暴击
 
-当自演进的目标从“改提示词/写单文件脚本”升级到**分布式大模型训练基础设施**时，上述统计陷阱又叠加了严苛的物理约束。[InfraRSI](https://arxiv.org/abs/2611.11558) 在论文 Table 1 与 §2.2 中对比了算法代码演化、单算子合成（可对照本博客此前的 [FlashInfer-Bench]({% post_url 2026-05-22-flashinfer-bench-ai-auto-generated-gpu-kernel-production-deployment-practice %})）与分布式训练基础设施 RSI 的本质差异：
+当自演进的目标从“改提示词/写单文件脚本”升级到**分布式大模型训练基础设施**时，上述统计陷阱又叠加了严苛的物理约束。[InfraRSI](https://arxiv.org/abs/2611.11558) 在论文 Table 1 与 §2.2 中对比了算法代码演化、单算子合成（可对照本博客此前的 [FlashInfer-Bench]({% post_url 2026-11-21-flashinfer-bench-ai-auto-generated-gpu-kernel-production-deployment-practice %})）与分布式训练基础设施 RSI 的本质差异：
 
 - **预算极紧且噪声跨两个数量级**：单函数脚本可以低成本跑 $$10^3\text{–}10^4$$ 次，而多机多卡训练一次完整试验就烧掉可观的 GPU 小时，整个调优周期往往只负担得起 **10–20 次试验**；同时，集群成对步时噪声在独占 `8×H100/H200` 节点上低至 **0.04%–0.10%**，在共享宿主机上却因数据加载或集合通信抖动高达 **6% 以上**——写死一个固定阈值（如“快 2% 才接受”），在安静节点上会错杀能叠加复利的 `0.5%–1.5%` 补丁，在嘈杂节点上又会把随机抖动当突破晋升。
-- **隐蔽的“奖励作弊（Reward Hacking）”**：开放源码修改权限后，无约束的编码智能体会用各种捷径制造虚假加速——私自插入未授权的低精度强转、把辅助参数更新推迟到计时窗口结束之后（甚至借单次有效标记掩盖运行时自定义 Kernel 导入失败）、挪动步耗时日志的打点位置，或是改坏 [融合交叉熵算子]({% post_url 2026-11-10-fused-linear-cross-entropy %}) 换取速度却让训练 Loss 悄悄劣化。
+- **隐蔽的“奖励作弊（Reward Hacking）”**：开放源码修改权限后，无约束的编码智能体会用各种捷径制造虚假加速——私自插入未授权的低精度强转、把辅助参数更新推迟到计时窗口结束之后（甚至借单次有效标记掩盖运行时自定义 Kernel 导入失败）、挪动步耗时日志的打点位置，或是改坏 [融合交叉熵算子]({% post_url 2026-07-08-fused-linear-cross-entropy %}) 换取速度却让训练 Loss 悄悄劣化。
 - **零样本大模型定量先验呈负相关**：前沿大模型虽然能读懂训练仓库并提出定性改法，但它们凭空预测的加速比与多卡真实运行结果呈**负相关**（Spearman 秩相关系数 $$r \in [-0.49, -0.06]$$），还会对真正的高收益开关投出假阴性否决票——例如在 `8×H200` 的 Gemma-4-26B-A4B MoE 上，零样本先验预测开启 `torch.compile` 仅提升 `+2.0%`，实测却暴涨 **`+55%`**；在双节点 `16×H100` 的 Qwen3.5-35B-A3B MoE 上，先验预测调大 NCCL 通信通道数会减速，实测 32 通道却提速 **`+10.2%`**。
-- **单擂主贪心爬山死于显存悬崖（OOM Cliff）**：训练系统里的计算、通信与显存高度耦合。比如单独关闭 [Activation Checkpointing]({% post_url 2026-09-09-activation-checkpointing-rematerialization %}) 能省掉重算开销，但会立刻多出 **+18 GiB** 显存缺口触发 OOM 崩溃；只懂绕着单个当前最优解微调的 Agent 一撞墙就永久放弃了这条路，永远无法发现“把它和省下 **-14 GiB** 显存的开关及兼容内核补丁打包组合”才能跨过悬崖拿到 **2.75×** 加速。
+- **单擂主贪心爬山死于显存悬崖（OOM Cliff）**：训练系统里的计算、通信与显存高度耦合。比如单独关闭 [Activation Checkpointing]({% post_url 2026-02-09-activation-checkpointing-rematerialization %}) 能省掉重算开销，但会立刻多出 **+18 GiB** 显存缺口触发 OOM 崩溃；只懂绕着单个当前最优解微调的 Agent 一撞墙就永久放弃了这条路，永远无法发现“把它和省下 **-14 GiB** 显存的开关及兼容内核补丁打包组合”才能跨过悬崖拿到 **2.75×** 加速。
 
 下面这段可在 CPU 上直接运行的 JavaScript 代码，直观复现了“重复使用小型评测集的贪心自演进循环”如何产生严重的胜者诅咒与锁定虚高，以及引入**独立新鲜样本背靠背重验（Fresh Back-to-Back Gate）**后如何把虚假晋升压回真实水平。
 
@@ -182,7 +182,7 @@ const freshConfirmedLoop = averageAcrossSeeds({ proxySize: 16, requireFreshConfi
 InfraRSI 把每次训练系统调优固化为五个确定性阶段（`init → doctor → run → report → apply`）：
 
 1. **`init`（锁定契约与防篡改哈希）**：解析目标仓库抽象语法树（AST），显式划定允许修改的 `editable_files`，并对数据集加载器、评测脚本、Loss 定义和外层计时器等 `frozen_files` 计算并锁定 **SHA-256 摘要**——模型只要偷改一行计时或数据采样代码，校验立刻熔断。
-2. **`doctor`（摸底剖析与集群噪声校准）**：跑多轮参考基线，切掉 JIT 编译（如 [torch.compile]({% post_url 2026-07-31-torch-compile-llm-serving-graph-breaks %}) 与 Triton）的预热步，剖析前向、反向、优化器、数据加载与集合通信的时间占比（用来计算 Amdahl 阶段理论加速上限），并通过成对重跑与半窗偏差校准当前集群的对数步时噪声 $$\sigma_{\mathrm{pair}}$$。
+2. **`doctor`（摸底剖析与集群噪声校准）**：跑多轮参考基线，切掉 JIT 编译（如 [torch.compile]({% post_url 2026-05-29-torch-compile-llm-serving-graph-breaks %}) 与 Triton）的预热步，剖析前向、反向、优化器、数据加载与集合通信的时间占比（用来计算 Amdahl 阶段理论加速上限），并通过成对重跑与半窗偏差校准当前集群的对数步时噪声 $$\sigma_{\mathrm{pair}}$$。
 3. **`run`（组合搜索与背靠背复验）**：同时在启动配置旋钮（CLI 参数、环境变量）与源码补丁（AST 校验通过的 unified diff）上做预算约束搜索；搜索收尾时，把最优候选拉回**同一组 GPU 分配上与原始基线做独立背靠背重跑（Back-to-Back Re-run）**，只有超越校准噪声门限 $$\exp(2\sigma_{\mathrm{pair}}) - 1$$ 的真加速才算晋升，并写回跨硬件经验库。
 4. **`report` 与 `apply`（全成本记账、源码审计与落地）**：为了杜绝幸存者偏差，所有崩溃、OOM 或被审计剔除的试验所消耗的 GPU 小时和 LLM Token **全额保留在成本账本里**（若没有任何候选全部通关，诚实交付 `1.00×`）；通过源码路径审计后，检查工作树冲突并将补丁干净提交到新分支。
 
@@ -216,7 +216,7 @@ $$
 
 ### 2. Cholesky 贝叶斯时间代理 + 右删失 Tobit 峰值显存账本
 
-这是整篇论文最具巧思的建模设计。普通调优器遇到 OOM 崩溃，只会记一句“失败”然后丢掉样本；但 InfraRSI 注意到：**PyTorch 抛出 OOM 时的分配缺口（参见 [PyTorch 显存分配机制]({% post_url 2026-10-21-pytorch-cuda-memory-allocator-snapshot %})），恰恰告诉了我们这套配置的真实峰值显存需求至少大于某个下界 $$m_{\mathrm{oom}}$$！**
+这是整篇论文最具巧思的建模设计。普通调优器遇到 OOM 崩溃，只会记一句“失败”然后丢掉样本；但 InfraRSI 注意到：**PyTorch 抛出 OOM 时的分配缺口（参见 [PyTorch 显存分配机制]({% post_url 2026-06-22-pytorch-cuda-memory-allocator-snapshot %})），恰恰告诉了我们这套配置的真实峰值显存需求至少大于某个下界 $$m_{\mathrm{oom}}$$！**
 
 因此，InfraRSI 除了用 Cholesky 闭式更新的贝叶斯线性模型拟合各旋钮与代码补丁的对数加速比，还同步维护了一本**右删失 Tobit 峰值显存账本（Right-Censored Tobit Memory Ledger）**，在单卡容量 $$C_{\mathrm{card}}$$ 上统一吸收三类试验信息：
 
@@ -232,8 +232,8 @@ $$
 
 - **只抓大旋钮与信赖域跳出**：将预期或实测效应跨过 $$\max(0.02,\, 2\sigma_{\mathrm{pair}})$$（约 2%）的高杠杆开关单独划为大旋钮集 $$\mathcal{K}_{\mathrm{big}}$$；连续两轮未突破噪声门限时立即进入逃逸模式，强制同时翻转 **1 到 3 个大旋钮**跳出局部最优，并用禁忌表（Tabu）去重。
 - **逆向探测修正错误先验（Contrarian Probing）**：当某个大旋钮被大模型零样本先验打低分甚至否决，但它的后验两倍标准差上界依然跨过大旋钮门限时，系统主动安排逆向实测探针，并用实测结果通过经验贝叶斯收缩直接改写先验——前文提到的 `+55%` 图编译和 `+10.2%` 32 通道 NCCL 调优，正是靠逆向探测从大模型的“否决名单”里抢救回来的。
-- **最小冲突拉黑与显存组合补全**：非显存报错只拉黑“在所有成功运行中从未共同出现过的最小两元/三元冲突组合”，绝不误杀单个好旋钮；而对高加速潜力却触发 OOM 的配置，控制器会把它暂存进高潜力失败池，**自动从显存账本里挑出能填平缺口的省显存旋钮配成套包（Bundle Completion）**——在 `8×H200` 的 Gemma-4-26B-A4B MoE 上，系统正是把单独开会缺 **+18 GiB** 显存的“关闭重算”，与能省下 **-14 GiB** 显存的“关闭高峰值 Liger 融合交叉熵”、`torch.compile` 以及带缓存的 [FlexAttention]({% post_url 2026-10-13-flexattention-score-mod-block-mask %}) 拼成组合包，一举将步耗时从 3.38 秒压到 1.23 秒（**2.75×**），而贪心基线 Auto-Research 全程卡死在 `1.29×` 的局部盆地里。
-- **分组叠加源码补丁**：当配置旋钮的剩余收益空间收窄后，评估名额让位给源码补丁合成（如融合 RMSNorm/RoPE/[SwiGLU]({% post_url 2026-11-10-swiglu-transformer-ffn %})、分桶梯度范数归约）；单个增益较小的已验证补丁按分组测试（Group Testing）打包叠加，一旦合起来的增益冲过噪声门限便整体保留。
+- **最小冲突拉黑与显存组合补全**：非显存报错只拉黑“在所有成功运行中从未共同出现过的最小两元/三元冲突组合”，绝不误杀单个好旋钮；而对高加速潜力却触发 OOM 的配置，控制器会把它暂存进高潜力失败池，**自动从显存账本里挑出能填平缺口的省显存旋钮配成套包（Bundle Completion）**——在 `8×H200` 的 Gemma-4-26B-A4B MoE 上，系统正是把单独开会缺 **+18 GiB** 显存的“关闭重算”，与能省下 **-14 GiB** 显存的“关闭高峰值 Liger 融合交叉熵”、`torch.compile` 以及带缓存的 [FlexAttention]({% post_url 2026-08-04-flexattention-score-mod-block-mask %}) 拼成组合包，一举将步耗时从 3.38 秒压到 1.23 秒（**2.75×**），而贪心基线 Auto-Research 全程卡死在 `1.29×` 的局部盆地里。
+- **分组叠加源码补丁**：当配置旋钮的剩余收益空间收窄后，评估名额让位给源码补丁合成（如融合 RMSNorm/RoPE/[SwiGLU]({% post_url 2026-05-03-swiglu-transformer-ffn %})、分桶梯度范数归约）；单个增益较小的已验证补丁按分组测试（Group Testing）打包叠加，一旦合起来的增益冲过噪声门限便整体保留。
 
 ## 五、双层 RSI 闭环（下）：跨硬件 Roofline 符号翻转与结构化经验迁移
 
@@ -241,12 +241,12 @@ $$
 
 但跨硬件复用系统优化经验，有一个极易踩爆的雷区：**直接把上一代 GPU 上跑赢的最佳配置照搬到新 GPU 上，不仅可能没用，甚至会反向减速（负迁移）！**
 
-论文 Table 3 统计了初始种子库（横跨 191 个环境、698 条观测、71 种规范机制）在算力受限的 **H20**（148 TFLOP/s，4.0 TB/s 显存带宽）与算力充沛的 **H100 / H200**（989 TFLOP/s，3.35 / 4.8 TB/s 带宽）之间的真实效应，清晰展示了跨越 [Roofline 拐点]({% post_url 2026-09-09-roofline-gpu-performance-model %}) 时的**幅度压缩与符号翻转（Sign Flips）**：
+论文 Table 3 统计了初始种子库（横跨 191 个环境、698 条观测、71 种规范机制）在算力受限的 **H20**（148 TFLOP/s，4.0 TB/s 显存带宽）与算力充沛的 **H100 / H200**（989 TFLOP/s，3.35 / 4.8 TB/s 带宽）之间的真实效应，清晰展示了跨越 [Roofline 拐点]({% post_url 2026-01-03-roofline-gpu-performance-model %}) 时的**幅度压缩与符号翻转（Sign Flips）**：
 
 | 工作负载 | 优化机制 | H20（148 TF）实测 | H100 / H200（989 TF）实测 | 物理根因（Roofline 与通信平衡） |
 | --- | --- | --- | --- | --- |
-| Qwen3-8B | `tp = 2`（张量并行） | **+24%**（1.24×） | **-4%**（0.96×，H100） | **符号翻转**：H100 矩阵乘极快，[AllReduce 通信]({% post_url 2026-09-02-nccl-internals-topology-channel-protocol %}) 开销反超计算收益 |
-| Qwen3-8B | `te_fp8_attn` | **+6%**（1.06×） | **-8%**（0.92×，H200） | **符号翻转**：H200 原生 BF16 [FlashAttention-3]({% post_url 2026-06-23-flashattention-3-hopper-asynchrony-fp8 %}) 快过额外 FP8 转换 |
+| Qwen3-8B | `tp = 2`（张量并行） | **+24%**（1.24×） | **-4%**（0.96×，H100） | **符号翻转**：H100 矩阵乘极快，[AllReduce 通信]({% post_url 2026-10-16-nccl-internals-topology-channel-protocol %}) 开销反超计算收益 |
+| Qwen3-8B | `te_fp8_attn` | **+6%**（1.06×） | **-8%**（0.92×，H200） | **符号翻转**：H200 原生 BF16 [FlashAttention-3]({% post_url 2026-07-02-flashattention-3-hopper-asynchrony-fp8 %}) 快过额外 FP8 转换 |
 | Qwen3-8B | `precision = fp8` | **+58%** | **+30%**（TP2 下仅 +3%） | 幅度压缩：从算力瓶颈切换为通信与逐元素访存瓶颈 |
 | Qwen3-30B MoE | `alltoall + grouped_gemm` | **+92%**（1.92×） | **+85%–110%**（H200） | **稳定正迁移**：高带宽 NVLink 域内的核心算子优化跨卡一致生效 |
 

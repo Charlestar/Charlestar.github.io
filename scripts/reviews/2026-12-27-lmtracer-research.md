@@ -1,6 +1,6 @@
 # LMTracer（SOSP 2026）：研究与写作交接
 
-- 日期：2026-12-27；正文：`_posts/2026-12-27-lmtracer-graph-embedded-gpu-profiling.md`。
+- 日期：2026-12-27；正文：`_posts/2026-12-25-lmtracer-graph-embedded-gpu-profiling.md`。
 - 用途：核对 SOSP 2026 论文 LMTracer 关于传统 GPU 剖析器在现代融合/静态图 LLM 系统上的高开销瓶颈、图内嵌硬件时钟探针（Graph-Embedded Probing）、栈感知编译插桩与探针合并（§5.1）、门铃辅助双影子缓冲与零反压机制（§5.2）、依赖图瓶颈定位（§5.3）以及 8 个月千卡级生产实测数据。
 - 一手材料：Wei Liu, Yongchao He, Bohan Zhao, Hongyi Wang, Zhenhua Li, Junping Zhao（Rank Computing & Tsinghua University），*LMTracer: Fine-Grained and Real-Time Performance Profiling for Production LLM Systems*，SOSP ’26，pp. 550–564，[DOI: 10.1145/3830418.3843871](https://doi.org/10.1145/3830418.3843871)，[公开版 PDF](https://weiliu.pro/files/sosp26_lmtracer.pdf)，[项目主页](https://llm-profiling.github.io)。
 

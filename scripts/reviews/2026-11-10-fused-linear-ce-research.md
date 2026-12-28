@@ -1,6 +1,6 @@
 # 融合 LM head 与 CE 研究与作者交接
 
-- 正文：`_posts/2026-11-10-fused-linear-cross-entropy.md`。
+- 正文：`_posts/2026-07-08-fused-linear-cross-entropy.md`。
 - 日期：2026-11-10；技术年份2024对应Liger/CCE代表工作，不是交叉熵或融合思想起源。
 - 作者在AdamW已单独推送582b1fd后开始第二篇；三角色调研、作者、独审保持分离。
 

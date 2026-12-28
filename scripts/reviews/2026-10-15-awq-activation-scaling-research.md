@@ -1,6 +1,6 @@
 # AWQ 既有文章逐篇调研与改造交接
 
-日期2026-10-15。对象 `_posts/2026-08-03-awq-activation-aware-weight-quantization.md`，保留URL，系列70/首发2023-06-01。已读完现有全文。
+日期2026-10-15。对象 `_posts/2026-06-05-awq-activation-aware-weight-quantization.md`，保留URL，系列70/首发2023-06-01。已读完现有全文。
 
 ## 本轮实际读取
 

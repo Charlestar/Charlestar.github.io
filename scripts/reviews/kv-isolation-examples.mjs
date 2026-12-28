@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-08-disaggregated-kv-cache-isolation-deferred-release.md', import.meta.url),
+  new URL('../../_posts/2026-12-05-disaggregated-kv-cache-isolation-deferred-release.md', import.meta.url),
   'utf8',
 );
 

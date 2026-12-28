@@ -1,6 +1,6 @@
 # LMTracer（SOSP 2026）新文独立复核
 
-- 日期：2026-12-27。对象：`_posts/2026-12-27-lmtracer-graph-embedded-gpu-profiling.md`。
+- 日期：2026-12-27。对象：`_posts/2026-12-25-lmtracer-graph-embedded-gpu-profiling.md`。
 - 一手核对：核对 SOSP 2026 论文 `https://weiliu.pro/files/sosp26_lmtracer.pdf`（DOI: `10.1145/3830418.3843871`）摘要、§1–§2、§4 图内嵌探针、§5.1 栈感知编译与探针合并（Figure 6）、§5.2 门铃辅助双影子缓冲（Figure 7）、§5.3 依赖图瓶颈定位及 8 个月生产集群评测结论。
 
 ## 内容核对要点

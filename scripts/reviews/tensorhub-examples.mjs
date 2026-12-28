@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 // Exercise the code the reader actually gets, not a second implementation.
-const post = readFileSync(new URL('../../_posts/2026-11-27-tensorhub-rl-weight-transfer.md', import.meta.url), 'utf8');
+const post = readFileSync(new URL('../../_posts/2026-11-25-tensorhub-rl-weight-transfer.md', import.meta.url), 'utf8');
 const blocks = [...post.matchAll(/<!-- example: tensorhub-stall -->\s*```javascript\r?\n([\s\S]*?)\r?\n```/g)];
 assert.equal(blocks.length, 1, 'one executable manuscript example required');
 const context = createContext({});

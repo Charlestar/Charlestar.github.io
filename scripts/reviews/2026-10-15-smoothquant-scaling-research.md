@@ -1,6 +1,6 @@
 # SmoothQuant 既有文章逐篇调研交接
 
-日期2026-10-15，目标 `_posts/2026-08-02-smoothquant-w8a8-activation-outliers.md`，保留URL，系列50/技术2022。已读完现有文章，尤其先前alpha端点与GEMM K轴限定，不能在结构改造时退回错误口号。
+日期2026-10-15，目标 `_posts/2026-04-26-smoothquant-w8a8-activation-outliers.md`，保留URL，系列50/技术2022。已读完现有文章，尤其先前alpha端点与GEMM K轴限定，不能在结构改造时退回错误口号。
 
 ## 真正阅读的来源
 

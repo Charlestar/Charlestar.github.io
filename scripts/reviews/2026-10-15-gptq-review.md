@@ -1,6 +1,6 @@
 # GPTQ 独立审核记录
 
-审核日期：2026-10-15。正文：`_posts/2026-10-15-gptq-second-order-reconstruction.md`。
+审核日期：2026-10-15。正文：`_posts/2026-03-17-gptq-second-order-reconstruction.md`。
 
 writer 静止后，独立全文审阅并修订概念、逻辑、维度、公式、数值推导、正文代码、来源和实验边界；未修改其他文章、系列计划或配置。
 

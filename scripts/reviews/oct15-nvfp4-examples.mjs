@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-nvfp4-mxfp4-format.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-11-08-nvfp4-mxfp4-format.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: nvfp4-mxfp4-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate FP4 marker: ${name}`);
@@ -16,7 +16,7 @@ const blocks = {
   mx: extract('groups-transpose-and-byte-budget'),
 };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 3, 'Exercise all FP4 Python blocks');
-assert.match(article, /^date: 2026-10-15$/m);
+assert.match(article, /^date: 2026-11-08$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 110$/m);
 

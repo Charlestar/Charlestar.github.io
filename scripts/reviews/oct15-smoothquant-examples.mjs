@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-08-02-smoothquant-w8a8-activation-outliers.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-04-26-smoothquant-w8a8-activation-outliers.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: smoothquant-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate SmoothQuant marker: ${name}`);
@@ -12,7 +12,7 @@ function extract(name) {
 }
 const blocks = { two: extract('two-channel-int8'), folding: extract('shared-norm-folding') };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 2, 'Exercise all actual SmoothQuant Python blocks');
-assert.match(article, /^date: 2026-08-02 09:00:00 \+0800$/m, 'Preserve original publication date');
+assert.match(article, /^date: 2026-04-26$/m, 'Match reorganized publication date');
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 50$/m);
 

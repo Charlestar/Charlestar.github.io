@@ -1,6 +1,6 @@
 # FlashAttention-4 新文独立复核
 
-- 日期：2026-12-08。对象：`_posts/2026-12-08-flashattention-4-blackwell-asymmetric-scaling.md`。
+- 日期：2026-12-08。对象：`_posts/2026-11-18-flashattention-4-blackwell-asymmetric-scaling.md`。
 - 一手核对：完整核对 [arXiv:2603.05451v1](https://arxiv.org/html/2603.05451v1) 的摘要、§2 硬件吞吐与 TMEM/2-CTA 机制、§3.1 前向 Roofline（Table 1）与流水/软件指数（Table 2）/条件重缩放、§3.2 反向 1-CTA vs 2-CTA（Table 3）与确定性反向、§3.3 LPT/SPT 调度、§4 CuTe-DSL 及 §5 B200 BF16 基准口径，并对照 Colfax 官方博客核对 4 位近似多项式系数。
 
 ## 内容核对要点

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-qlora-nf4-frozen-base.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-05-19-qlora-nf4-frozen-base.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: qlora-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate QLoRA marker: ${name}`);

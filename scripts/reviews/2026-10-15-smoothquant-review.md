@@ -1,6 +1,6 @@
 # SmoothQuant 独立审核记录
 
-审核日期：2026-10-15。既有正文：`_posts/2026-08-02-smoothquant-w8a8-activation-outliers.md`。
+审核日期：2026-10-15。既有正文：`_posts/2026-04-26-smoothquant-w8a8-activation-outliers.md`。
 
 在 writer 静止后独立全文核查概念、公式、矩阵轴、算例、代码、共享参数改写、来源和实验边界。本轮保留既有发布日期 `2026-08-02 09:00:00 +0800`、文件名/URL、作者和系列 metadata；未修改其他文章、计划或配置。
 

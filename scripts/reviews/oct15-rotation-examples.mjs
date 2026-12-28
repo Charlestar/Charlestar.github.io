@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-quarot-spinquant-rotation.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-08-10-quarot-spinquant-rotation.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: rotation-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate rotation marker: ${name}`);
@@ -16,7 +16,7 @@ const blocks = {
   cayley: extract('cayley-orthogonality-principle'),
 };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 3, 'Exercise every rotation Python block');
-assert.match(article, /^date: 2026-10-15$/m);
+assert.match(article, /^date: 2026-08-10$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 90$/m);
 assert.match(article, /2024-03-30/);

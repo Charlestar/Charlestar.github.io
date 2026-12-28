@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 // Offline arithmetic and application-policy examples only. No Jev API or SDK.
-const postUrl = new URL('../../_posts/2026-09-30-jev-structured-decision-model.md', import.meta.url);
+const postUrl = new URL('../../_posts/2026-10-19-jev-structured-decision-model.md', import.meta.url);
 const article = readFileSync(fileURLToPath(postUrl), 'utf8');
 let passed = 0;
 const sum = (values) => values.reduce((total, value) => total + value, 0);

@@ -1,6 +1,6 @@
 # PyTorch 显存分配与 OOM 快照独立全文审核
 
-日期：2026-10-21。对象：`2026-10-21-pytorch-cuda-memory-allocator-snapshot.md` 全文、调研记录与 `allocator-snapshot-examples.mjs`。写作代理交接冻结后才修改本文，未并发编辑。
+日期：2026-10-21。对象：`2026-06-22-pytorch-cuda-memory-allocator-snapshot.md` 全文、调研记录与 `allocator-snapshot-examples.mjs`。写作代理交接冻结后才修改本文，未并发编辑。
 
 ## 独立读取与核验
 

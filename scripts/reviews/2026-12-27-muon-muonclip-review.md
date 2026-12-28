@@ -1,6 +1,6 @@
 # Muon 与 MuonClip 新文独立复核
 
-- 日期：2026-12-27。对象：`_posts/2026-12-27-muon-muonclip-matrix-orthogonalized-optimizer.md`。
+- 日期：2026-12-27。对象：`_posts/2026-10-29-muon-muonclip-matrix-orthogonalized-optimizer.md`。
 - 一手核对：核对 `arXiv:2502.16982v1`（Moonlight，2025-02-24）§2.1–§2.3（Lemma 1、Eq. 4、Algorithm 1）与 §3.2–§3.5（Table 2–7、平方归一化 SVD 熵与 SFT 失配消融），以及 `arXiv:2507.20534v2`（Kimi K2，2025-07 / 2026-02）§2.1 / Algorithm 1 / Fig. 2 关于中等规模 MoE（9B 激活 / 53B 总参）vanilla Muon Logit 破 1,000 与 1.04T Kimi K2 全程从头启用 MuonClip / QK-Clip（$$\tau = 100$$、MLA 非对称缩放、12.7% 触发率、~30% 后自然休眠、零 Loss Spike 与 0.5B/3B 消融）的一手论述。
 
 ## 内容核对要点

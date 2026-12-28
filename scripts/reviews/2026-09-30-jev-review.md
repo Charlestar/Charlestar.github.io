@@ -1,7 +1,7 @@
 # Jev 新文独立审核
 
 - 日期：2026-09-30。
-- 对象：`_posts/2026-09-30-jev-structured-decision-model.md`。
+- 对象：`_posts/2026-10-19-jev-structured-decision-model.md`。
 - 流程：独立核实一手资料 → writer 完稿停止 → auditor 全文审核、补修与离线执行 → 主审构建和发布。
 
 ## 实际阅读范围

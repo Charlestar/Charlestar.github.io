@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-08-03-awq-activation-aware-weight-quantization.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-06-05-awq-activation-aware-weight-quantization.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: awq-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate AWQ marker: ${name}`);
@@ -12,7 +12,7 @@ function extract(name) {
 }
 const blocks = { scaling: extract('channel-scaling-and-grid'), clipping: extract('clipping-local-versus-global'), folding: extract('scaled-activation-folding') };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 3, 'Exercise every AWQ Python block');
-assert.match(article, /^date: 2026-08-03 09:00:00 \+0800$/m);
+assert.match(article, /^date: 2026-06-05$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 70$/m);
 

@@ -1,7 +1,7 @@
 # Triton GEMM 独立最终审核记录
 
 - 审核日期：2026-09-13。
-- 正文：`_posts/2026-09-13-triton-gemm-tiling-masking.md`。
+- 正文：`_posts/2026-02-12-triton-gemm-tiling-masking.md`。
 - 角色与范围：独立审核者在 writer 停笔交接后完整阅读正文，不仅审阅 diff；核对元数据、全文概念与推导、Python kernel/wrapper、全部手算例、引用版本及性能边界，并直接补修。构建、浏览器、提交与部署由主进程另行验证。
 - 结论：下述补修及 CPU 检查完成后，未发现尚未处理的发布阻断项。解释性 kernel 未在真实 Triton/CUDA 环境编译运行，不作生产资格或性能保证。
 

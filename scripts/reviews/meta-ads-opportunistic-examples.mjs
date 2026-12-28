@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const post = readFileSync(new URL('../../_posts/2026-11-27-meta-ads-opportunistic-inference.md', import.meta.url), 'utf8');
+const post = readFileSync(new URL('../../_posts/2026-11-15-meta-ads-opportunistic-inference.md', import.meta.url), 'utf8');
 const snippet = post.match(/<!-- example:\s*opportunistic-budget -->\s*```python\r?\n([\s\S]*?)\r?\n```/);
 assert.ok(snippet, 'missing executable budget example in article');
 const checks = String.raw`

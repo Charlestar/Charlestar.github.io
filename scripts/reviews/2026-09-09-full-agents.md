@@ -2,7 +2,7 @@
 
 核查日期：2026-09-09；基线为本轮开始时的 `8354568`。以下 5 篇均从开头完整读到参考资料，包含全部公式、伪代码和文本图。改动保持发布日期、URL、系列顺序不变；不是对旧报告的关键词复查。
 
-## 71. `2026-08-26-structured-generation-grammar-constrained-decoding.md`
+## 71. `2026-04-06-structured-generation-grammar-constrained-decoding.md`
 
 - 检查：约束层级、词表/字节/UTF-8、grammar 状态与 EOS、前缀接受、JSON Schema 覆盖、Token Healing、Top-p 次序、empty set、推测状态和注入边界。
 - 修正：局部 mask 后归一化不等于对整段有效文本做全局条件采样；加入 AX/BY 的反例。正概率质量、后续 temperature/top-k 等处理顺序明确。正则限于可表达成有限自动机的子集；接受态不代表必须立即停止；Token Healing 是拼接前后分词边界变化，不是编码结果停在“半个 token”。
@@ -11,7 +11,7 @@
 - 复算：`full-foundations-examples.mjs` 中 AX/BY 反例通过：局部为 `(0.5,0.5)`，全局条件分布为 `(0.9,0.1)`。
 - 边界：未执行各 backend 的 grammar、JSON Schema 全功能一致性或安全压力测试；不能把 valid JSON 等同于事实正确、业务授权或安全调用。
 
-## 72. `2026-08-27-dflash-block-diffusion-speculative-decoding.md`
+## 72. `2026-08-24-dflash-block-diffusion-speculative-decoding.md`
 
 - 检查：候选数/anchor/配置 block size、一次去噪前向、目标上下文 KV injection、训练 attention、衰减 loss、前缀期望、采样保证、KV 提交、ragged/graph 与性能口径。
 - 修正：双向表示交互不等于随机采样相关；在固定上下文、确定前向与逐位置独立 RNG 下，proposal 仍可因子分解。拒绝后缀的关键是 target 验证条件变化，不是 DFlash 草稿必须顺序生成。目标特征表示为逐位置投影序列，而非仅缓存最后一个向量。
@@ -20,7 +20,7 @@
 - 复算：`full-programs-examples.mjs` 检查独立分布乘积与候选/anchor 计数。
 - 边界：未训练 drafter、未执行 verification kernel、未复现 6× 或并发性能；自适应长度仍须满足精确采样的因果准入要求。
 
-## 73. `2026-08-28-attention-ffn-disaggregation-moe-serving.md`
+## 73. `2026-10-26-attention-ffn-disaggregation-moe-serving.md`
 
 - 检查：层公式与 residual、A/F 和 P/D 区分、路由/目的地、通信与 credits、周期模型、比率优化、负载长尾、重试、成本/SLO。
 - 修正：文字保留了公式中的 Norm/residual；缓存负载使用物化输入位置，而非刚采样输出数。单层 profile 得到 token-layer/s，同质层复用硬件时完整输出吞吐还需除以层数；再区分每实例、每 GPU/每金额吞吐。充分填充流水服务率不能直接当成完整跨层输出延迟。epoch 只能拒绝旧结果，物理地址复用要先 quiesce/drain 或安全隔离。成本分子统一金额、统计区间并避免重复计费，分母不含待验证候选。
@@ -28,7 +28,7 @@
 - 复算：不同 A/F GPU 数的资源归一化、采样与物化位置计数见 `full-programs-examples.mjs`。
 - 边界：未复现真实 A/F pipeline、尾延迟、专家调度、通信故障或特定规模的最优实例比例。
 
-## 74. `2026-08-29-program-aware-agent-serving-scheduling.md`
+## 74. `2026-06-28-program-aware-agent-serving-scheduling.md`
 
 - 检查：程序与 Call 粒度、PLAS/ATLAS、Fork/Join、工具中断 Preserve/Discard/Swap 成本、缓存身份、placement、deadline/fairness、取消与恢复、指标。
 - 修正：PLAS 原定义与其它工作量度量变体分开。ATLAS 论文的实际近似维护 Program scalar，不要求完整依赖 DAG；显式 Join-aware 元数据是文章后文的扩展设计，不是原算法必要条件。
@@ -37,7 +37,7 @@
 - 复算：同一程序后继 Call 继承累计服务、ATLAS scalar 近似的基本状态例见 `full-programs-examples.mjs`。
 - 边界：未部署 Agent runtime、执行工具副作用或测 program makespan；现有参考文献不代表每项建议都是 Autellix 的现成功能。
 
-## 76. `2026-08-31-multimodal-serving-encoder-cache-scheduling.md`
+## 76. `2026-02-22-multimodal-serving-encoder-cache-scheduling.md`
 
 - 检查：不同视觉融合架构、媒体解码与安全边界、Processor 版本、Patch/合并视觉 Token/上下文长度、占位符、四级缓存、租户隔离、显存、Chunked Prefill、并行与量化、TTFT。
 - 修正：不能到完整像素分配后才限制解码规模；先验证格式头并全程限制资源。SSRF DNS 检查要绑定实际连接地址，逐跳校验与网络边界配套。

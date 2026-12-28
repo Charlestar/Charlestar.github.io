@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const post = readFileSync('_posts/2026-11-10-swiglu-transformer-ffn.md', 'utf8');
+const post = readFileSync('_posts/2026-05-03-swiglu-transformer-ffn.md', 'utf8');
 function block(marker) {
   const expression = new RegExp(`<!-- example: ${marker} -->\\s*\x60\x60\x60python\\r?\\n([\\s\\S]*?)\\r?\\n\x60\x60\x60`, 'g');
   const matches = [...post.matchAll(expression)];

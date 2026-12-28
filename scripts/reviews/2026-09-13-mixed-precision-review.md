@@ -1,7 +1,7 @@
 # 混合精度训练新文独立全文审核
 
 - 审核日期：2026-09-13。
-- 对象：`_posts/2026-09-13-mixed-precision-training-loss-scaling.md`。
+- 对象：`_posts/2026-02-25-mixed-precision-training-loss-scaling.md`。
 - 顺序：research → writer 完稿并停止修改 → 独立 auditor 通读、核验和补修。主审另行做发布与页面验证。
 
 ## 实际阅读与来源范围

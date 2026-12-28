@@ -31,10 +31,10 @@
 
 迁移以下四篇的系列 metadata，保留文件名、发布日期与 URL，修正与新导航冲突的“下一篇”口吻。迁移不等于完成本轮内容复审。
 
-- `_posts/2026-08-01-fp8-formats-scaling-llm-inference.md`
-- `_posts/2026-08-02-smoothquant-w8a8-activation-outliers.md`
-- `_posts/2026-08-03-awq-activation-aware-weight-quantization.md`
-- `_posts/2026-08-04-w4a8-progressive-quantization-kernel.md`
+- `_posts/2026-03-01-fp8-formats-scaling-llm-inference.md`
+- `_posts/2026-04-26-smoothquant-w8a8-activation-outliers.md`
+- `_posts/2026-06-05-awq-activation-aware-weight-quantization.md`
+- `_posts/2026-09-06-w4a8-progressive-quantization-kernel.md`
 
 NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主系列，通过相关内容链接衔接，不为凑数量重复发表同一篇。GPU Runtime 系列仍保留 Roofline、Triton、CUDA Graph、编译器与运行时等主题。
 
@@ -65,13 +65,13 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第一篇 数值基础
 
-正文 `_posts/2026-10-15-quantization-numerical-foundations.md`；三角色研究、写作与独立审核完成。正文三块代码直接执行，9 组专项检查通过，包含 1,395 个精确有理数格点用例；root 补充修复 GFM 误解析行内绝对值的排版问题和构建回归检查。
+正文 `_posts/2026-01-10-quantization-numerical-foundations.md`；三角色研究、写作与独立审核完成。正文三块代码直接执行，9 组专项检查通过，包含 1,395 个精确有理数格点用例；root 补充修复 GFM 误解析行内绝对值的排版问题和构建回归检查。
 
 文章提交 `d9a40f8071985322a4d7dc65ac723626576c7cdd` 已推送，匹配 [工作流 38613320553](https://github.com/Charlestar/Charlestar.github.io/actions/runs/38613320553) 的 build/deploy 均成功。浏览器已读回 [线上文章](https://charlestar.github.io/2026/10/15/quantization-numerical-foundations/)：97 个 MathJax 容器、0 个渲染错误、无双美元残留，实际带有最终编码范围 guard。此证据不扩展为真实模型/GPU/QAT 实验。
 
 ### 第二篇 LLM.int8
 
-正文 `_posts/2026-10-15-llm-int8-outlier-decomposition.md`；两块正文代码直接执行，7 组独立专项检查通过，包括行/列 scale、整列并集、阈值/空集合/零向量、数值中间溢出与下溢、固定版本实现差异和误差抵消反例。全部 22 个 JavaScript 套件、既有 Python 套件、生产构建及本地页面检查通过。
+正文 `_posts/2026-02-02-llm-int8-outlier-decomposition.md`；两块正文代码直接执行，7 组独立专项检查通过，包括行/列 scale、整列并集、阈值/空集合/零向量、数值中间溢出与下溢、固定版本实现差异和误差抵消反例。全部 22 个 JavaScript 套件、既有 Python 套件、生产构建及本地页面检查通过。
 
 提交 `15ea4dea0d69e7b5f4b06a9afb2426590b5bcd82` 已推送，对应 [工作流 38614546451](https://github.com/Charlestar/Charlestar.github.io/actions/runs/38614546451) 的 build/deploy 均成功。浏览器实际读回 [线上文章](https://charlestar.github.io/2026/10/15/llm-int8-outlier-decomposition/)：46 个 MathJax 容器、0 个错误、无双美元残留；最终 scale_product guard 和非单调改进边界都在正文中。这里没有执行真实 bitsandbytes、模型或 GPU benchmark。
 
@@ -83,7 +83,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第四篇 GPTQ
 
-新增 `_posts/2026-10-15-gptq-second-order-reconstruction.md`，两块正文 Python 直接提取执行；8 组独立专项包括 111 个二维 SPD/权重构造、有理数 Hessian/约束最小值、当前自由集逆与 Schur、非方阵 lazy block/尾块/排列、4096 点精确离散穷举及数值范围保护。全部 24 个 JavaScript 套件、既有 Python、93 篇元数据与历史 coverage 通过；实际构建生成 108 个 HTML 页面、133 个文件，86 篇中 776 个行内与 944 个独立公式通过数学检查。
+新增 `_posts/2026-03-17-gptq-second-order-reconstruction.md`，两块正文 Python 直接提取执行；8 组独立专项包括 111 个二维 SPD/权重构造、有理数 Hessian/约束最小值、当前自由集逆与 Schur、非方阵 lazy block/尾块/排列、4096 点精确离散穷举及数值范围保护。全部 24 个 JavaScript 套件、既有 Python、93 篇元数据与历史 coverage 通过；实际构建生成 108 个 HTML 页面、133 个文件，86 篇中 776 个行内与 944 个独立公式通过数学检查。
 
 初次预构建发现当天 09:00 的未来时刻使 Jekyll 跳过新稿，已改为与前两篇相同的纯当天日期并重构建，未改文件名或路由。本地浏览器实际读到本篇 91 个 MathJax 容器、0 个错误、无美元残留、无横向溢出，补偿公式截图正常。发布验证待推送后登记；没有执行官方 GPTQ、真实 packing、LLM 或 GPU。
 
@@ -97,7 +97,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第六篇 QLoRA / NF4
 
-新增 `_posts/2026-10-15-qlora-nf4-frozen-base.md`，完成 NF4 码表/打包、double quant 预算、冻结输入梯度及 merge 等全文独立复审。两块实际正文 Python 和 7 组专项通过，包括独立正态分位构造及官方 FP32 位型、256 个字节组合、奇数尾、ceil/offset 账单、5 个标量与 16 个矩形矩阵坐标的梯度差分、重新量化反例。全部 26 个 JavaScript 套件、既有 Python、94 篇元数据和历史 coverage 通过；实际构建生成 109 个 HTML 页面、134 个文件，站点/数学检查通过。
+新增 `_posts/2026-05-19-qlora-nf4-frozen-base.md`，完成 NF4 码表/打包、double quant 预算、冻结输入梯度及 merge 等全文独立复审。两块实际正文 Python 和 7 组专项通过，包括独立正态分位构造及官方 FP32 位型、256 个字节组合、奇数尾、ceil/offset 账单、5 个标量与 16 个矩形矩阵坐标的梯度差分、重新量化反例。全部 26 个 JavaScript 套件、既有 Python、94 篇元数据和历史 coverage 通过；实际构建生成 109 个 HTML 页面、134 个文件，站点/数学检查通过。
 
 本地浏览器读回最终稿：55 个 MathJax 容器、0 个错误、无美元残留和横向溢出，梯度公式截图正常。发布验证待推送后登记；没有运行真实 bitsandbytes/PyTorch、模型微调、paged optimizer 或 GPU 实验。
 
@@ -113,7 +113,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第八篇 KIVI
 
-新增 `_posts/2026-10-15-kivi-kv-cache-axes.md`，围绕量化轴、Attention 误差、增量状态与混合路径完成全文独立审核。三个实际 Python 块和 8 组专项通过，含 980 个有理数网格、全部 256 个 byte、多周期闭式 token 集合、独立 Decimal softmax 与 410 KiB 字节枚举。全部 28 个 JavaScript 套件、既有 Python、95 篇元数据和历史 coverage 通过；生产构建生成 110 个 HTML 页面、135 个文件，88 篇数学文章的 1104 个行内和 978 个独立公式通过结构检查。
+新增 `_posts/2026-07-05-kivi-kv-cache-axes.md`，围绕量化轴、Attention 误差、增量状态与混合路径完成全文独立审核。三个实际 Python 块和 8 组专项通过，含 980 个有理数网格、全部 256 个 byte、多周期闭式 token 集合、独立 Decimal softmax 与 410 KiB 字节枚举。全部 28 个 JavaScript 套件、既有 Python、95 篇元数据和历史 coverage 通过；生产构建生成 110 个 HTML 页面、135 个文件，88 篇数学文章的 1104 个行内和 978 个独立公式通过结构检查。
 
 本地浏览器实际读回最终标题与正文，117 个公式容器、0 个错误、无美元残留或整页横向溢出，计算/持久化时序截图排版正常。发布证据待推送后登记；没有官方 KIVI packing、Torch/Triton/CUDA、模型任务或 GPU 性能实验。
 
@@ -121,7 +121,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第九篇 QuaRot / SpinQuant
 
-新增 `_posts/2026-10-15-quarot-spinquant-rotation.md`。全文及三个真实代码块通过独立审核；7 组专项覆盖精确旋转格点、Decimal 两块网络、非对称 4D/非方阵、错误融合注入、多头/GQA 数学映射与 mask、精确 Gauss-Jordan Cayley 和有限迭代反例。全部 29 个 JavaScript 套件、既有 Python、96 篇元数据与历史 coverage 通过。生产构建生成 111 个 HTML 页面、136 个文件，89 篇数学文章的 1196 个行内和 998 个独立公式通过结构检查。
+新增 `_posts/2026-08-10-quarot-spinquant-rotation.md`。全文及三个真实代码块通过独立审核；7 组专项覆盖精确旋转格点、Decimal 两块网络、非对称 4D/非方阵、错误融合注入、多头/GQA 数学映射与 mask、精确 Gauss-Jordan Cayley 和有限迭代反例。全部 29 个 JavaScript 套件、既有 Python、96 篇元数据与历史 coverage 通过。生产构建生成 111 个 HTML 页面、136 个文件，89 篇数学文章的 1196 个行内和 998 个独立公式通过结构检查。
 
 本地浏览器读到 112 个 MathJax 容器、0 个错误、无美元残留和整页横向溢出，残差与 RMS 等变公式截图正常，实际正文保留两项首发日期。发布证据待推送后登记；没有真实旋转学习、完整 Transformer、INT4 kernel、模型质量或 GPU 性能实验。
 
@@ -137,7 +137,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第十一篇 NVFP4 / MXFP4
 
-新增 `_posts/2026-10-15-nvfp4-mxfp4-format.md`，完成码本、两级尺度、encoder边界、分组/转置、布局与字节账单独立复审。三个真实正文Python块与8组专项通过，包含全部16码/256byte、126个E4 midpoint与邻点、255个E8指数阈值及邻点、独立FP32舍入oracle和矩形Fraction GEMM。修复临界log2误选，未将参考实现当官方逐位encoder。全部31个JavaScript套件、既有Python、97篇元数据和历史coverage通过。
+新增 `_posts/2026-11-08-nvfp4-mxfp4-format.md`，完成码本、两级尺度、encoder边界、分组/转置、布局与字节账单独立复审。三个真实正文Python块与8组专项通过，包含全部16码/256byte、126个E4 midpoint与邻点、255个E8指数阈值及邻点、独立FP32舍入oracle和矩形Fraction GEMM。修复临界log2误选，未将参考实现当官方逐位encoder。全部31个JavaScript套件、既有Python、97篇元数据和历史coverage通过。
 
 生产构建生成112个HTML页面、137个文件；90篇数学文章的1372个行内与1022个独立公式通过结构检查。本地浏览器66个MathJax容器、0个错误，无美元残留和整页横向溢出，实际尺度表截图正常。待推送后登记发布证据；没有官方ModelOpt/Torch/TRT/CUDA或模型/GPU实验。
 
@@ -145,7 +145,7 @@ NVFP4 KV Cache、QuantSpec、FP4 Attention 等既有文章继续保留在原主�
 
 ### 第十二篇 量化验收工程与标准库工具
 
-新增 `_posts/2026-10-15-quantization-acceptance-engineering.md` 与 `scripts/quantization-acceptance.py`。两段实际正文Python、完整JSON输入和7组独立专项通过，包含180次真实CLI、60项自测、Fraction/90位Decimal oracle、全部256物理byte、单次rawbytes读取探针及真实失败故障注入。修复近同分布KL抵消、cosine正负下溢和非精确大整数转换造成的假零，补齐回滚策略，明确CPU数据不认证真实来源/不同组同源/模型/GPU/服务。
+新增 `_posts/2026-11-28-quantization-acceptance-engineering.md` 与 `scripts/quantization-acceptance.py`。两段实际正文Python、完整JSON输入和7组独立专项通过，包含180次真实CLI、60项自测、Fraction/90位Decimal oracle、全部256物理byte、单次rawbytes读取探针及真实失败故障注入。修复近同分布KL抵消、cosine正负下溢和非精确大整数转换造成的假零，补齐回滚策略，明确CPU数据不认证真实来源/不同组同源/模型/GPU/服务。
 
 全部32个JavaScript套件、既有Python、98篇元数据、历史coverage与diff检查通过。生产构建113个HTML页面、138个文件；91篇数学文章的1399个行内和1031个独立公式通过结构检查。本地浏览器36个MathJax容器、0个错误，无美元残留与整页横向溢出；PPL截图、回滚段与工具链接正常。待推送后登记发布证据；尚无真实模型任务、GPU或服务实验。
 

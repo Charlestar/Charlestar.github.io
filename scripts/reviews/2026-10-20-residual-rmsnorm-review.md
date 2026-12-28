@@ -1,6 +1,6 @@
 # Residual + RMSNorm 独立审核
 
-日期：2026-10-20。对象：`2026-10-20-residual-rmsnorm-kernel-fusion.md` 全文、对应 research 和 `residual-rmsnorm-examples.mjs`。调研、写作与本次审核由不同代理承担。这里只记录内容与实际 CPU 检查，不代替主代理的构建、浏览器或发布证据。
+日期：2026-10-20。对象：`2026-04-13-residual-rmsnorm-kernel-fusion.md` 全文、对应 research 和 `residual-rmsnorm-examples.mjs`。调研、写作与本次审核由不同代理承担。这里只记录内容与实际 CPU 检查，不代替主代理的构建、浏览器或发布证据。
 
 ## 独立来源核对
 

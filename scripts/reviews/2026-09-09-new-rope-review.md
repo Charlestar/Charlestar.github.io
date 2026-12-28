@@ -1,7 +1,7 @@
 # RoPE 新文独立全文审核
 
 - 审核日期：2026-09-09。
-- 对象：`_posts/2026-09-09-rope-relative-position-context-extension.md`。
+- 对象：`_posts/2026-01-06-rope-relative-position-context-extension.md`。
 - 角色：research → writer 交接后由独立 auditor 全文审读并补充；不是只查看差异。
 
 ## 实际覆盖

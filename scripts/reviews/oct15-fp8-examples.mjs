@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-08-01-fp8-formats-scaling-llm-inference.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-03-01-fp8-formats-scaling-llm-inference.md', import.meta.url), 'utf8');
 const parts = article.split('<!-- example: fp8-format-and-scaling-reference -->');
 assert.equal(parts.length, 2, 'The FP8 reference marker must be unique');
 const found = parts[1].match(/^\s*```python\r?\n([\s\S]*?)```/);

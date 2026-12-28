@@ -4,7 +4,7 @@
 
 建议标题：**NVFP4 与 MXFP4：4-bit 浮点如何依靠微块缩放表达真实张量**。
 
-边界：已有 `_posts/2026-06-02-nvfp4-kv-cacheblackwell.md` 是 NVFP4 KV 部署专题。本篇回答“标量编码、scale 编码、分组轴和 GEMM 如何组成一种格式”，不重复 NVFP4 KV 页管理、cache hit、P/D 等系统清单。
+边界：已有 `_posts/2026-09-26-nvfp4-kv-cacheblackwell.md` 是 NVFP4 KV 部署专题。本篇回答“标量编码、scale 编码、分组轴和 GEMM 如何组成一种格式”，不重复 NVFP4 KV 页管理、cache hit、P/D 等系统清单。
 
 ## 一、实际读到的来源
 

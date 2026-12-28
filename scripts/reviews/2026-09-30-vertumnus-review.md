@@ -1,7 +1,7 @@
 # Vertumnus 新文独立全文审核
 
 - 审核日期：2026-09-30。
-- 对象：`_posts/2026-09-30-adaptive-context-parallelism-vertumnus.md`。
+- 对象：`_posts/2026-11-01-adaptive-context-parallelism-vertumnus.md`。
 - 流程：研究与大纲 → writer 完稿并停止修改 → 独立 auditor 全文核验与标准库复算；主审负责构建、页面和发布验证。
 
 ## 实际阅读范围

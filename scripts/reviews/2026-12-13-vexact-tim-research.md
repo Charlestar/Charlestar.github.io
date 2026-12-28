@@ -1,6 +1,6 @@
 # VeXact 与强化学习 TIM 诊断：研究与写作交接
 
-- 日期：2026-12-13；正文：`_posts/2026-12-13-vexact-rl-training-inference-mismatch.md`。
+- 日期：2026-12-13；正文：`_posts/2026-12-21-vexact-rl-training-inference-mismatch.md`。
 - 用途：核对字节跳动与弗吉尼亚大学联合发表的 VeXact 论文对大模型强化学习训练–推理失配（TIM）的形式化定义、零失配基线构造、MoE 单步 REINFORCE 独立崩溃因果证明、PPO/GRPO 下 Recomputation 与 Bypass 两种常规模式的双双失效机理，以及 `TIS + r_corr 序列拒绝` 事后补偿消融结论。
 - 一手材料：Tianle Zhong, Neiwen Ling, Yifan Pi, Zijun Wei, Tianshu Yu, Geoffrey Fox, Peng Wu, Xiao Yu，[arXiv:2605.14220v2](https://arxiv.org/abs/2605.14220v2)（2026-05-14 v1 / 2026-09-29 v2，HTML 全文：[arxiv.org/html/2605.14220v2](https://arxiv.org/html/2605.14220v2)）；开源代码 [verl-project/vexact](https://github.com/verl-project/vexact)。
 

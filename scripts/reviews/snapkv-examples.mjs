@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const post = readFileSync('_posts/2026-10-20-snapkv-observation-window-kv-selection.md', 'utf8');
+const post = readFileSync('_posts/2026-05-13-snapkv-observation-window-kv-selection.md', 'utf8');
 const blocks = [...post.matchAll(/<!-- example: snapkv-select -->\s*```python\r?\n([\s\S]*?)\r?\n```/g)];
 assert.equal(blocks.length, 1, 'one actual QK-to-selection example');
 const tests = String.raw`

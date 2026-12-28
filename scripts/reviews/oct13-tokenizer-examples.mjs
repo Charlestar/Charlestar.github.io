@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-13-tokenizer-bpe-model-input.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-01-23-tokenizer-bpe-model-input.md', import.meta.url), 'utf8');
 function markedBlock(name) {
   const marker = `<!-- tokenizer-example: ${name} -->`;
   const tail = article.split(marker);

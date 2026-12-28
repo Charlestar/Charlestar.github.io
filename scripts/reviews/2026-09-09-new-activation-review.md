@@ -1,7 +1,7 @@
 # Activation Checkpointing 新文独立全文审核
 
 - 审核日期：2026-09-09。
-- 对象：`_posts/2026-09-09-activation-checkpointing-rematerialization.md`。
+- 对象：`_posts/2026-02-09-activation-checkpointing-rematerialization.md`。
 - 顺序：research → writer 完稿移交 → 独立 auditor 全文核对并修改。
 
 ## 实际覆盖与来源

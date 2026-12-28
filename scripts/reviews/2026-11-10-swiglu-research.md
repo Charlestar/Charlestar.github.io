@@ -1,6 +1,6 @@
 # SwiGLU 与 FFN 研究和作者交接
 
-- 日期2026-11-10；正文`_posts/2026-11-10-swiglu-transformer-ffn.md`。
+- 日期2026-11-10；正文`_posts/2026-05-03-swiglu-transformer-ffn.md`。
 - 第二篇FLCE推送82d6312后才写入；year2020、gpu-runtime-precision order30。
 - 范围：无bias dense FFN分支，Swish beta=1即SiLU；原文数学用行向量，Linear存储权重为其转置。
 

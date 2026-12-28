@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-quantization-numerical-foundations.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-01-10-quantization-numerical-foundations.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: quant-foundations-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicated article marker: ${name}`);

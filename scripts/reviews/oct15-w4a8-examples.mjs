@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-08-04-w4a8-progressive-quantization-kernel.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-09-06-w4a8-progressive-quantization-kernel.md', import.meta.url), 'utf8');
 function extract(name) {
   const parts = article.split(`<!-- example: w4a8-${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate W4A8 marker: ${name}`);
@@ -16,7 +16,7 @@ const blocks = {
   attention: extract('smoothattention-rope-pairing'),
 };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 3, 'Exercise every W4A8 Python block');
-assert.match(article, /^date: 2026-08-04 09:00:00 \+0800$/m);
+assert.match(article, /^date: 2026-09-06$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 100$/m);
 

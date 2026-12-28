@@ -1,6 +1,6 @@
 # DualPath：研究与写作交接
 
-- 日期：2026-12-13；正文：`_posts/2026-12-13-dualpath-agentic-kv-cache-storage-bandwidth.md`。
+- 日期：2026-12-13；正文：`_posts/2026-12-15-dualpath-agentic-kv-cache-storage-bandwidth.md`。
 - 用途：核对北京大学、清华大学与 DeepSeek 联合发表的 DualPath 论文在多轮 Agent 推理下的 I/O 瓶颈量化、双路径 KV 加载数据流、无瓶颈 P/D 节点配比闭式推导、以计算网卡为中心的硬件虚拟通道 QoS 隔离、双层自适应调度以及三款模型实测边界。
 - 一手材料：Yongtong Wu, Shaoyuan Chen, Yinmin Zhong 等，[arXiv:2602.21548v2](https://arxiv.org/abs/2602.21548v2)（2026-02-26，HTML 全文：[arxiv.org/html/2602.21548v2](https://arxiv.org/html/2602.21548v2)）。
 

@@ -2,7 +2,7 @@
 
 审核日期：2026-10-15。
 
-对象：`_posts/2026-10-15-quantization-numerical-foundations.md`。本篇在写作者停止编辑后独立审核，覆盖全文、公式、正文三个实际 Python 块、来源对应和系列位置；不是只检查研究笔记或元数据。
+对象：`_posts/2026-01-10-quantization-numerical-foundations.md`。本篇在写作者停止编辑后独立审核，覆盖全文、公式、正文三个实际 Python 块、来源对应和系列位置；不是只检查研究笔记或元数据。
 
 ## 实际独立阅读的来源
 

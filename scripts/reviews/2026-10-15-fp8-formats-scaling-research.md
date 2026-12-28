@@ -1,6 +1,6 @@
 # FP8 既有文章逐篇复核：来源、范围与改造交接
 
-日期：2026-10-15。对象 `_posts/2026-08-01-fp8-formats-scaling-llm-inference.md`，URL保持不变。逐段读了该文现稿（含2026-10-15元数据迁移和数值边界修正），不只检查front matter。
+日期：2026-10-15。对象 `_posts/2026-03-01-fp8-formats-scaling-llm-inference.md`，URL保持不变。逐段读了该文现稿（含2026-10-15元数据迁移和数值边界修正），不只检查front matter。
 
 ## 本轮真正阅读及固定版本
 

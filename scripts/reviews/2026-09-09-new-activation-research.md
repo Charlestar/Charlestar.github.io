@@ -4,7 +4,7 @@
 
 ## 选题与系列定位
 
-- 固定文件：`_posts/2026-09-09-activation-checkpointing-rematerialization.md`。
+- 固定文件：`_posts/2026-02-09-activation-checkpointing-rematerialization.md`。
 - 建议标题：`Activation Checkpointing：反向传播需要的张量，何时保存、何时重算`。
 - `series: distributed-training`、`series_order: 45`、`technology_year: 2016`、`mathjax: true`、`tags: [分布式训练, GPU优化]`。45 在现有 NCCL=40 与 PP=50 之间，符合主审安排，不改旧文。
 - 现有 FSDP 文仅有一节介绍该技术，PP/Zero-bubble/SP 多次依赖该概念，没有独立推导；与 Distributed Checkpoint 的持久化训练快照必须显式区分。

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-13-vexact-rl-training-inference-mismatch.md', import.meta.url),
+  new URL('../../_posts/2026-12-21-vexact-rl-training-inference-mismatch.md', import.meta.url),
   'utf8',
 );
 

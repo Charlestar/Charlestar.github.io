@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-08-flashattention-4-blackwell-asymmetric-scaling.md', import.meta.url),
+  new URL('../../_posts/2026-11-18-flashattention-4-blackwell-asymmetric-scaling.md', import.meta.url),
   'utf8',
 );
 

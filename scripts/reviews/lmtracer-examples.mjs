@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-27-lmtracer-graph-embedded-gpu-profiling.md', import.meta.url),
+  new URL('../../_posts/2026-12-25-lmtracer-graph-embedded-gpu-profiling.md', import.meta.url),
   'utf8',
 );
 

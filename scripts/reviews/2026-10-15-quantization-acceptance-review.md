@@ -1,6 +1,6 @@
 # 量化验收终篇及 CPU 工具独立审核记录
 
-日期：2026-10-15。对象：`_posts/2026-10-15-quantization-acceptance-engineering.md`、`scripts/quantization-acceptance.py`。收到静止稿后完整读正文、工具全部函数/自测/CLI，再实际执行正文和工具；研究预读与作者自测不代替本次独审。
+日期：2026-10-15。对象：`_posts/2026-11-28-quantization-acceptance-engineering.md`、`scripts/quantization-acceptance.py`。收到静止稿后完整读正文、工具全部函数/自测/CLI，再实际执行正文和工具；研究预读与作者自测不代替本次独审。
 
 ## 一、一手来源与实际阅读范围
 

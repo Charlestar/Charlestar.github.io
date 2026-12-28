@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const post = readFileSync('_posts/2026-10-20-gpu-profiling-nsight-systems-compute.md', 'utf8');
+const post = readFileSync('_posts/2026-10-23-gpu-profiling-nsight-systems-compute.md', 'utf8');
 function block(marker) {
   const pattern = new RegExp(`<!-- example: ${marker} -->\\s*\x60\x60\x60python\\r?\\n([\\s\\S]*?)\\r?\\n\x60\x60\x60`, 'g');
   const matches = [...post.matchAll(pattern)];

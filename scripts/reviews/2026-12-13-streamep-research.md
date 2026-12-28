@@ -1,6 +1,6 @@
 # StreamEP：研究与写作交接
 
-- 日期：2026-12-13；正文：`_posts/2026-12-13-streamep-barrier-free-moe-decoding.md`。
+- 日期：2026-12-13；正文：`_posts/2026-12-18-streamep-barrier-free-moe-decoding.md`。
 - 用途：核对 SOSP 2026 录用论文 StreamEP / StreamInfer 在通用多机 GPU 集群上的 MoE 解码通信栅栏问题、双微批重叠（TBO）理论上限、无栅栏异步流式执行与 `2 × L` 微队列、Algorithm 1 碎片整理调度器、原生 NCCL 两阶段变长通信以及 `16×L40S` / `16×A100` 实测边界。
 - 一手材料：Yizhuo Liang, Shaoyu Wang, Jaeyong Song, Yanqi Zhou, Geon-Woo Kim, Guangrong He, Seo Jin Park，*StreamEP: Straggler-Tolerant MoE Decoding without Communication Barriers*，SOSP ’26，[DOI: 10.1145/3830418.3843869](https://doi.org/10.1145/3830418.3843869)，[作者公开版 PDF](https://seojinpark.net/downloads/sosp26-streamep.pdf)。
 

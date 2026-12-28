@@ -1,7 +1,7 @@
 # FlashAttention-4：研究与写作交接
 
-- 日期：2026-12-08；正文：`_posts/2026-12-08-flashattention-4-blackwell-asymmetric-scaling.md`。
-- 用途：核对官方 FlashAttention-4 在 Blackwell B200/GB200 上的硬件参数、前向/反向周期模型、软件模拟指数、条件重缩放、2-CTA 反向通信与实测边界；与本系列另一篇 Robert Hu 的 FP4 FA4 预印本（`_posts/2026-09-30-fp4-attention-precision-dataflow.md`）明确区分身份。
+- 日期：2026-12-08；正文：`_posts/2026-11-18-flashattention-4-blackwell-asymmetric-scaling.md`。
+- 用途：核对官方 FlashAttention-4 在 Blackwell B200/GB200 上的硬件参数、前向/反向周期模型、软件模拟指数、条件重缩放、2-CTA 反向通信与实测边界；与本系列另一篇 Robert Hu 的 FP4 FA4 预印本（`_posts/2026-12-01-fp4-attention-precision-dataflow.md`）明确区分身份。
 - 一手材料：Ted Zadouri, Markus Hoehnerbach, Jay Shah, Timmy Liu, Vijay Thakkar, Tri Dao，[arXiv:2603.05451v1](https://arxiv.org/abs/2603.05451v1)（2026-03-05，HTML 全文：[arxiv.org/html/2603.05451v1](https://arxiv.org/html/2603.05451v1)）；实现仓库 [Dao-AILab/flash-attention/flash_attn/cute](https://github.com/Dao-AILab/flash-attention/tree/main/flash_attn/cute)；Colfax 团队同步技术博客。
 
 | 论点 | 一手定位 | 边界 |

@@ -1,6 +1,6 @@
 # LLM.int8 独立审核记录
 
-审核日期：2026-10-15。正文：`_posts/2026-10-15-llm-int8-outlier-decomposition.md`。
+审核日期：2026-10-15。正文：`_posts/2026-02-02-llm-int8-outlier-decomposition.md`。
 
 本篇在 writer 静止后全文审核并修订，覆盖概念、矩阵维度、公式、数值算例、正文代码、引用与实验边界。
 

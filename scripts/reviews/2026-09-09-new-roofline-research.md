@@ -4,7 +4,7 @@
 
 ## 选题与系列定位
 
-- 固定文件：`_posts/2026-09-09-roofline-gpu-performance-model.md`。
+- 固定文件：`_posts/2026-01-03-roofline-gpu-performance-model.md`。
 - 建议标题：`Roofline：从计算量、数据流量到可信的 GPU 性能判断`。
 - `series: gpu-runtime-precision`、`series_order: 5`、`technology_year: 2009`、`mathjax: true`、`tags: [GPU优化, LLM推理]`。5 在现有 CUDA Graph=10 之前，不改旧文。
 - 现有 FP8、W4A8、编译器和注意力优化文章会用到算术强度、带宽限制、吞吐，但没有独立的模型推导与测量口径文章。本篇补足这些文章的前置判断工具，不重复写量化内核或 CUDA Graph API 教程。

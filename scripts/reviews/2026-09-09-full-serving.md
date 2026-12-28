@@ -7,7 +7,7 @@
 - 内容检查：`node scripts/audit-posts.mjs` 通过（77 篇文章、9 个系列、24 个标签）；`git -c core.safecrlf=false diff --check` 通过。
 - 证据边界：下述核验来自论文正文、官方文档和源码；数值测试是无模型的算术检查，没有执行 GPU 内核、分布式恢复、真实服务压测或复现论文性能。最终整站构建由主审统一运行。
 
-## 41. `2026-06-26-kv-cache-autoregressive-inference-foundations.md`
+## 41. `2026-01-16-kv-cache-autoregressive-inference-foundations.md`
 
 - 全文阅读：完成。核查 causal KV 不变性、缓存/非缓存前向位置计数、KV 大小、block 分配、prefix sharing 和取消状态机。
 - 依据：[Transformers Cache explanation](https://huggingface.co/docs/transformers/main/cache_explanation) 的 Attention matrices、Cache class 及自定义生成循环；[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback) 对 outstanding DMA 的清理要求。
@@ -16,7 +16,7 @@
 - 复算：逐步位置计数覆盖单输出边界。
 - 未验证边界：具体模型位置编码、speculative 多 token 前向、共享块和后端取消实现需要各自实测；本文公式不自动涵盖这些情况。
 
-## 42. `2026-06-29-distserve-goodput-prefill-decode-disaggregation.md`
+## 42. `2026-01-20-distserve-goodput-prefill-decode-disaggregation.md`
 
 - 全文阅读：完成。核查 goodput、TTFT/TPOT、P/D 干扰、KV 传输和 placement 示例。
 - 依据：[OSDI 2024 最终论文](https://www.usenix.org/system/files/osdi24-zhong-yinmin.pdf) §3、§4 与 §6.1–6.2；[OPT-66B 官方配置](https://huggingface.co/facebook/opt-66b/blob/main/config.json)。最终论文的最高 7.4× 请求率和 12.6× 更紧 SLO 保留，未混用早期 arXiv 的旧数值。
@@ -24,7 +24,7 @@
 - 复算：字节数、GiB、GB/s、Gbit/s 均加入独立断言。
 - 未验证边界：上述是整份逻辑 KV 的裸负载，不是逐链路实测吞吐；TP 切分、协议开销、缓存复用与拓扑会改变物理传输量。
 
-## 43. `2026-07-02-mooncake-kv-cache-centric-disaggregated-serving.md`
+## 43. `2026-06-25-mooncake-kv-cache-centric-disaggregated-serving.md`
 
 - 全文阅读：完成。核查架构流程、块索引、跨节点加载、Conductor 成本模型、热块副本与 overload。
 - 依据：[FAST 2025 最终论文](https://www.usenix.org/system/files/fast25-qin.pdf) §3.1 工作流、§3.2 Store、§4.1 缓存感知调度和 §5 overload。§4.1 的 prefill 预测同时使用 prompt 长度与 prefix 长度，而不是只看未命中长度。
@@ -33,7 +33,7 @@
 - 复算：以 causal query-key pairs 展示 H=100、U=10 时后缀计算为 1055 对而非 55 对，以及错误成本式导致的决策翻转。
 - 未验证边界：没有重新拟合 Mooncake 的 profiling 多项式或测量实际排队、流水重叠；完整前缀命中后的 logits/尾 token 处理由引擎实现决定。
 
-## 44. `2026-07-05-nixl-kv-connector-disaggregated-transfer.md`
+## 44. `2026-07-28-nixl-kv-connector-disaggregated-transfer.md`
 
 - 全文阅读：完成。核查 backend/connector 边界、内存注册、描述符、TP 和 layout、租约与失败清理。
 - 依据：[NIXL 官方设计](https://github.com/ai-dynamo/nixl/blob/main/docs/nixl.md) 的注册、描述符、metadata 与 transfer；[vLLM NixlConnector compatibility](https://docs.vllm.ai/en/latest/features/nixl_connector_compatibility/) 的 TP/block/layout 限制；[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback)。
@@ -42,7 +42,7 @@
 - 修改：心跳/租约状态机标为上层可采用的设计，不声称所有 NixlConnector 版本均逐请求实现它。
 - 未验证边界：compatibility 页面是动态文档；未运行特定 GPU、backend、HMA 或异构 TP 的端到端互通测试。
 
-## 45. `2026-07-06-dspark-confidence-scheduled-speculative-decoding.md`
+## 45. `2026-11-05-dspark-confidence-scheduled-speculative-decoding.md`
 
 - 全文阅读：完成。核查 accepted-prefix 期望、吞吐目标、early-stop、两步调度、graph bucket 和精确采样条件。
 - 依据：[DSpark 论文 v1](https://arxiv.org/html/2607.05147v1) §3.2.2/Algorithm 1、§5.2 的 ZOS 和 Appendix A；[官方 SGLang 介绍](https://www.lmsys.org/blog/2026-07-06-dspark-sglang/) 的 Verify modes、Ragged verify under full CUDA Graph 和 ceiling 估计边界。
@@ -52,7 +52,7 @@
 - 复算：完整反例、utility、early-stop 和首 token 概率均已断言。
 - 未验证边界：未执行作者实现的 GPU 验证或复现性能上界；示例验证的是反例与条件，不是对整个实现的形式化证明。
 
-## 46. `2026-07-08-nvidia-dynamo-distributed-inference-runtime.md`
+## 46. `2026-09-23-nvidia-dynamo-distributed-inference-runtime.md`
 
 - 全文阅读：完成。核查 router、Indexer、worker discovery、KVBM tiers、P/D 和弹性边界。
 - 依据：[Router design v0.9.0](https://docs.dynamo.nvidia.com/dynamo/v-0-9-0/design-docs/router-design) 的 cache tracking/成本与事件；[KVBM design v1.0.1](https://docs.nvidia.com/dynamo/v1.0.1/design-docs/component-design/kvbm-design) 的 block 生命周期、G1–G4 与 TransferManager；[v0.9.1 offloading 指南](https://docs.nvidia.com/dynamo/v-0-9-1/user-guides/kv-cache-offloading)。
@@ -61,7 +61,7 @@
 - 复算：缓存路径的相同起止点成本由 Mooncake/Dynamo 共同测试覆盖。
 - 未验证边界：没有部署整个 Dynamo stack；动态 dev 页面及不同 engine 集成的组合需要固定镜像后验证。
 
-## 47. `2026-07-11-llm-inference-capacity-planning.md`
+## 47. `2026-02-19-llm-inference-capacity-planning.md`
 
 - 全文阅读：完成。核查 benchmark 边界、SLO、内存、KV、Little 定律、P/D 容量和扩容算例。
 - 依据：[vLLM bench serve 参数](https://docs.vllm.ai/en/latest/cli/bench/serve/) 的 percentile/goodput 指标；[Transformers Cache explanation](https://huggingface.co/docs/transformers/main/cache_explanation) 的生成时间线；[DistServe §2–3、§6](https://www.usenix.org/system/files/osdi24-zhong-yinmin.pdf) 的阶段资源差异。Little 定律按其稳定流量、相同系统边界的定义逐式检查，没有将平均量当成尾延迟保证。
@@ -71,7 +71,7 @@
 - 复算：输出/前向差异、单输出边界、KV 位置和原有 20 GPU 示例均通过。
 - 未验证边界：容量算例是基于假设服务率的规划示例，未形成任何真实负载的吞吐或 P99 承诺。
 
-## 48. `2026-07-14-llm-inference-failure-recovery.md`
+## 48. `2026-10-09-llm-inference-failure-recovery.md`
 
 - 全文阅读：完成。核查 request migration、token replay、exactly-once 边界、PDB、late response、取消与恢复容量。
 - 依据：[Dynamo Request Migration 文档源码](https://github.com/ai-dynamo/dynamo/blob/main/docs/pages/fault-tolerance/request-migration.md) 的 token accumulation 与剩余生成预算；[当前 Request Migration 限制](https://docs.nvidia.com/dynamo/dynamo/dev/kubernetes/fault-tolerance/request-migration) 的 n>1/guided decoding 边界；[Kubernetes Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/) 的 voluntary/involuntary 区分；[GPUDirect RDMA §3.3](https://docs.nvidia.com/cuda/gpudirect-rdma/index.html#unpin-callback)。
@@ -81,7 +81,7 @@
 - 复算：恢复工作量/时间的量纲断言通过。
 - 未验证边界：未进行 kill worker、网络分区或客户端重试故障注入；随机序列、grammar FSM 和多候选恢复依赖产品支持。
 
-## 49. `2026-07-17-expert-parallel-moe-token-dispatch.md`
+## 49. `2026-01-26-expert-parallel-moe-token-dispatch.md`
 
 - 全文阅读：完成。核查 router、top-k、dispatch/combine、TP×DP×EP、通信量和 shared expert。
 - 依据：[Megatron MoE/Parallel Folding](https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/features/moe.html)；[vLLM EP deployment](https://docs.vllm.ai/en/latest/serving/expert_parallel_deployment/)；[DeepEP 固定提交 elastic.py](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/deep_ep/buffers/elastic.py) 的 expand、num_recv_tokens 与专家索引接口。
@@ -90,7 +90,7 @@
 - 复算：3 个 token、top-2 共 6 个逻辑分配，但同 rank 去重后仅 3 个物理目的行的例子通过。
 - 未验证边界：具体 transport 是否去重、如何压缩和聚合由实际后端决定；本文没有给所有后端共同的物理字节公式。
 
-## 50. `2026-07-20-moe-expert-load-balancing-eplb.md`
+## 50. `2026-04-29-moe-expert-load-balancing-eplb.md`
 
 - 全文阅读：完成。核查训练侧 bias、推理侧复制、logical/physical expert 映射、greedy 和迁移时序。
 - 依据：[DeepSeek EPLB 源码](https://github.com/deepseek-ai/EPLB/blob/main/eplb.py) 的 replicate_experts、balanced_packing、rebalance_experts 返回结构；[DeepSeek-V3 v2 §2.1.2](https://arxiv.org/html/2412.19437v2) 的 auxiliary-loss-free balancing 与 sequence-wise auxiliary loss。
@@ -99,7 +99,7 @@
 - 复算：greedy 副本分配 `[2,2,1,1]` 和 `-1` padding 的有效槽位过滤通过。
 - 未验证边界：未对在线迁移并发、热点突变或复杂拓扑重平衡做压测；balanced packing 的等容量前提仍须由部署满足。
 
-## 51. `2026-07-23-deepep-moe-dispatch-combine.md`
+## 51. `2026-10-03-deepep-moe-dispatch-combine.md`
 
 - 全文阅读：完成。核查 V1/V2 边界、ElasticBuffer、EPHandle、低延迟容量、异步完成与 shared expert overlap。
 - 依据：[DeepEP 仓库及 V2/legacy 说明](https://github.com/deepseek-ai/DeepEP)；[固定提交的 elastic.py](https://github.com/deepseek-ai/DeepEP/blob/01dc3aaac82068020353dce2c302e38153c0bfaa/deep_ep/buffers/elastic.py)，尤其 dispatch、num_max_tokens_per_rank、do_expand、num_recv_tokens 和 `-1` 无效专家定义。
@@ -109,7 +109,7 @@
 - 复算：逻辑/物理行差异由 EP/DeepEP 共同测试覆盖。
 - 未验证边界：没有编译 DeepEP 或测量其 SM/QP/带宽；返回形状和完成条件以固定提交及选定模式为准。
 
-## 52. `2026-07-26-wide-expert-parallel-moe-serving.md`
+## 52. `2026-10-13-wide-expert-parallel-moe-serving.md`
 
 - 全文阅读：完成。核查扩大 EP 的 batch/显存/网络权衡、shared expert、DeepSeek 部署示例和 parallel folding。
 - 依据：[DeepSeek 官方推理系统概览](https://raw.githubusercontent.com/deepseek-ai/open-infra-index/main/202502OpenSourceWeek/day_6_one_more_thing_deepseekV3R1_inference_system_overview.md) 的 System Design/Large-scale Cross-node Expert Parallelism；[Megatron Parallel Folding](https://docs.nvidia.com/megatron-core/developer-guide/latest/user-guide/features/moe.html)。官方 prefill EP32/DP32、decode EP144/DP144 及物理 expert 数量核对无误。
@@ -118,7 +118,7 @@
 - 复算：9 slots/32 ranks、2 slots/144 ranks 以及逻辑/物理 batch 差异通过。
 - 未验证边界：平均值不能保证热点 expert 或尾延迟；示例部署不能直接推导任意模型的最优 EP 度。
 
-## 53. `2026-07-29-cuda-graph-llm-serving-static-replay.md`
+## 53. `2026-01-30-cuda-graph-llm-serving-static-replay.md`
 
 - 全文阅读：完成。核查 capture/replay、shape/address、静态输入、private pool、padding、bucket 与示例代码。
 - 依据：[CUDA Graphs 指南](https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/cuda-graphs.html) §4.2.2 capture、§4.2.3 update、§4.2.4 conditional nodes；[PyTorch 2.14 graph memory management](https://docs.pytorch.org/docs/2.14/notes/cuda.html#graph-memory-management)；[vLLM CUDA Graph design](https://docs.vllm.ai/en/stable/design/cuda_graphs/)。
@@ -128,7 +128,7 @@
 - 复算：两种分母、共享 pool 去重计账通过。
 - 未验证边界：代码未在 GPU 上执行；模型是否含不安全操作、实际 graph pool 占用与所选 vLLM 模式仍需设备验证。
 
-## 54. `2026-07-31-torch-compile-llm-serving-graph-breaks.md`
+## 54. `2026-05-29-torch-compile-llm-serving-graph-breaks.md`
 
 - 全文阅读：完成。核查 Dynamo/FX/AOTAutograd/Inductor 链路、guard、graph break、custom ops、AOT 与编译回本模型。
 - 依据：[PyTorch 2.14 compiler programming model](https://docs.pytorch.org/docs/2.14/user_guide/torch_compiler/compile/programming_model.html) 的 graph breaks/guards/non-strict tracing；[torch.compiler AOT compile 官方文档](https://docs.pytorch.org/docs/stable/user_guide/torch_compiler/torch.compiler_aot_compile.html) 的 experimental API、fullgraph 限制与 AOTInductor 区别。
@@ -138,7 +138,7 @@
 - 复算：正收益、整除/非整除边界、零收益及负收益通过。
 - 未验证边界：未实际编译文章示例；不同 PyTorch 版本的实验 API、后端 graph break 及缓存覆盖需固定环境验证。
 
-## 55. `2026-08-01-fp8-formats-scaling-llm-inference.md`
+## 55. `2026-03-01-fp8-formats-scaling-llm-inference.md`
 
 - 全文阅读：完成。核查 E4M3/E5M2、normal/subnormal、scale、GEMM、KV cache、MXFP8 和性能边界。
 - 依据：[FP8 Formats for Deep Learning](https://arxiv.org/abs/2209.05433) Table 1；[Transformer Engine FP8 primer](https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/examples/fp8_primer.html) 的 formats、delayed/current scaling、HYBRID 和 MXFP8。E4M3 最大 448、最小 normal/subnormal 的既有区分核对无误。
@@ -148,7 +148,7 @@
 - 复算：全零组、K-invariant factorization 与 K-varying 反例通过。
 - 未验证边界：没有验证某个 FP8 变体的完整 NaN 编码表或执行 Tensor Core 内核；格式、scale 粒度和 accumulator 必须作为具体 kernel 契约确认。
 
-## 56. `2026-08-02-smoothquant-w8a8-activation-outliers.md`
+## 56. `2026-04-26-smoothquant-w8a8-activation-outliers.md`
 
 - 全文阅读：完成。核查等价缩放推导、alpha 的影响、校准、INT8 GEMM 和实际算子范围。
 - 依据：[SmoothQuant 原论文](https://arxiv.org/html/2211.10438v1) §3.1 的量化乘法、§3.2 的等价变换与 scaling、Figure 5 和 §4 的 O1/O2/O3 recipes。
@@ -157,7 +157,7 @@
 - 复算：缩放因子外提的合法情形及不合法反例通过。
 - 未验证边界：没有运行校准数据集或量化模型，不能承诺本文示例 alpha 对用户模型最优。
 
-## 57. `2026-08-03-awq-activation-aware-weight-quantization.md`
+## 57. `2026-06-05-awq-activation-aware-weight-quantization.md`
 
 - 全文阅读：完成。核查 salient weights、activation-based scaling、搜索目标、clipping、量化格式和 TinyChat。
 - 依据：[AWQ 论文 v4](https://arxiv.org/html/2306.00978v4) §3.1、§3.2 及 TinyChat；[官方 quantizer.py](https://github.com/mit-han-lab/llm-awq/blob/main/awq/quantize/quantizer.py) 的 `pseudo_quantize_tensor`、zero_point 默认参数和全零/小范围 scale 防护。
@@ -167,7 +167,7 @@
 - 复算：全零组除零防护通过。
 - 未验证边界：未复现 saliency/scale 搜索或质量结果；对称示例不充当官方所有模型 quantizer 的逐位复刻。
 
-## 58. `2026-08-04-w4a8-progressive-quantization-kernel.md`
+## 58. `2026-09-06-w4a8-progressive-quantization-kernel.md`
 
 - 全文阅读：完成。核查 QoQ 两级量化、形状、INT8 protected range、register-level parallelism、reordering、metadata 和性能来源。
 - 依据：[QServe 论文 v3](https://arxiv.org/html/2405.04532v3) §4.1 Eq.4–5、§5.2.1 reordering、§5.2.2 zero-point、§5.2.3 register-level parallelism 与 §6 评估。

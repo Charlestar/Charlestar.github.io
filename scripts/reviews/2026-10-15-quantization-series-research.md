@@ -8,12 +8,12 @@
 
 | 现有文章 | 覆盖 | 整合原则 |
 | --- | --- | --- |
-| `2026-08-01-fp8-formats-scaling-llm-inference.md` | FP8格式、缩放、精度路径、硬件/验证 | 迁入量化系列，逐篇核对，不重复新增FP8文章；原URL不变 |
-| `2026-08-02-smoothquant-w8a8-activation-outliers.md` | 等价缩放、alpha、图融合、W8A8工程 | 同上，保留原URL |
-| `2026-08-03-awq-activation-aware-weight-quantization.md` | activation-aware缩放、group、packing、质量 | 同上，保留原URL |
-| `2026-08-04-w4a8-progressive-quantization-kernel.md` | QServe/QoQ、两级整数、INT8 protected range、kernel | 同上；须区分整数QServe和其他FP8 W4A8，保留原URL |
-| `2026-06-02-nvfp4-kv-cacheblackwell.md` | NVFP4 KV缓存、K/V误差、部署 | 保留KV系列，作为格式篇后的专题阅读，不搬成重复一般格式文 |
-| `2026-09-30-fp4-attention-precision-dataflow.md` | FP4 attention、P、scale、流水交接 | 保留Attention系列，交叉链接，不声称低位浮点通识已完全覆盖 |
+| `2026-03-01-fp8-formats-scaling-llm-inference.md` | FP8格式、缩放、精度路径、硬件/验证 | 迁入量化系列，逐篇核对，不重复新增FP8文章；原URL不变 |
+| `2026-04-26-smoothquant-w8a8-activation-outliers.md` | 等价缩放、alpha、图融合、W8A8工程 | 同上，保留原URL |
+| `2026-06-05-awq-activation-aware-weight-quantization.md` | activation-aware缩放、group、packing、质量 | 同上，保留原URL |
+| `2026-09-06-w4a8-progressive-quantization-kernel.md` | QServe/QoQ、两级整数、INT8 protected range、kernel | 同上；须区分整数QServe和其他FP8 W4A8，保留原URL |
+| `2026-09-26-nvfp4-kv-cacheblackwell.md` | NVFP4 KV缓存、K/V误差、部署 | 保留KV系列，作为格式篇后的专题阅读，不搬成重复一般格式文 |
+| `2026-12-01-fp4-attention-precision-dataflow.md` | FP4 attention、P、scale、流水交接 | 保留Attention系列，交叉链接，不声称低位浮点通识已完全覆盖 |
 | `2026-05-21-QuantSpec-...md` | 分层KV量化与推测解码缓存事务 | 保留推测解码系列；其中KIVI引用不等于已有KIVI完整原理文 |
 
 全文检索未发现 LLM.int8()、GPTQ、QLoRA/NF4、KIVI、QuaRot/SpinQuant 的独立完整文章。QAT在既有文章只是术语和选项，不等于完整教材。

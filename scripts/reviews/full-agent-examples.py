@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 import re
 
-article = Path(__file__).resolve().parents[2] / "_posts/2026-05-14-langgraph-mcp-practical-guide.md"
+article = Path(__file__).resolve().parents[2] / "_posts/2026-07-21-langgraph-mcp-practical-guide.md"
 source = article.read_text(encoding="utf-8")
 blocks = re.findall(r"```python\s*\n(.*?)```", source, re.S)
 namespace = {}

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
 const post = readFileSync(
-  new URL('../../_posts/2026-12-27-speculative-speculative-decoding-saguaro.md', import.meta.url),
+  new URL('../../_posts/2026-12-28-speculative-speculative-decoding-saguaro.md', import.meta.url),
   'utf8',
 );
 

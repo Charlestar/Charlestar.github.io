@@ -1,6 +1,6 @@
 # DPO 独立审阅记录
 
-日期：2026-10-13。审阅对象为 `_posts/2026-10-13-dpo-preference-optimization.md`。数学范围是原始 sigmoid DPO、固定 Reference、无 label smoothing 和混合损失；实现对照固定 TRL v0.23.1，不称其为当日最新版本。
+日期：2026-10-13。审阅对象为 `_posts/2026-09-13-dpo-preference-optimization.md`。数学范围是原始 sigmoid DPO、固定 Reference、无 label smoothing 和混合损失；实现对照固定 TRL v0.23.1，不称其为当日最新版本。
 
 ## 独立一手阅读范围
 

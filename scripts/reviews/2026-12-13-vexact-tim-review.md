@@ -1,6 +1,6 @@
 # VeXact 与强化学习 TIM 诊断新文独立复核
 
-- 日期：2026-12-13。对象：`_posts/2026-12-13-vexact-rl-training-inference-mismatch.md`。
+- 日期：2026-12-13。对象：`_posts/2026-12-21-vexact-rl-training-inference-mismatch.md`。
 - 一手核对：完整核对 [arXiv:2605.14220v2](https://arxiv.org/html/2605.14220v2) 的 §1–§2（公式 1、Table 1、Figure 1）、§3 VeXact 构造与 `Qwen3-30B-A3B MoE` REINFORCE 崩溃对照（Figure 2）、§4.1 Recomputation 与 Bypass 失效机理（公式 2–5、Figure 3–5、`17.3%` 错向更新验证）、§4.2 事后修正消融（公式 6–7、Figure 6）及 §6 异步 RL 局限讨论。
 
 ## 内容核对要点

@@ -1,6 +1,6 @@
 # Speculative Speculative Decoding（SSD / Saguaro）：研究与写作交接
 
-- 日期：2026-12-27；正文：`_posts/2026-12-27-speculative-speculative-decoding-saguaro.md`。
+- 日期：2026-12-27；正文：`_posts/2026-12-28-speculative-speculative-decoding-saguaro.md`。
 - 用途：核对 SSD / Saguaro 论文关于异步推测解码（打破 Draft–Verify 串行依赖）、加速比公式与三明治界（Theorem 7、Corollary 8–9）、几何扇出缓存分配（Theorem 12）、Saguaro 残差塑形采样（Definition 14、Theorem 15）、大批量全命中衰减与临界批大小回退（Corollary 16、Theorem 17）以及 Saguaro 端到端 GPU 实测边界。
 - 一手材料：Tanishq Kumar, Tri Dao, Avner May，*Speculative Speculative Decoding*，`arXiv:2603.03251v3`（2026-05-04），[论文地址](https://arxiv.org/abs/2603.03251)，[开源代码](https://github.com/tanishqkumar/ssd)。
 

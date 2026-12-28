@@ -1,6 +1,6 @@
 # KIVI：调研与逐篇写作交接
 
-调研日期2026-10-15。建议 `_posts/2026-10-15-kivi-kv-cache-axes.md`；候选标题 `KIVI：Key 和 Value 为什么不能沿同一条轴量化`。系列80，首发2024-02-05；链接KV内存基础、NVFP4 KV与QuantSpec作为后续，而不将已提过KIVI的引用当已有完整文章。
+调研日期2026-10-15。建议 `_posts/2026-07-05-kivi-kv-cache-axes.md`；候选标题 `KIVI：Key 和 Value 为什么不能沿同一条轴量化`。系列80，首发2024-02-05；链接KV内存基础、NVFP4 KV与QuantSpec作为后续，而不将已提过KIVI的引用当已有完整文章。
 
 ## 本轮实际读取
 

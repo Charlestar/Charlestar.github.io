@@ -1,6 +1,6 @@
 # TensorHub：研究与写作交接
 
-- 日期：2026-11-27；正文：`_posts/2026-11-27-tensorhub-rl-weight-transfer.md`。
+- 日期：2026-11-27；正文：`_posts/2026-11-25-tensorhub-rl-weight-transfer.md`。
 - 用途：从已部署的 RL 权重分发系统出发，把生产证据、作者对照实验和本文教学算例分开。独立研究交接后作者复核终稿；独立审稿结果另记。
 - 一手材料：Ye 等，[SOSP ’26 作者版](https://research.cs.wisc.edu/wind/Publications/tensorhub-sosp26.pdf)、[ACM DOI](https://doi.org/10.1145/3830418.3843859)。前者提供全文和图表，后者定位同一篇论文，不算两份独立生产证据。
 

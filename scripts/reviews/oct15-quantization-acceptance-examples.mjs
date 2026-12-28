@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-quantization-acceptance-engineering.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-11-28-quantization-acceptance-engineering.md', import.meta.url), 'utf8');
 function extract(marker, language) {
   const parts = article.split(marker);
   assert.equal(parts.length, 2, `Missing or duplicate acceptance marker: ${marker}`);
@@ -17,7 +17,7 @@ const blocks = {
 };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 2);
 assert.equal([...article.matchAll(/^```json\s*$/gm)].length, 1);
-assert.match(article, /^date: 2026-10-15$/m);
+assert.match(article, /^date: 2026-11-28$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 120$/m);
 assert.match(article, /回滚/);

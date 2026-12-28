@@ -1,6 +1,6 @@
 # StreamEP 新文独立复核
 
-- 日期：2026-12-13。对象：`_posts/2026-12-13-streamep-barrier-free-moe-decoding.md`。
+- 日期：2026-12-13。对象：`_posts/2026-12-18-streamep-barrier-free-moe-decoding.md`。
 - 一手核对：完整核对 SOSP 2026 论文 [StreamEP 作者版 PDF](https://seojinpark.net/downloads/sosp26-streamep.pdf)（DOI: `10.1145/3830418.3843869`）摘要、§1–§2（Table 1–2 与公式 1）、§3 无栅栏流式组批直觉、§4.1–§4.6 StreamInfer 四大组件（含 Algorithm 1 逐行伪代码）以及 `16×L40S` / `16×A100` 评测结论。
 
 ## 内容核对要点

@@ -1,6 +1,6 @@
 # 分离式推理 KV 跨请求隔离：研究与写作交接
 
-- 日期：2026-12-08；正文：`_posts/2026-12-08-disaggregated-kv-cache-isolation-deferred-release.md`。
+- 日期：2026-12-08；正文：`_posts/2026-12-05-disaggregated-kv-cache-isolation-deferred-release.md`。
 - 用途：核对 SGLang 联合 Cloudflare 披露的分离式 P/D KV Cache 跨请求隔离事故时间线、分布式 Use-After-Free 机理、延迟释放（Deferred KV Release）与社区审计硬化 PR、可选 GPU Adler-32 校验取舍以及 2×H100/2×H200 性能基准边界。
 - 一手材料：SGLang Team，[SGLang security update: improving request isolation](https://www.lmsys.org/blog/2026-10-26-cf-security/)（2026-10-26）。
 

@@ -1,6 +1,6 @@
 # Tokenizer 与 BPE 新文独立审核
 
-日期：2026-10-13。对象：`_posts/2026-10-13-tokenizer-bpe-model-input.md`。writer 停止编辑后，auditor 通读正文、所有公式、表格、代码、内链与参考链接；修订后移交主审构建、提交和发布。
+日期：2026-10-13。对象：`_posts/2026-01-23-tokenizer-bpe-model-input.md`。writer 停止编辑后，auditor 通读正文、所有公式、表格、代码、内链与参考链接；修订后移交主审构建、提交和发布。
 
 ## 独立核实的一手材料
 

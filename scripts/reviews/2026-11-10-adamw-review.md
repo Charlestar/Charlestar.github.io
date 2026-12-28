@@ -1,7 +1,7 @@
 # AdamW 独立全文审核
 
 - 审核日期：2026-11-10。
-- 正文：`_posts/2026-11-10-adamw-optimizer-state-weight-decay.md`。
+- 正文：`_posts/2026-03-27-adamw-optimizer-state-weight-decay.md`。
 - 顺序：研究交接 → 作者完成正文与专项并冻结 → 独立审核全文、补修正文与专项 → 冻结交主审。
 
 ## 完整覆盖

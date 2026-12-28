@@ -1,7 +1,7 @@
 # WAR 新文独立全文审核
 
 - 审核日期：2026-09-30。
-- 对象：`_posts/2026-09-30-workload-aware-agentic-rl-rollouts.md`。
+- 对象：`_posts/2026-11-11-workload-aware-agentic-rl-rollouts.md`。
 - 流程：research → writer 完稿并停止 → auditor 全文独立审阅、补修与复算 → 主审构建和发布。
 
 ## 实际阅读与证据边界

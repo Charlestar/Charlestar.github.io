@@ -5,7 +5,7 @@
 ## 文章定位
 
 - 候选标题：`模型量化的数值基础：Scale、Zero Point 与误差怎样进入计算`。
-- 建议文件：`_posts/2026-10-15-quantization-numerical-foundations.md`。
+- 建议文件：`_posts/2026-01-10-quantization-numerical-foundations.md`。
 - 技术日期锚：Jacob et al. 首次 arXiv 公开为 2017-12-15；CVPR 会议年份是 2018。不得写“量化诞生于 2017 年”。系列用这项系统化 integer-only 方案作为统一记号起点。
 - 本篇回答：一个浮点张量如何变成有限 code、如何重建、误差如何通过线性层、fake quant 为什么不等于加速。
 - 不抢讲后续：GPTQ 的 Hessian 补偿、LLM.int8 的异常通道分离、NF4 codebook、FP8 指数编码、完整大模型 QAT recipe。

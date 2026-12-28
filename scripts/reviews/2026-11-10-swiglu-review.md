@@ -1,7 +1,7 @@
 # SwiGLU 与 Transformer FFN 独立全文审核
 
 - 审核日期：2026-11-10。
-- 正文：`_posts/2026-11-10-swiglu-transformer-ffn.md`。
+- 正文：`_posts/2026-05-03-swiglu-transformer-ffn.md`。
 - 流程：研究 → 作者完成三文件并冻结 → 独立审读全文、固定来源及专项，补充修订 → 冻结交主审。
 
 ## 全文覆盖

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-15-kivi-kv-cache-axes.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-07-05-kivi-kv-cache-axes.md', import.meta.url), 'utf8');
 function extract(name) {
   const pieces = article.split(`<!-- example: kivi-${name} -->`);
   assert.equal(pieces.length, 2, `Missing or duplicate KIVI marker: ${name}`);
@@ -16,7 +16,7 @@ const blocks = {
   attention: extract('global-softmax-and-value-boundary'),
 };
 assert.equal([...article.matchAll(/^```python\s*$/gm)].length, 3, 'Exercise every KIVI Python block');
-assert.match(article, /^date: 2026-10-15$/m);
+assert.match(article, /^date: 2026-07-05$/m);
 assert.match(article, /^author: iStar$/m);
 assert.match(article, /^series_order: 80$/m);
 assert.match(article, /为什么选择不同的量化轴/);

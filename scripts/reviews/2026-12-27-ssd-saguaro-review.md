@@ -1,6 +1,6 @@
 # Speculative Speculative Decoding（SSD / Saguaro）新文独立复核
 
-- 日期：2026-12-27。对象：`_posts/2026-12-27-speculative-speculative-decoding-saguaro.md`。
+- 日期：2026-12-27。对象：`_posts/2026-12-28-speculative-speculative-decoding-saguaro.md`。
 - 一手核对：核对 `arXiv:2603.03251v3`（2026-05-04）摘要、§1、§3.1–§3.2（Theorem 7、Corollary 8–9）、§4.1–§4.3（Theorem 12、Definition 14、Theorem 15、Corollary 16、Theorem 17）、§5 评测配置与 Appendix F。
 
 ## 内容核对要点

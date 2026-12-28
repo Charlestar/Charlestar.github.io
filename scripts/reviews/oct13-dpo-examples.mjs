@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
-const article = readFileSync(new URL('../../_posts/2026-10-13-dpo-preference-optimization.md', import.meta.url), 'utf8');
+const article = readFileSync(new URL('../../_posts/2026-09-13-dpo-preference-optimization.md', import.meta.url), 'utf8');
 function markedBlock(name) {
   const parts = article.split(`<!-- dpo-example: ${name} -->`);
   assert.equal(parts.length, 2, `Missing or duplicate marker ${name}`);

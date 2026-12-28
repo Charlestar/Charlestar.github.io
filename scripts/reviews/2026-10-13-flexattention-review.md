@@ -1,6 +1,6 @@
 # FlexAttention 独立审阅记录
 
-日期：2026-10-13。审阅对象为 `_posts/2026-10-13-flexattention-score-mod-block-mask.md`，接口合同固定为 PyTorch v2.8.0，不代表当日最新版本。
+日期：2026-10-13。审阅对象为 `_posts/2026-08-04-flexattention-score-mod-block-mask.md`，接口合同固定为 PyTorch v2.8.0，不代表当日最新版本。
 
 ## 独立一手核对范围
 

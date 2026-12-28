@@ -15,7 +15,7 @@
 
 ## 21. EAGLE-3 与 Thinking Budget
 
-- 文件：`_posts/2026-05-15-speculative-decoding-thinking-budget-eagle3.md`
+- 文件：`_posts/2026-07-31-speculative-decoding-thinking-budget-eagle3.md`
 - 读完：是，完整正文。
 - 核查点：推理预算与每轮草稿长度是不同控制量；TTT 不是增加在线目标推理预算；特征输入、候选树、接受长度与端到端收益边界；树 mask 图文。
 - 一手来源：[EAGLE-3 v2 §3.1–3.2](https://arxiv.org/html/2503.01840v2)、[Gemini Thinking 文档](https://ai.google.dev/gemini-api/docs/generate-content/thinking) 的模型相关预算配置。
@@ -25,7 +25,7 @@
 
 ## 22. 异步连续批处理
 
-- 文件：`_posts/2026-05-16-asynchronous-continuous-batching-deep-dive.md`
+- 文件：`_posts/2026-06-18-asynchronous-continuous-batching-deep-dive.md`
 - 读完：是，完整正文。
 - 核查点：CPU 准备与 GPU 前向依赖、异步 token 提交、stream/event、pinned-buffer 生命周期、取消与回滚、时间模型。
 - 一手来源：[vLLM MRV2 官方说明 §Async-First Design](https://vllm.ai/blog/2026-03-24-mrv2)、[Scheduler 源码 `_update_after_schedule` / `update_from_output`](https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/v1/core/sched/scheduler.py)。后者明确在发出调度后先推进 host `num_computed_tokens`，再校正拒绝结果。
@@ -35,7 +35,7 @@
 
 ## 23. FairBatching
 
-- 文件：`_posts/2026-05-17-fairbatching-deep-analysis-solving-prefill-starvation-in-llm-inference.md`
+- 文件：`_posts/2026-05-23-fairbatching-deep-analysis-solving-prefill-starvation-in-llm-inference.md`
 - 读完：是，完整正文。
 - 核查点：TTFT/TPOT 的 deadline 与 slack、进度余量、初始预算公式、三组候选顺序、PAB 与吞吐口径、空集合。
 - 一手来源：[FairBatching 论文 §3.2–3.3 与算法](https://arxiv.org/html/2510.14392)，特别是 `max(min slack, min TPOT SLO)` 的下限及 urgent/prefill/non-urgent 顺序。
@@ -45,7 +45,7 @@
 
 ## 24. DeepSeek Sparse Attention
 
-- 文件：`_posts/2026-05-18-deepseek-v3-2-sparse-attention.md`
+- 文件：`_posts/2026-08-30-deepseek-v3-2-sparse-attention.md`
 - 读完：是，完整正文。
 - 核查点：Lightning Indexer、weighted ReLU 分数、因果 Top-k、dense warmup 与 sparse training、Indexer KL 与主模型梯度隔离、MLA 执行形态、稀疏访问不等于删除历史 KV。
 - 一手来源：[DeepSeek-V3.2 §2 的 DSA/indexer 与两阶段训练](https://arxiv.org/html/2512.02556)；本轮打开报告并核对 2048 选择预算及 detach 说明。
@@ -55,7 +55,7 @@
 
 ## 25. QuantSpec
 
-- 文件：`_posts/2026-05-21-QuantSpec-Self-Speculative-Decoding-with-Hierarchical-Quantized-KV-Cache-for-Long-Context-Inference-Acceleration.md`
+- 文件：`_posts/2026-07-25-QuantSpec-Self-Speculative-Decoding-with-Hierarchical-Quantized-KV-Cache-for-Long-Context-Inference-Acceleration.md`
 - 读完：是，完整正文。
 - 核查点：upper/lower INT4 组合、浮点加性偏置与整数 zero point、K/V 量化轴、双全精度 buffer、拒绝位置与修正 token KV、target 相对 INT8 cache 的精确性。
 - 一手来源：[QuantSpec §4.2–4.3、Appendix D/Figure 7 与 Appendix E](https://arxiv.org/html/2502.10424)。论文明确 INT8 target 与 INT4 draft 视图、近期 `2G` buffer、K channel-wise/V token-wise。
@@ -65,7 +65,7 @@
 
 ## 26. FlashInfer-Bench
 
-- 文件：`_posts/2026-05-22-flashinfer-bench-ai-auto-generated-gpu-kernel-production-deployment-practice.md`
+- 文件：`_posts/2026-11-21-flashinfer-bench-ai-auto-generated-gpu-kernel-production-deployment-practice.md`
 - 读完：是，完整正文。
 - 核查点：Definition/Workload/Solution/Trace 分工、const/var、DPS 与返回值约定、数值误差与随机采样 TVD、部署 fallback、安全隔离、局部与端到端 benchmark。
 - 一手来源：[Definition schema 的 Overview/Top-Level Object Structure](https://bench.flashinfer.ai/docs/flashinfer-trace/definition)、[Solution schema](https://bench.flashinfer.ai/docs/flashinfer-trace/solution)、[FlashInfer-Bench 论文的 Verification/采样 TVD 检查](https://arxiv.org/html/2601.00227)。
@@ -75,7 +75,7 @@
 
 ## 27. vLLM V1 EngineCore
 
-- 文件：`_posts/2026-05-23-vllm-v1-engine-architecture-reconstruction-from-single-process-to-multi-process-enginecore-evolution.md`
+- 文件：`_posts/2026-04-16-vllm-v1-engine-architecture-reconstruction-from-single-process-to-multi-process-enginecore-evolution.md`
 - 读完：是，完整正文。
 - 核查点：API/EngineCore/worker 边界、增量 IPC、process topology 的限定、统一 token 进度、prefix match 单位与物理 block、取消和输出生命周期。
 - 一手来源：[vLLM Architecture Overview 的进程/EngineCore 部分](https://docs.vllm.ai/en/latest/design/arch_overview/)、[Scheduler `_update_after_schedule`](https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/v1/core/sched/scheduler.py)。
@@ -85,7 +85,7 @@
 
 ## 28. Sorting-Free Sampling
 
-- 文件：`_posts/2026-05-24-flashinfer-sorting-free-sampling-llm-inference-sampling-performance-breakthrough.md`
+- 文件：`_posts/2026-09-16-flashinfer-sorting-free-sampling-llm-inference-sampling-performance-breakthrough.md`
 - 读完：是，完整正文。
 - 核查点：普通 categorical、Top-k/Top-p/min-p、pivot 条件、递推分布证明、终止、dual pivot 缩区间、ties、seed/offset 与 API filter order。
 - 一手来源：[FlashInfer 官方文章的 Dual Pivot 与 Theoretical Proof](https://flashinfer.ai/2025/03/10/sampling.html)、[top_k_top_p_sampling_from_probs API](https://docs.flashinfer.ai/generated/flashinfer.sampling.top_k_top_p_sampling_from_probs.html)。
@@ -95,7 +95,7 @@
 
 ## 29. Model Runner V2
 
-- 文件：`_posts/2026-05-25-vllm-model-runner-v2-architecture-refactoring-gpu-native-and-zero-sync-design-analysis.md`
+- 文件：`_posts/2026-07-15-vllm-model-runner-v2-architecture-refactoring-gpu-native-and-zero-sync-design-analysis.md`
 - 读完：是，完整正文。
 - 核查点：稳定 request row 与 per-step gather、GPU 原生输入、staged writes/UVA、Gumbel-Max、top-k logprobs 的全局 LSE、idx_mapping、ModelState、版本默认与历史不支持项。
 - 一手来源：[MRV2 官方文章 §1–4、Performance/Limitations](https://vllm.ai/blog/2026-03-24-mrv2)、[v0.25.0 release 的 Engine 节](https://github.com/vllm-project/vllm/releases/tag/v0.25.0)、[GPU buffer_utils.py](https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/v1/worker/gpu/buffer_utils.py)。
@@ -105,7 +105,7 @@
 
 ## 30. SpecForge
 
-- 文件：`_posts/2026-05-27-specforge-eagle3-speculative-decoding.md`
+- 文件：`_posts/2026-08-14-specforge-eagle3-speculative-decoding.md`
 - 读完：是，完整正文。
 - 核查点：EAGLE-3 advanced-token 对齐、真实特征与递归 drafter 表示、TTT、树 mask、loss mask、离线 schema、online/disaggregated 关系、YAML/runtime 契约。
 - 一手来源：[EAGLE-3 §3.1–3.2](https://arxiv.org/html/2503.01840v2)、[SpecForge Training 的布局/数据/支持矩阵](https://sgl-project.github.io/SpecForge/basic_usage/training.html)、[Data Preparation](https://sgl-project.github.io/SpecForge/basic_usage/data_preparation.html)。当前 catalog 的 online/colocated 标为 reserved unsupported，online/disaggregated 受支持。
@@ -114,7 +114,7 @@
 
 ## 31. MoE 与推测解码
 
-- 文件：`_posts/2026-05-29-moe-speculative-decoding.md`
+- 文件：`_posts/2026-08-07-moe-speculative-decoding.md`
 - 读完：是，完整正文。
 - 核查点：expert assignments 与 unique footprint、树示例 9 个专家计数、精确采样、utility、EP/offload、Cascade/EcoSpec/MoE-Spec/SpecMoE 的不同边界。
 - 一手来源：[Cascade §4–5](https://arxiv.org/html/2506.20675)、[MoE-Spec 的 expert budgeting 与 §4.2 Quality-Speedup](https://arxiv.org/html/2602.16052)、[SpecMoE 的 memory-constrained/self-assisted 方案](https://arxiv.org/html/2604.10152)、[EcoSpec §3 的 marginal expert cost/tree selection](https://arxiv.org/html/2607.12696)。
@@ -123,7 +123,7 @@
 
 ## 32. llm-d
 
-- 文件：`_posts/2026-06-01-llm-d-kubernetes-native-distributed-llm-inference.md`
+- 文件：`_posts/2026-09-29-llm-d-kubernetes-native-distributed-llm-inference.md`
 - 读完：是，完整正文。
 - 核查点：EPP/InferencePool/Proxy 边界、近似与精确 prefix routing、KVEvents 时序、恢复成本、P/D 协议、KV 字节、WideEP 和扩容延迟。
 - 一手来源：[llm-d Disaggregated Serving 的 EPP/sidecar 流程](https://llm-d.ai/docs/architecture/advanced/disaggregation)、[Prefix-Cache Aware Routing 两条索引路径](https://llm-d.ai/docs/architecture/advanced/kv-management/prefix-cache-aware-routing)。明确 vLLM nixlv2 顺序协议与 SGLang 并发协议。
@@ -132,7 +132,7 @@
 
 ## 33. NVFP4 KV Cache
 
-- 文件：`_posts/2026-06-02-nvfp4-kv-cacheblackwell.md`
+- 文件：`_posts/2026-09-26-nvfp4-kv-cacheblackwell.md`
 - 读完：是，完整正文。
 - 核查点：E2M1 值集、16-value/E4M3+global scale、4.5 bits/value、3.56x/1.78x、80 层示例、cache storage 与 attention compute、PTQ 与运行时支持、量化质量边界。
 - 一手来源：[NVIDIA NVFP4 KV 技术文章的格式/数据流/质量与性能图](https://developer.nvidia.com/blog/optimizing-inference-for-long-context-and-large-batch-sizes-with-nvfp4-kv-cache/)、[TRT-LLM Quantization 的 NVFP4 KV Cache/ModelOpt 节](https://nvidia.github.io/TensorRT-LLM/latest/features/quantization.html)、[Hardware Support Matrix](https://nvidia.github.io/TensorRT-LLM/reference/support-matrix.html)。
@@ -142,7 +142,7 @@
 
 ## 34. Continuous Batching
 
-- 文件：`_posts/2026-06-04-continuous-batching-iteration-level-scheduling.md`
+- 文件：`_posts/2026-01-13-continuous-batching-iteration-level-scheduling.md`
 - 读完：是，完整正文。
 - 核查点：Orca iteration boundary、selective batching、首 token 与 O−1 decode 计数、request state/KV 映射、双预算伪码、取消/背压、吞吐 B/T(B)。
 - 一手来源：[Orca 官方 OSDI 页面](https://www.usenix.org/conference/osdi22/presentation/yu) 的 iteration-level scheduling / selective batching 摘要、[vLLM Scheduler 的资源预算及调度循环](https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/v1/core/sched/scheduler.py)。本轮未完整阅读 Orca PDF。
@@ -152,7 +152,7 @@
 
 ## 35. Chunked Prefill
 
-- 文件：`_posts/2026-06-06-chunked-prefill-long-prompt-scheduling.md`
+- 文件：`_posts/2026-02-05-chunked-prefill-long-prompt-scheduling.md`
 - 读完：是，完整正文。
 - 核查点：causal 跨 chunk 等价、prefill/decode 饥饿示例、Sarathi decode-maximal、7000-token 时间线、动态预算定义域、KV block 对齐、prefix state 边界、多模态。
 - 一手来源：[SARATHI 的 chunked prefill/decode-maximal batching 设计](https://arxiv.org/html/2308.16369)、[vLLM Scheduler 的统一进度与 `_update_after_schedule`](https://raw.githubusercontent.com/vllm-project/vllm/main/vllm/v1/core/sched/scheduler.py)。
@@ -162,7 +162,7 @@
 
 ## 36. EAGLE
 
-- 文件：`_posts/2026-06-09-eagle-feature-level-speculative-decoding.md`
+- 文件：`_posts/2026-07-18-eagle-feature-level-speculative-decoding.md`
 - 读完：是，完整正文。
 - 核查点：feature/token shift、冻结 embedding/LM head、Smooth L1 与 soft-label CE、均匀噪声、树 mask/position、精确独立匹配与残差采样、KV 事务、TPOT 聚合。
 - 一手来源：[EAGLE §3、训练目标与 multi-round speculative sampling 附录](https://arxiv.org/html/2401.15077)、[EAGLE-3 §3](https://arxiv.org/html/2503.01840v2) 用于后续版本区别；核对原论文分类权重 0.1、噪声 U(-0.1,0.1)。
@@ -172,7 +172,7 @@
 
 ## 37. FlashAttention-2
 
-- 文件：`_posts/2026-06-14-flashattention-2-parallelism-work-partitioning.md`
+- 文件：`_posts/2026-03-30-flashattention-2-parallelism-work-partitioning.md`
 - 读完：是，完整正文。
 - 核查点：延迟归一化、LSE、grid/warp 划分、D 的行归约与梯度缩放、causal tile 图、GQA、varlen bottom-right、Amdahl 数值。
 - 一手来源：[FA2 §3/Algorithm 1–2 与 §4](https://arxiv.org/html/2307.08691)、[FlashAttention README 的 v2.1 causal 对齐和空 mask 行行为](https://github.com/Dao-AILab/flash-attention#21-change-behavior-of-causal-flag)。
@@ -182,7 +182,7 @@
 
 ## 38. Ring Attention
 
-- 文件：`_posts/2026-06-17-ring-attention-sequence-parallelism.md`
+- 文件：`_posts/2026-04-19-ring-attention-sequence-parallelism.md`
 - 读完：是，完整正文。
 - 核查点：rank owner 与环方向、P 次块计算/P−1 传输、online merge、双缓冲、通信字节方向、causal 不平衡、backward、TP/CP/Ulysses 布局、weak/strong scaling。
 - 一手来源：[Ring Attention §3 与算法/附录实现](https://arxiv.org/html/2310.01889v4)、[官方实现](https://github.com/haoliuhl/ringattention)、[DeepSpeed-Ulysses 的 layout 说明](https://github.com/deepspeedai/DeepSpeed/blob/master/blogs/deepspeed-ulysses/README.md)。
@@ -192,7 +192,7 @@
 
 ## 39. MLA
 
-- 文件：`_posts/2026-06-20-multi-head-latent-attention-kv-compression.md`
+- 文件：`_posts/2026-05-16-multi-head-latent-attention-kv-compression.md`
 - 读完：是，完整正文。
 - 核查点：joint latent、Q/K/V projection 形状、两次吸收、RoPE 不可交换、共享 positional key、缓存元素与具体模型压缩率、MHA/MQA mode、TP/cache contract。
 - 一手来源：[DeepSeek-V2 §2.1、Appendix C 公式(37)–(47)](https://arxiv.org/html/2405.04434v5)、[DeepSeek-V3 官方 `MLA` 的 naive/absorb 与 softmax_scale](https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py)、[FlashMLA README 支持矩阵](https://github.com/deepseek-ai/FlashMLA)。
@@ -202,7 +202,7 @@
 
 ## 40. FlashAttention-3
 
-- 文件：`_posts/2026-06-23-flashattention-3-hopper-asynchrony-fp8.md`
+- 文件：`_posts/2026-07-02-flashattention-3-hopper-asynchrony-fp8.md`
 - 读完：是，完整正文。
 - 核查点：TMA/WGMMA 层级、producer-consumer、ping-pong、intra-group 两级流水、FP8 layout/scale、正交变换、全 mask 行、性能与误差口径。
 - 一手来源：[FA3 v2 §2.2、§3.1–3.3/Algorithm 2、§4](https://arxiv.org/html/2407.08608v2)、[FlashAttention 官方 README](https://github.com/Dao-AILab/flash-attention)。核对3.9/989吞吐示例、570→620–640消融及H100报告范围。

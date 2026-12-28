@@ -1,6 +1,6 @@
 # SnapKV 独立审核
 
-日期：2026-10-20。对象：`2026-10-20-snapkv-observation-window-kv-selection.md` 全文、对应 research 与 `snapkv-examples.mjs`。调研、写作与本次独审分别完成；本记录不代替主代理的构建、浏览器与发布验证。
+日期：2026-10-20。对象：`2026-05-13-snapkv-observation-window-kv-selection.md` 全文、对应 research 与 `snapkv-examples.mjs`。调研、写作与本次独审分别完成；本记录不代替主代理的构建、浏览器与发布验证。
 
 ## 实读来源与公式核验
 

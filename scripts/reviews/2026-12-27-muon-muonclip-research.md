@@ -1,6 +1,6 @@
 # Muon 与 MuonClip（Moonlight + Kimi K2）：研究与写作交接
 
-- 日期：2026-12-27；正文：`_posts/2026-12-27-muon-muonclip-matrix-orthogonalized-optimizer.md`。
+- 日期：2026-12-27；正文：`_posts/2026-10-29-muon-muonclip-matrix-orthogonalized-optimizer.md`。
 - 用途：核对 Moonlight（`arXiv:2502.16982v1`）与 Kimi K2（`arXiv:2507.20534v2`）关于矩阵谱范数正交化优化器 Muon、5 步 BF16 五次 Newton–Schulz 迭代、解耦权重衰减与一致 RMS 对齐（Lemma 1 & Eq. 4）、ZeRO-1 Distributed Muon 显存/通信账本（Algorithm 1）、Scaling Law 与 Moonlight MoE 实测、SFT 优化器失配现象，以及 Kimi K2 万亿参数零尖峰的 MuonClip（QK-Clip）机制。
 - 一手材料：
   1. Jingyuan Liu, Jianlin Su, Xingcheng Yao, ..., Xinyu Zhou, Zhilin Yang（Moonshot AI & UCLA），*Muon is Scalable for LLM Training*，`arXiv:2502.16982v1`（2025-02-24），[论文地址](https://arxiv.org/abs/2502.16982)，[开源仓库](https://github.com/MoonshotAI/Moonlight)。
