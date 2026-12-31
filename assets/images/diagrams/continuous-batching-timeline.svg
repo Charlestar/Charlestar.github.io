@@ -1,0 +1,280 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 550" width="960" height="550" role="img" aria-labelledby="title desc">
+  <title id="title">Static Batching 与 Continuous Batching（Iteration-Level Scheduling）执行时间轴对比</title>
+  <desc id="desc">对比固定批次中短请求提前结束产生 GPU 空转气泡、新请求队头阻塞，与 Continuous Batching 在单轮迭代边界回收空槽并立即补位的执行时间线。</desc>
+
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="550" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="548" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">Static Batching vs Continuous Batching（Iteration-Level Scheduling）</text>
+  <text x="28" y="54" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">将调度边界从“完整请求”降至“单轮迭代”：短请求完成即释放槽位与 KV Blocks，新请求下一轮立刻补位</text>
+  <line x1="28" y1="68" x2="932" y2="68" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- Legend Strip -->
+  <g font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">
+    <rect x="28" y="80" width="16" height="14" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="50" y="91">Prefill（首轮处理）</text>
+
+    <rect x="172" y="80" width="16" height="14" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="194" y="91">Decode（单步生成）</text>
+
+    <rect x="318" y="80" width="16" height="14" rx="3" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+    <text x="340" y="91">EOS 完成</text>
+
+    <rect x="412" y="80" width="16" height="14" rx="3" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="3,2"/>
+    <text x="434" y="91">GPU 空转气泡（Padding）</text>
+
+    <circle cx="596" cy="87" r="4.5" fill="#d97706"/>
+    <text x="607" y="91" fill="#92400e">新请求到达：D (Iter 2) · E (Iter 5) · F (Iter 7)</text>
+  </g>
+
+  <!-- ==================== PANEL A: STATIC BATCHING ==================== -->
+  <rect x="28" y="106" width="904" height="190" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 29 118 Q 29 107 40 107 L 920 107 Q 931 107 931 118 L 931 138 L 29 138 Z" fill="#fef3c7" fill-opacity="0.55"/>
+  <line x1="28" y1="138" x2="932" y2="138" stroke="#e5ddd0" stroke-width="1"/>
+
+  <text x="44" y="127" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">A. 固定批次（Static Batching · 请求级调度边界）</text>
+  <rect x="630" y="112" width="286" height="21" rx="10.5" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="773" y="126.5" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">队头阻塞 · 6 格 GPU 空转气泡 · 新请求长排队</text>
+
+  <!-- Column Headers Panel A -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66" text-anchor="middle">
+    <text x="74" y="156" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-weight="600">执行槽位</text>
+    <text x="166" y="156">Iter 1</text>
+    <text x="266" y="156" fill="#92400e" font-weight="700">Iter 2 · D到</text>
+    <text x="366" y="156">Iter 3</text>
+    <text x="466" y="156">Iter 4</text>
+    <text x="566" y="156" fill="#92400e" font-weight="700">Iter 5 · E到</text>
+    <text x="666" y="156">Iter 6</text>
+    <text x="766" y="156" fill="#92400e" font-weight="700">Iter 7 · F到</text>
+    <text x="866" y="156">Iter 8</text>
+  </g>
+
+  <!-- Row Labels Panel A -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#49615b" text-anchor="middle">
+    <text x="74" y="185">Slot 0</text>
+    <text x="74" y="221">Slot 1</text>
+    <text x="74" y="257">Slot 2</text>
+  </g>
+
+  <!-- Static Batching Grid Cells (x = 120 + i*100, w = 92, h = 30) -->
+  <!-- Slot 0 (y=165) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="165" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="184" fill="#312e81">A · Prefill</text>
+
+    <rect x="220" y="165" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="184" fill="#0b5d57">A · D1</text>
+
+    <rect x="320" y="165" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="366" y="184" fill="#365314">A · EOS</text>
+
+    <rect x="420" y="165" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="466" y="184" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="520" y="165" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="566" y="184" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="620" y="165" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="666" y="184" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="720" y="165" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="766" y="184" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="820" y="165" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="866" y="184" fill="#312e81">D · Prefill</text>
+  </g>
+
+  <!-- Slot 1 (y=201) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="201" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="220" fill="#312e81">B · Prefill</text>
+
+    <rect x="220" y="201" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="220" fill="#0b5d57">B · D1</text>
+
+    <rect x="320" y="201" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="220" fill="#0b5d57">B · D2</text>
+
+    <rect x="420" y="201" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="466" y="220" fill="#0b5d57">B · D3</text>
+
+    <rect x="520" y="201" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="566" y="220" fill="#0b5d57">B · D4</text>
+
+    <rect x="620" y="201" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="666" y="220" fill="#0b5d57">B · D5</text>
+
+    <rect x="720" y="201" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="766" y="220" fill="#365314">B · EOS</text>
+
+    <rect x="820" y="201" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="866" y="220" fill="#312e81">E · Prefill</text>
+  </g>
+
+  <!-- Slot 2 (y=237) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="237" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="256" fill="#312e81">C · Prefill</text>
+
+    <rect x="220" y="237" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="256" fill="#0b5d57">C · D1</text>
+
+    <rect x="320" y="237" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="256" fill="#0b5d57">C · D2</text>
+
+    <rect x="420" y="237" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="466" y="256" fill="#0b5d57">C · D3</text>
+
+    <rect x="520" y="237" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="566" y="256" fill="#365314">C · EOS</text>
+
+    <rect x="620" y="237" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="666" y="256" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="720" y="237" width="92" height="30" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="4,3"/>
+    <text x="766" y="256" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">空闲气泡</text>
+
+    <rect x="820" y="237" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="866" y="256" fill="#312e81">F · Prefill</text>
+  </g>
+
+  <!-- Batch 1 -> Batch 2 Hard Barrier -->
+  <line x1="816" y1="160" x2="816" y2="271" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5,3"/>
+
+  <!-- Panel A Bottom Callout -->
+  <text x="44" y="287" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#92400e">Batch 1 生命周期被最长请求 B 锁定至 Iter 7：A 提前 4 轮完成却被迫陪跑；D（Iter 2 到达）在队列干等至 Iter 8 才进入 Batch 2</text>
+
+  <!-- ==================== PANEL B: CONTINUOUS BATCHING ==================== -->
+  <rect x="28" y="306" width="904" height="192" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <path d="M 29 318 Q 29 307 40 307 L 920 307 Q 931 307 931 318 L 931 338 L 29 338 Z" fill="#eaf7f4"/>
+  <line x1="28" y1="338" x2="932" y2="338" stroke="#c7d6d1" stroke-width="1"/>
+
+  <text x="44" y="327" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#0b5d57">B. Continuous Batching（Iteration-Level Scheduling · 迭代级动态重组）</text>
+  <rect x="630" y="312" width="286" height="21" rx="10.5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="773" y="326.5" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">逐轮释放完成槽位 · 下一迭代补位 · 0 空转气泡</text>
+
+  <!-- Column Headers Panel B -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66" text-anchor="middle">
+    <text x="74" y="356" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-weight="600">执行槽位</text>
+    <text x="166" y="356">Iter 1</text>
+    <text x="266" y="356" fill="#92400e" font-weight="700">Iter 2 · D到</text>
+    <text x="366" y="356">Iter 3</text>
+    <text x="466" y="356" fill="#0b5d57" font-weight="700">Iter 4 (补D)</text>
+    <text x="566" y="356" fill="#92400e" font-weight="700">Iter 5 · E到</text>
+    <text x="666" y="356" fill="#0b5d57" font-weight="700">Iter 6 (补E)</text>
+    <text x="766" y="356" fill="#92400e" font-weight="700">Iter 7 · F到</text>
+    <text x="866" y="356" fill="#0b5d57" font-weight="700">Iter 8 (补F)</text>
+  </g>
+
+  <!-- Row Labels Panel B -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#49615b" text-anchor="middle">
+    <text x="74" y="385">Slot 0</text>
+    <text x="74" y="421">Slot 1</text>
+    <text x="74" y="457">Slot 2</text>
+  </g>
+
+  <!-- Continuous Batching Grid Cells -->
+  <!-- Slot 0 (y=365) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="365" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="384" fill="#312e81">A · Prefill</text>
+
+    <rect x="220" y="365" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="384" fill="#0b5d57">A · D1</text>
+
+    <rect x="320" y="365" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="366" y="384" fill="#365314">A · EOS</text>
+
+    <rect x="420" y="365" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/>
+    <text x="466" y="384" fill="#312e81">D · Prefill</text>
+
+    <rect x="520" y="365" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="566" y="384" fill="#0b5d57">D · D1</text>
+
+    <rect x="620" y="365" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="666" y="384" fill="#0b5d57">D · D2</text>
+
+    <rect x="720" y="365" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="766" y="384" fill="#0b5d57">D · D3</text>
+
+    <rect x="820" y="365" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="866" y="384" fill="#365314">D · EOS</text>
+  </g>
+
+  <!-- Slot 1 (y=401) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="401" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="420" fill="#312e81">B · Prefill</text>
+
+    <rect x="220" y="401" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="420" fill="#0b5d57">B · D1</text>
+
+    <rect x="320" y="401" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="420" fill="#0b5d57">B · D2</text>
+
+    <rect x="420" y="401" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="466" y="420" fill="#0b5d57">B · D3</text>
+
+    <rect x="520" y="401" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="566" y="420" fill="#0b5d57">B · D4</text>
+
+    <rect x="620" y="401" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="666" y="420" fill="#0b5d57">B · D5</text>
+
+    <rect x="720" y="401" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="766" y="420" fill="#365314">B · EOS</text>
+
+    <rect x="820" y="401" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/>
+    <text x="866" y="420" fill="#312e81">F · Prefill</text>
+  </g>
+
+  <!-- Slot 2 (y=437) -->
+  <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="120" y="437" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="166" y="456" fill="#312e81">C · Prefill</text>
+
+    <rect x="220" y="437" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="266" y="456" fill="#0b5d57">C · D1</text>
+
+    <rect x="320" y="437" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="456" fill="#0b5d57">C · D2</text>
+
+    <rect x="420" y="437" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="466" y="456" fill="#0b5d57">C · D3</text>
+
+    <rect x="520" y="437" width="92" height="30" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="566" y="456" fill="#365314">C · EOS</text>
+
+    <rect x="620" y="437" width="92" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.8"/>
+    <text x="666" y="456" fill="#312e81">E · Prefill</text>
+
+    <rect x="720" y="437" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="766" y="456" fill="#0b5d57">E · D1</text>
+
+    <rect x="820" y="437" width="92" height="30" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="866" y="456" fill="#0b5d57">E · D2</text>
+  </g>
+
+  <!-- Refill Transition Arrows (Slot 0 Iter 3->4, Slot 2 Iter 5->6, Slot 1 Iter 7->8) -->
+  <line x1="412" y1="380" x2="419" y2="380" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-teal)"/>
+  <line x1="612" y1="452" x2="619" y2="452" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-teal)"/>
+  <line x1="812" y1="416" x2="819" y2="416" stroke="#0f766e" stroke-width="2" marker-end="url(#arrow-teal)"/>
+
+  <!-- Panel B Bottom Callout -->
+  <text x="44" y="487" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#0b5d57">Iter 3 结束 A 即返回并释放 KV Blocks → Iter 4 由 D 立刻接管 Slot 0（排队缩短 4 轮）；C→E、B→F 同理无缝补位，保持全槽位满载</text>
+
+  <!-- Footer Summary Bar -->
+  <rect x="28" y="508" width="904" height="30" rx="8" fill="#eaf7f4" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="480" y="527" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#13201d">关键边界：每轮迭代后控制权交回调度器动态重组逻辑 Batch；历史状态由 Paged KV Block Table 锚定 Request ID，换槽位无需重算</text>
+</svg>

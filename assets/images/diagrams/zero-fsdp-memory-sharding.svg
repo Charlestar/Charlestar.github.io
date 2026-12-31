@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 544" width="960" height="544" role="img" aria-label="DDP、ZeRO-1、ZeRO-2 与 ZeRO-3/FSDP 在 N=8 卡 7B 模型下的单卡模型状态显存拆解、单卡通信量对比及 ZeRO-3 按需聚合生命周期图">
+  <title>DDP 与 ZeRO-1 / 2 / 3（FSDP）单卡显存切分与通信账单</title>
+  <desc>以参数量 P（ZeRO 论文记 Ψ）的经典混合精度 Adam（16P bytes）为例，对比 N = 8 卡、7B 模型的显存与通信</desc>
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="960" height="544" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="542" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">DDP 与 ZeRO-1 / 2 / 3（FSDP）单卡显存切分与通信账单</text>
+  <text x="28" y="54" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">以参数量 P（ZeRO 论文记 Ψ）的经典混合精度 Adam（16P bytes）为例，对比 N = 8 卡、7B 模型的显存与通信</text>
+  <rect x="772" y="18" width="160" height="28" rx="8" fill="#0d1d1a"/>
+  <text x="852.0" y="36" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#effff9">7B 模型 · N = 8 GPUs</text>
+  <line x1="28" y1="68" x2="932" y2="68" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="28" y="79" width="16" height="14" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="50" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">参数 Params (BF16/FP16, 2P)</text>
+  <rect x="242" y="79" width="16" height="14" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="264" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">梯度 Grads (BF16/FP16, 2P)</text>
+  <rect x="448" y="79" width="16" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="470" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">优化器状态 Optimizer (FP32 Master+m+v, 12P)</text>
+  <rect x="760" y="79" width="16" height="14" rx="3" fill="#ffffff" stroke="#49615b" stroke-width="1.2" stroke-dasharray="3,2"/>
+  <text x="782" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">虚线框 = 跨 N 卡分片 (1/N)</text>
+  <rect x="28" y="104" width="904" height="284" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 40 105 H 920 Q 931 105 931 116 V 134 H 29 V 116 Q 29 105 40 105 Z" fill="#f3f8f6"/>
+  <line x1="29" y1="134" x2="931" y2="134" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="40" y="124" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">策略与稳态公式</text>
+  <text x="226" y="124" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">单卡稳态模型显存（7B / 8 卡等比例，满长 16P = 112 GB）</text>
+  <text x="706" y="124" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">单卡通信量 &amp; Collective</text>
+  <line x1="214" y1="105" x2="214" y2="387" stroke="#dbe5e1" stroke-width="1"/>
+  <line x1="694" y1="105" x2="694" y2="387" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="40" y="159" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">DDP</text>
+  <rect x="126" y="145" width="78" height="19" rx="9.5" fill="#fee2e2" stroke="#dc2626" stroke-width="0.9"/>
+  <text x="165.0" y="158" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">NO_SHARD</text>
+  <text x="40" y="182" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#49615b">16P bytes/GPU</text>
+  <rect x="226.0" y="147" width="47.0" height="26" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="249.5" y="164" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">2P</text>
+  <rect x="274.5" y="147" width="47.0" height="26" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="298.0" y="164" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">2P</text>
+  <rect x="323.0" y="147" width="282.0" height="26" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="464.0" y="164" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#92400e">Optimizer States 12P (84 GB)</text>
+  <text x="616" y="156" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13" font-weight="700" fill="#991b1b">112 GB</text>
+  <text x="616" y="176" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">基线 1.0×</text>
+  <text x="226" y="189" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">全部复制：Params 14 + Grads 14 + Opt 84 GB</text>
+  <text x="706" y="161" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">≈ 2P 元素（4P bytes）</text>
+  <text x="706" y="183" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">梯度 Ring AllReduce</text>
+  <line x1="29" y1="199" x2="931" y2="199" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="40" y="222" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">ZeRO-1</text>
+  <rect x="140" y="208" width="64" height="19" rx="9.5" fill="#eaf7f4" stroke="#0f766e" stroke-width="0.9"/>
+  <text x="172.0" y="221" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">切优化器</text>
+  <text x="40" y="245" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#49615b">4P + 12P/N</text>
+  <rect x="226.0" y="210" width="47.0" height="26" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="249.5" y="227" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">2P</text>
+  <rect x="274.5" y="210" width="47.0" height="26" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="298.0" y="227" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">2P</text>
+  <rect x="323.0" y="210" width="35.2" height="26" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="340.6" y="227" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">1.5P</text>
+  <text x="369.8" y="228" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#13201d">38.5 GB</text>
+  <rect x="443.8" y="213" width="108" height="20" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="0.9"/>
+  <text x="497.8" y="227" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">↓ 65.6% (2.9×)</text>
+  <text x="226" y="252" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">分片 Opt (12P/N)：Params 14 + Grads 14 + Opt 10.5 GB</text>
+  <text x="706" y="224" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">≈ 2P 元素（4P bytes）</text>
+  <text x="706" y="246" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">反向后 RS 梯度 + AG 参数</text>
+  <line x1="29" y1="262" x2="931" y2="262" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="40" y="285" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">ZeRO-2</text>
+  <rect x="94" y="271" width="110" height="19" rx="9.5" fill="#e0e7ff" stroke="#4f46e5" stroke-width="0.9"/>
+  <text x="149.0" y="284" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#312e81">SHARD_GRAD_OP</text>
+  <text x="40" y="308" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#49615b">2P + 14P/N</text>
+  <rect x="226.0" y="273" width="47.0" height="26" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="249.5" y="290" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">2P</text>
+  <rect x="274.5" y="273" width="5.9" height="26" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <rect x="281.9" y="273" width="35.2" height="26" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="299.5" y="290" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">1.5P</text>
+  <text x="328.6" y="291" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#13201d">26.25 GB</text>
+  <rect x="402.6" y="276" width="108" height="20" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="0.9"/>
+  <text x="456.6" y="290" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">↓ 76.6% (4.3×)</text>
+  <text x="226" y="315" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">分片 Opt+Grads：Params 14 + Grads 1.75 + Opt 10.5 GB</text>
+  <text x="706" y="287" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">≈ 2P 元素（4P bytes）</text>
+  <text x="706" y="309" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">反向边算边 RS 释放梯度 + AG 参数</text>
+  <line x1="29" y1="325" x2="931" y2="325" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="40" y="348" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">ZeRO-3 / FSDP</text>
+  <text x="40" y="371" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#0b5d57">16P / N</text>
+  <rect x="112" y="357" width="92" height="19" rx="9.5" fill="#ecfccb" stroke="#65a30d" stroke-width="0.9"/>
+  <text x="158.0" y="370" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">FULL_SHARD</text>
+  <rect x="226.0" y="336" width="5.9" height="26" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <rect x="233.4" y="336" width="5.9" height="26" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <rect x="240.8" y="336" width="35.2" height="26" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="258.4" y="353" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">1.5P</text>
+  <rect x="279.5" y="338" width="66" height="22" rx="3" fill="#eaf7f4" stroke="#0f766e" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="312.5" y="353" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#0b5d57">+Unshard</text>
+  <text x="359.5" y="354" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#13201d">14.0 GB</text>
+  <rect x="433.5" y="339" width="108" height="20" rx="10" fill="#ecfccb" stroke="#65a30d" stroke-width="0.9"/>
+  <text x="487.5" y="353" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">↓ 87.5% (8.0×)</text>
+  <text x="226" y="378" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">全分片稳态：Params 1.75 + Grads 1.75 + Opt 10.5 GB</text>
+  <text x="706" y="350" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#92400e">≈ 3P 元素（6P bytes）</text>
+  <rect x="876" y="335" width="42" height="20" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="897" y="349" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">1.5×</text>
+  <text x="706" y="372" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">前/反向按需 AG 参数 + 反向 RS 梯度</text>
+  <rect x="28" y="400" width="904" height="128" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="44" y="421" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#0b5d57">ZeRO-3 / FSDP（FULL_SHARD）单模块按需生命周期：2 次参数 AllGather + 1 次梯度 ReduceScatter = 3P 通信</text>
+  <rect x="44" y="432" width="146" height="50" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="117.0" y="452" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">1. Pre-Fwd AllGather</text>
+  <text x="117.0" y="471" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">按需聚合参数 (≈1P)</text>
+  <line x1="192" y1="457.0" x2="208" y2="457.0" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <rect x="212" y="432" width="134" height="50" rx="8" fill="#f4f8f7" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="279.0" y="452" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#49615b">2. Reshard 释放</text>
+  <text x="279.0" y="471" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">前向后只留 1/N 分片</text>
+  <line x1="348" y1="457.0" x2="364" y2="457.0" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <rect x="368" y="432" width="148" height="50" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="442.0" y="452" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">3. Pre-Bwd AllGather</text>
+  <text x="442.0" y="471" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">反向前再次聚合 (≈1P)</text>
+  <line x1="518" y1="457.0" x2="534" y2="457.0" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <rect x="538" y="432" width="160" height="50" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="618.0" y="452" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#312e81">4. Bwd ReduceScatter</text>
+  <text x="618.0" y="471" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">归约并留 1/N 梯度 (≈1P)</text>
+  <line x1="700" y1="457.0" x2="716" y2="457.0" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <rect x="720" y="432" width="198" height="50" rx="8" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="819.0" y="452" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#365314">5. 本地 Optimizer 更新</text>
+  <text x="819.0" y="471" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">直接更新 1/N 分片，无需再 AG</text>
+  <rect x="44" y="492" width="874" height="26" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="0.9"/>
+  <text x="481" y="509" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#92400e">工程边界：M_peak,Z3 &gt; 16P/N — 实际峰值还须叠加临时完整模块、Prefetch 窗口、Activations（不受 ZeRO 分片）与通信缓冲</text>
+</svg>

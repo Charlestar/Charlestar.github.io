@@ -1,0 +1,254 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="540" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">PagedAttention：逻辑块、Block Table 映射与物理块写时复制（CoW）</text>
+  <text x="28" y="56" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">借鉴虚拟内存分页（B_s = 4 tokens/块）：逻辑连续序列映射到离散 HBM 物理块，共享前缀用引用计数保护并在写分歧时 CoW</text>
+  <line x1="24" y1="70" x2="936" y2="70" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- Column Section Titles -->
+  <text x="26" y="94" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#13201d">1. 连续逻辑 KV 块（Logical Blocks）</text>
+  <text x="306" y="94" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#13201d">2. 页表（Block Tables）</text>
+  <text x="528" y="94" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#13201d">3. GPU HBM 物理 KV 块池（非连续分配）</text>
+
+  <!-- ==================== COLUMN 1: LOGICAL KV BLOCKS ==================== -->
+  <!-- Request A Card -->
+  <rect x="24" y="106" width="250" height="162" rx="11" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="32" y="114" width="234" height="24" rx="6" fill="#e0e7ff"/>
+  <text x="42" y="130" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#312e81">请求 A（分支 1）</text>
+  <text x="256" y="130" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#4f46e5">写入新 token X</text>
+
+  <!-- Req A Logical Block 0 -->
+  <rect x="34" y="146" width="28" height="34" rx="5" fill="#0f766e"/>
+  <text x="48" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L0</text>
+  <rect x="64" y="146" width="200" height="34" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <line x1="114" y1="146" x2="114" y2="180" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="164" y1="146" x2="164" y2="180" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="214" y1="146" x2="214" y2="180" stroke="#7ec8b9" stroke-width="1"/>
+  <text x="89" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₀</text>
+  <text x="139" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₁</text>
+  <text x="189" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₂</text>
+  <text x="239" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₃</text>
+
+  <!-- Req A Logical Block 1 -->
+  <rect x="34" y="186" width="28" height="34" rx="5" fill="#0f766e"/>
+  <text x="48" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L1</text>
+  <rect x="64" y="186" width="200" height="34" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <line x1="114" y1="186" x2="114" y2="220" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="164" y1="186" x2="164" y2="220" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="214" y1="186" x2="214" y2="220" stroke="#7ec8b9" stroke-width="1"/>
+  <text x="89" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₄</text>
+  <text x="139" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₅</text>
+  <text x="189" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₆</text>
+  <text x="239" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₇</text>
+
+  <!-- Req A Logical Block 2 -->
+  <rect x="34" y="226" width="28" height="34" rx="5" fill="#4f46e5"/>
+  <text x="48" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L2</text>
+  <rect x="64" y="226" width="200" height="34" rx="5" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <line x1="114" y1="226" x2="114" y2="260" stroke="#a5b4fc" stroke-width="1"/>
+  <line x1="164" y1="226" x2="164" y2="260" stroke="#a5b4fc" stroke-width="1"/>
+  <line x1="214" y1="226" x2="214" y2="260" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="89" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#312e81">I</text>
+  <text x="139" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#312e81">J</text>
+  <text x="189" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#4f46e5">X</text>
+  <text x="239" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#64748b">空槽</text>
+
+  <!-- Request B Card -->
+  <rect x="24" y="284" width="250" height="162" rx="11" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="32" y="292" width="234" height="24" rx="6" fill="#fef3c7"/>
+  <text x="42" y="308" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#92400e">请求 B（分支 2）</text>
+  <text x="256" y="308" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#d97706">写入 K · 触发 CoW</text>
+
+  <!-- Req B Logical Block 0 -->
+  <rect x="34" y="324" width="28" height="34" rx="5" fill="#0f766e"/>
+  <text x="48" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L0</text>
+  <rect x="64" y="324" width="200" height="34" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <line x1="114" y1="324" x2="114" y2="358" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="164" y1="324" x2="164" y2="358" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="214" y1="324" x2="214" y2="358" stroke="#7ec8b9" stroke-width="1"/>
+  <text x="89" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₀</text>
+  <text x="139" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₁</text>
+  <text x="189" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₂</text>
+  <text x="239" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₃</text>
+
+  <!-- Req B Logical Block 1 -->
+  <rect x="34" y="364" width="28" height="34" rx="5" fill="#0f766e"/>
+  <text x="48" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L1</text>
+  <rect x="64" y="364" width="200" height="34" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <line x1="114" y1="364" x2="114" y2="398" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="164" y1="364" x2="164" y2="398" stroke="#7ec8b9" stroke-width="1"/>
+  <line x1="214" y1="364" x2="214" y2="398" stroke="#7ec8b9" stroke-width="1"/>
+  <text x="89" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₄</text>
+  <text x="139" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₅</text>
+  <text x="189" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₆</text>
+  <text x="239" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">SYS₇</text>
+
+  <!-- Req B Logical Block 2 -->
+  <rect x="34" y="404" width="28" height="34" rx="5" fill="#d97706"/>
+  <text x="48" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#ffffff">L2</text>
+  <rect x="64" y="404" width="200" height="34" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <line x1="114" y1="404" x2="114" y2="438" stroke="#fbbf24" stroke-width="1"/>
+  <line x1="164" y1="404" x2="164" y2="438" stroke="#fbbf24" stroke-width="1"/>
+  <line x1="214" y1="404" x2="214" y2="438" stroke="#fbbf24" stroke-width="1"/>
+  <text x="89" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#92400e">I</text>
+  <text x="139" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#92400e">J</text>
+  <text x="189" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#d97706">K</text>
+  <text x="239" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#64748b">空槽</text>
+
+  <text x="26" y="464" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">两条请求共享 System Prompt（L0, L1），尾块 L2 分歧</text>
+
+  <!-- ==================== COLUMN 2: BLOCK TABLES ==================== -->
+  <!-- Req A Block Table -->
+  <rect x="302" y="106" width="156" height="162" rx="11" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="310" y="114" width="140" height="24" rx="6" fill="#f1f5f4"/>
+  <text x="380" y="130" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">Req A Block Table</text>
+
+  <rect x="312" y="148" width="136" height="30" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="380" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">L0  →  #7</text>
+
+  <rect x="312" y="188" width="136" height="30" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="380" y="207" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">L1  →  #19</text>
+
+  <rect x="312" y="228" width="136" height="30" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="380" y="247" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#312e81">L2  →  #3</text>
+
+  <!-- Req B Block Table -->
+  <rect x="302" y="284" width="156" height="162" rx="11" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="310" y="292" width="140" height="24" rx="6" fill="#f1f5f4"/>
+  <text x="380" y="308" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">Req B Block Table</text>
+
+  <rect x="312" y="326" width="136" height="30" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="380" y="345" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">L0  →  #7</text>
+
+  <rect x="312" y="366" width="136" height="30" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="380" y="385" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">L1  →  #19</text>
+
+  <rect x="312" y="406" width="136" height="30" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="380" y="425" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">L2 → #25 (原#3)</text>
+
+  <!-- Col 1 -> Col 2 Straight Arrows -->
+  <line x1="266" y1="163" x2="309" y2="163" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+  <line x1="266" y1="203" x2="309" y2="203" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+  <line x1="266" y1="243" x2="309" y2="243" stroke="#4f46e5" stroke-width="1.4" marker-end="url(#arr-indigo)"/>
+  <line x1="266" y1="341" x2="309" y2="341" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+  <line x1="266" y1="381" x2="309" y2="381" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+  <line x1="266" y1="421" x2="309" y2="421" stroke="#d97706" stroke-width="1.4" marker-end="url(#arr-amber)"/>
+
+  <!-- ==================== COLUMN 3: GPU HBM PHYSICAL BLOCK POOL ==================== -->
+  <rect x="526" y="106" width="410" height="358" rx="12" fill="#ffffff" stroke="#0d1d1a" stroke-width="1.4"/>
+  <path d="M 526 118 Q 526 106 538 106 L 924 106 Q 936 106 936 118 L 936 134 L 526 134 Z" fill="#0d1d1a"/>
+  <text x="540" y="125" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#effff9">GPU HBM 物理显存池（每块含全层 K/V · 离散编号）</text>
+
+  <!-- Physical Block #0 (Free) -->
+  <rect x="538" y="144" width="230" height="38" rx="7" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <rect x="544" y="151" width="36" height="24" rx="5" fill="#e2e8f0"/>
+  <text x="562" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#475569">#0</text>
+  <text x="590" y="167" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#64748b">空闲块（Free Queue）</text>
+  <rect x="716" y="153" width="46" height="20" rx="10" fill="#f1f5f4"/>
+  <text x="739" y="167" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#64748b">ref=0</text>
+
+  <!-- Physical Block #3 (Req A exclusive after CoW) -->
+  <rect x="538" y="188" width="230" height="38" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.4"/>
+  <rect x="544" y="195" width="36" height="24" rx="5" fill="#4f46e5"/>
+  <text x="562" y="211" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">#3</text>
+  <text x="590" y="211" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#312e81">[I, J, X, _]</text>
+  <rect x="716" y="197" width="46" height="20" rx="10" fill="#ffffff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="739" y="211" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">ref=1</text>
+
+  <!-- Physical Block #7 (Shared Prefix ref=2) -->
+  <rect x="538" y="232" width="230" height="38" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="544" y="239" width="36" height="24" rx="5" fill="#0f766e"/>
+  <text x="562" y="255" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">#7</text>
+  <text x="590" y="255" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">[SYS₀..₃] 共享只读</text>
+  <rect x="716" y="241" width="46" height="20" rx="10" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="739" y="255" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">ref=2</text>
+
+  <!-- Physical Block #12 (Other request) -->
+  <rect x="538" y="276" width="230" height="38" rx="7" fill="#f3f6f5" stroke="#c7d6d1" stroke-width="1.1"/>
+  <rect x="544" y="283" width="36" height="24" rx="5" fill="#94a3b8"/>
+  <text x="562" y="299" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">#12</text>
+  <text x="590" y="299" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">其他并发请求块</text>
+  <rect x="716" y="285" width="46" height="20" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="739" y="299" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#64748b">ref=1</text>
+
+  <!-- Physical Block #19 (Shared Prefix ref=2) -->
+  <rect x="538" y="320" width="230" height="38" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.5"/>
+  <rect x="544" y="327" width="36" height="24" rx="5" fill="#0f766e"/>
+  <text x="562" y="343" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">#19</text>
+  <text x="590" y="343" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">[SYS₄..₇] 共享只读</text>
+  <rect x="716" y="329" width="46" height="20" rx="10" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="739" y="343" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">ref=2</text>
+
+  <!-- Physical Block #25 (CoW newly allocated for Req B) -->
+  <rect x="538" y="364" width="230" height="38" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <rect x="544" y="371" width="36" height="24" rx="5" fill="#d97706"/>
+  <text x="562" y="387" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#ffffff">#25</text>
+  <text x="590" y="387" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#92400e">[I, J, K, _]</text>
+  <rect x="716" y="373" width="46" height="20" rx="10" fill="#ffffff" stroke="#d97706" stroke-width="1.1"/>
+  <text x="739" y="387" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">ref=1</text>
+
+  <!-- Physical Block #31 (Free) -->
+  <rect x="538" y="408" width="230" height="38" rx="7" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <rect x="544" y="415" width="36" height="24" rx="5" fill="#e2e8f0"/>
+  <text x="562" y="431" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#475569">#31</text>
+  <text x="590" y="431" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#64748b">空闲块（Free Queue）</text>
+  <rect x="716" y="417" width="46" height="20" rx="10" fill="#f1f5f4"/>
+  <text x="739" y="431" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#64748b">ref=0</text>
+
+  <!-- CoW Callout Box on Right Side of HBM Pool -->
+  <path d="M 768 207 L 855 207 L 855 232" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <path d="M 855 360 L 855 383 L 772 383" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-amber)"/>
+
+  <rect x="784" y="232" width="142" height="128" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+  <path d="M 784 241 Q 784 232 793 232 L 917 232 Q 926 232 926 241 L 926 256 L 784 256 Z" fill="#fef3c7"/>
+  <text x="855" y="248" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#92400e">写时复制（CoW）</text>
+  <text x="855" y="273" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#78350f">原 #3 为共享尾块</text>
+  <text x="855" y="290" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">[I,J,_,_] ref=2</text>
+  <text x="855" y="310" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#78350f">B 写 K 分配 #25</text>
+  <text x="855" y="327" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#78350f">拷入 I,J 隔离写入</text>
+  <text x="855" y="348" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">满块 #7/#19 零拷贝</text>
+
+  <!-- ==================== COL 2 -> COL 3 NON-CONTIGUOUS MAPPING ARROWS ==================== -->
+  <!-- Req A L0 -> #7 -->
+  <path d="M 448 163 C 492 163, 494 245, 535 245" fill="none" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <!-- Req A L1 -> #19 -->
+  <path d="M 448 203 C 494 203, 492 333, 535 333" fill="none" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <!-- Req A L2 -> #3 -->
+  <path d="M 448 243 C 490 243, 492 207, 535 207" fill="none" stroke="#4f46e5" stroke-width="1.7" marker-end="url(#arr-indigo)"/>
+
+  <!-- Req B L0 -> #7 -->
+  <path d="M 448 341 C 490 341, 494 257, 535 257" fill="none" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <!-- Req B L1 -> #19 -->
+  <path d="M 448 381 C 492 381, 492 345, 535 345" fill="none" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+  <!-- Req B L2 -> #25 -->
+  <path d="M 448 421 C 492 421, 494 383, 535 383" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+
+  <!-- ==================== FOOTER STRIP ==================== -->
+  <rect x="24" y="478" width="912" height="48" rx="8" fill="#ffffff" stroke="#dbe5e1" stroke-width="1.2"/>
+
+  <rect x="36" y="485" width="64" height="18" rx="9" fill="#e0e7ff"/>
+  <text x="68" y="498" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#312e81">间接寻址</text>
+  <text x="108" y="498" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#13201d">logical_block = pos // B_s,  offset = pos % B_s,  physical_block = block_table[logical_block]</text>
+
+  <rect x="36" y="506" width="64" height="18" rx="9" fill="#d6f1eb"/>
+  <text x="68" y="519" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">显存收益</text>
+  <text x="108" y="519" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">消除外部碎片，尾部内部碎片严格收敛至 ≤ B_s − 1 槽位；ref 归零后可留作前缀缓存或归还空闲队列</text>
+</svg>

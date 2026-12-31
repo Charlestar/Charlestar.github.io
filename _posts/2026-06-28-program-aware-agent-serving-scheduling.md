@@ -257,6 +257,10 @@ InferCept 的一种关键优化是把 Swap 按层或按预算流水化，与前�
 
 Swap 不是 Preserve 与 Discard 之间自动最优的折中。短 Context 可能重算更快，超短等待可能保留更快，慢网络下远端恢复甚至比重新 Prefill 更贵。
 
+![多轮 Agent 工具等待窗口：Preserve、Swap 与 Discard 三种 KV Cache 状态保留策略时间轴对比](/assets/images/diagrams/agent-tool-wait-kv-lifecycle.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：沿统一时间轴对比单次外部工具中断（`LLM Generate → External Tool Wait Window → Resume LLM`）下三种 KV 策略的完整生命周期与 HBM 占用轨迹：上泳道 **Preserve** 将 KV 固定在 HBM 换取近似零恢复延迟，但等待期全程占用显存；中泳道 **Swap** 通过 PCIe 流水 Offload 至 Host DRAM 并在返回时 Onboard（或提前 Prefetch），在等待期释放 HBM 但消耗传输带宽；下泳道 **Discard** 立即释放 KV 仅留 Token Checkpoint，等待期零显存占用但恢复时需重跑 Prefill。实际系统按成本模型与自适应 TTL 动态决策并在超时后平滑降级。
+
 ## 12. 三种策略可以放进同一个成本模型
 
 InferCept 原论文以 **GPU 显存浪费量（GPU memory waste）**作为三种策略的核心比较目标（详见[论文作者的说明](https://mlsys.wuklab.io/posts/infercept/)）。在实际生产部署中，决策往往需要同时权衡 HBM 显存、GPU 算力、PCIe/网络传输链路与下层存储容量，因此下面构建一个**面向工程决策的货币等价示意模型**：将所有增量成本 $$C$$ 换算到同一计价单位（各资源单价既可取真实云成本，也可取反映当前稀缺程度的影子价格），从而在同一标尺下比较三种策略。

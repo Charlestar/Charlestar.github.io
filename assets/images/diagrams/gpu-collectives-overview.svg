@@ -1,0 +1,331 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="四类核心 GPU Collective 通信原语（AllReduce、AllGather、ReduceScatter、All-to-All）在 4 个 Rank 上操作前后张量所有权变化与单卡通信量对比图">
+  <title>四类核心 Collective 原语：Ownership 变换与通信量</title>
+  <desc>以 p = 4 Ranks 为例，对比操作前后张量放置状态（Placement）与理想单卡线上发送量</desc>
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="960" height="540" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">四类核心 Collective 原语：Ownership 变换与通信量</text>
+  <text x="28" y="54" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">以 p = 4 Ranks 为例，对比操作前后张量放置状态（Placement）与理想单卡线上发送量</text>
+  <rect x="772" y="18" width="160" height="28" rx="8" fill="#0d1d1a"/>
+  <text x="852.0" y="36" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#effff9">p = 4 Ranks · 2×2 对照</text>
+  <line x1="28" y1="68" x2="932" y2="68" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="28" y="80" width="444" height="208" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 40 81 H 460 Q 471 81 471 92 V 114 H 29 V 92 Q 29 81 40 81 Z" fill="#f3f8f6"/>
+  <line x1="29" y1="114" x2="471" y2="114" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="42" y="102" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">1. AllReduce</text>
+  <rect x="310" y="87" width="148" height="20" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+  <text x="384.0" y="101" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">Partial → Replicated</text>
+  <text x="141.0" y="130" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">Before · Partial (B)</text>
+  <text x="381.0" y="130" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">After · Replicated (B)</text>
+  <text x="50" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R0</text>
+  <rect x="68" y="137" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">a₀</text>
+  <rect x="308" y="137" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="325.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Σ₀</text>
+  <rect x="105" y="137" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">a₁</text>
+  <rect x="345" y="137" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="362.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">Σ₁</text>
+  <rect x="142" y="137" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">a₂</text>
+  <rect x="382" y="137" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="399.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">Σ₂</text>
+  <rect x="179" y="137" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">a₃</text>
+  <rect x="419" y="137" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="436.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">Σ₃</text>
+  <text x="50" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R1</text>
+  <rect x="68" y="163" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">b₀</text>
+  <rect x="308" y="163" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="325.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Σ₀</text>
+  <rect x="105" y="163" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">b₁</text>
+  <rect x="345" y="163" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="362.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">Σ₁</text>
+  <rect x="142" y="163" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">b₂</text>
+  <rect x="382" y="163" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="399.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">Σ₂</text>
+  <rect x="179" y="163" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">b₃</text>
+  <rect x="419" y="163" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="436.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">Σ₃</text>
+  <text x="50" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R2</text>
+  <rect x="68" y="189" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">c₀</text>
+  <rect x="308" y="189" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="325.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Σ₀</text>
+  <rect x="105" y="189" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">c₁</text>
+  <rect x="345" y="189" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="362.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">Σ₁</text>
+  <rect x="142" y="189" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">c₂</text>
+  <rect x="382" y="189" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="399.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">Σ₂</text>
+  <rect x="179" y="189" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">c₃</text>
+  <rect x="419" y="189" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="436.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">Σ₃</text>
+  <text x="50" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R3</text>
+  <rect x="68" y="215" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">d₀</text>
+  <rect x="308" y="215" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="325.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Σ₀</text>
+  <rect x="105" y="215" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">d₁</text>
+  <rect x="345" y="215" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="362.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">Σ₁</text>
+  <rect x="142" y="215" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">d₂</text>
+  <rect x="382" y="215" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="399.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">Σ₂</text>
+  <rect x="179" y="215" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">d₃</text>
+  <rect x="419" y="215" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="436.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">Σ₃</text>
+  <line x1="224" y1="188" x2="296" y2="188" stroke="#0f766e" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <text x="261.0" y="178" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0f766e">Σ 归约+复制</text>
+  <text x="261.0" y="206" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">Ring: RS + AG</text>
+  <rect x="40" y="249" width="420" height="28" rx="6" fill="#f4f8f7" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="50" y="267" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#13201d">单卡发送: 2(p−1)B/p  (p=4: 1.5B)</text>
+  <text x="450" y="267" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">DDP 梯度 · TP 输出</text>
+  <rect x="488" y="80" width="444" height="208" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 500 81 H 920 Q 931 81 931 92 V 114 H 489 V 92 Q 489 81 500 81 Z" fill="#f3f8f6"/>
+  <line x1="489" y1="114" x2="931" y2="114" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="502" y="102" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">2. AllGather</text>
+  <rect x="766" y="87" width="152" height="20" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="842.0" y="101" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#312e81">Sharded → Replicated</text>
+  <text x="601.0" y="130" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">Before · Sharded (B/p)</text>
+  <text x="841.0" y="130" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">After · Replicated (B)</text>
+  <text x="510" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R0</text>
+  <rect x="528" y="137" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="545.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">X₀</text>
+  <rect x="768" y="137" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="785.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">X₀</text>
+  <rect x="565" y="137" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="805" y="137" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="822.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">X₁</text>
+  <rect x="602" y="137" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="842" y="137" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="859.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">X₂</text>
+  <rect x="639" y="137" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="879" y="137" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="896.5" y="152" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">X₃</text>
+  <text x="510" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R1</text>
+  <rect x="528" y="163" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="768" y="163" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="785.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">X₀</text>
+  <rect x="565" y="163" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="582.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">X₁</text>
+  <rect x="805" y="163" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="822.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">X₁</text>
+  <rect x="602" y="163" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="842" y="163" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="859.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">X₂</text>
+  <rect x="639" y="163" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="879" y="163" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="896.5" y="178" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">X₃</text>
+  <text x="510" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R2</text>
+  <rect x="528" y="189" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="768" y="189" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="785.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">X₀</text>
+  <rect x="565" y="189" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="805" y="189" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="822.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">X₁</text>
+  <rect x="602" y="189" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="619.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">X₂</text>
+  <rect x="842" y="189" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="859.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">X₂</text>
+  <rect x="639" y="189" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="879" y="189" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="896.5" y="204" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">X₃</text>
+  <text x="510" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R3</text>
+  <rect x="528" y="215" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="768" y="215" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="785.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">X₀</text>
+  <rect x="565" y="215" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="805" y="215" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="822.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">X₁</text>
+  <rect x="602" y="215" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="842" y="215" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="859.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">X₂</text>
+  <rect x="639" y="215" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="656.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">X₃</text>
+  <rect x="879" y="215" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+  <text x="896.5" y="230" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">X₃</text>
+  <line x1="684" y1="188" x2="756" y2="188" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)"/>
+  <text x="721.0" y="178" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#4f46e5">拼接 Gather</text>
+  <text x="721.0" y="206" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">只拼接、不求和</text>
+  <rect x="500" y="249" width="420" height="28" rx="6" fill="#f4f8f7" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="510" y="267" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#13201d">单卡发送: (p−1)B/p  (p=4: 0.75B)</text>
+  <text x="910" y="267" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">FSDP 聚合 · SP 还原</text>
+  <rect x="28" y="300" width="444" height="208" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 40 301 H 460 Q 471 301 471 312 V 334 H 29 V 312 Q 29 301 40 301 Z" fill="#f3f8f6"/>
+  <line x1="29" y1="334" x2="471" y2="334" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="42" y="322" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">3. ReduceScatter</text>
+  <rect x="280" y="307" width="178" height="20" rx="10" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="369.0" y="321" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">Partial → Reduced Sharded</text>
+  <text x="141.0" y="350" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">Before · Partial (B)</text>
+  <text x="381.0" y="350" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">After · Sharded (B/p)</text>
+  <text x="50" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R0</text>
+  <rect x="68" y="357" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">a₀</text>
+  <rect x="308" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="325.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Σ₀</text>
+  <rect x="105" y="357" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">a₁</text>
+  <rect x="345" y="357" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="142" y="357" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">a₂</text>
+  <rect x="382" y="357" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="179" y="357" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">a₃</text>
+  <rect x="419" y="357" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <text x="50" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R1</text>
+  <rect x="68" y="383" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">b₀</text>
+  <rect x="308" y="383" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="105" y="383" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">b₁</text>
+  <rect x="345" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="362.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">Σ₁</text>
+  <rect x="142" y="383" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">b₂</text>
+  <rect x="382" y="383" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="179" y="383" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">b₃</text>
+  <rect x="419" y="383" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <text x="50" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R2</text>
+  <rect x="68" y="409" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">c₀</text>
+  <rect x="308" y="409" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="105" y="409" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">c₁</text>
+  <rect x="345" y="409" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="142" y="409" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">c₂</text>
+  <rect x="382" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+  <text x="399.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">Σ₂</text>
+  <rect x="179" y="409" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">c₃</text>
+  <rect x="419" y="409" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <text x="50" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R3</text>
+  <rect x="68" y="435" width="35" height="22" rx="4" fill="#f2faf8" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="85.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">d₀</text>
+  <rect x="308" y="435" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="105" y="435" width="35" height="22" rx="4" fill="#f3f5ff" stroke="#4f46e5" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="122.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#312e81">d₁</text>
+  <rect x="345" y="435" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="142" y="435" width="35" height="22" rx="4" fill="#f6fce9" stroke="#65a30d" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="159.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">d₂</text>
+  <rect x="382" y="435" width="35" height="22" rx="4" fill="#f8fbfa" stroke="#d1ddd9" stroke-width="0.9" stroke-dasharray="3,2"/>
+  <rect x="179" y="435" width="35" height="22" rx="4" fill="#fffbeb" stroke="#d97706" stroke-width="0.9" stroke-dasharray="3,1.5"/>
+  <text x="196.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">d₃</text>
+  <rect x="419" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="436.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#92400e">Σ₃</text>
+  <line x1="224" y1="408" x2="296" y2="408" stroke="#0f766e" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <text x="261.0" y="398" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0f766e">Σ 归约+分片</text>
+  <text x="261.0" y="426" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">各留 1/p 块</text>
+  <rect x="40" y="469" width="420" height="28" rx="6" fill="#f4f8f7" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="50" y="487" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#13201d">单卡发送: (p−1)B/p  (p=4: 0.75B)</text>
+  <text x="450" y="487" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">ZeRO/FSDP 梯度 · SP</text>
+  <rect x="488" y="300" width="444" height="208" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <path d="M 500 301 H 920 Q 931 301 931 312 V 334 H 489 V 312 Q 489 301 500 301 Z" fill="#f3f8f6"/>
+  <line x1="489" y1="334" x2="931" y2="334" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="502" y="322" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">4. All-to-All</text>
+  <rect x="768" y="307" width="150" height="20" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="843.0" y="321" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#312e81">Source → Dest 转置</text>
+  <text x="601.0" y="350" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">Before · B_local (按目的)</text>
+  <text x="841.0" y="350" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">After · B_local (按源收齐)</text>
+  <text x="510" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R0</text>
+  <rect x="528" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="545.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">0→0</text>
+  <rect x="768" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="785.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">0→0</text>
+  <rect x="565" y="357" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="582.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">0→1</text>
+  <rect x="805" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="822.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">1→0</text>
+  <rect x="602" y="357" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="619.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">0→2</text>
+  <rect x="842" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="859.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">2→0</text>
+  <rect x="639" y="357" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="656.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">0→3</text>
+  <rect x="879" y="357" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="896.5" y="372" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">3→0</text>
+  <text x="510" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R1</text>
+  <rect x="528" y="383" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="545.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">1→0</text>
+  <rect x="768" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="785.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">0→1</text>
+  <rect x="565" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="582.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">1→1</text>
+  <rect x="805" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="822.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">1→1</text>
+  <rect x="602" y="383" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="619.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">1→2</text>
+  <rect x="842" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="859.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">2→1</text>
+  <rect x="639" y="383" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="656.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">1→3</text>
+  <rect x="879" y="383" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="896.5" y="398" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">3→1</text>
+  <text x="510" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R2</text>
+  <rect x="528" y="409" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="545.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">2→0</text>
+  <rect x="768" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="785.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">0→2</text>
+  <rect x="565" y="409" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="582.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">2→1</text>
+  <rect x="805" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="822.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">1→2</text>
+  <rect x="602" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="619.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">2→2</text>
+  <rect x="842" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="859.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">2→2</text>
+  <rect x="639" y="409" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="656.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">2→3</text>
+  <rect x="879" y="409" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="896.5" y="424" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">3→2</text>
+  <text x="510" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#49615b">R3</text>
+  <rect x="528" y="435" width="35" height="22" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.0"/>
+  <text x="545.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">3→0</text>
+  <rect x="768" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="785.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">0→3</text>
+  <rect x="565" y="435" width="35" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.0"/>
+  <text x="582.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">3→1</text>
+  <rect x="805" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="822.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">1→3</text>
+  <rect x="602" y="435" width="35" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.0"/>
+  <text x="619.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#365314">3→2</text>
+  <rect x="842" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="859.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">2→3</text>
+  <rect x="639" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="656.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">3→3</text>
+  <rect x="879" y="435" width="35" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.0"/>
+  <text x="896.5" y="450" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#92400e">3→3</text>
+  <line x1="684" y1="408" x2="756" y2="408" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)"/>
+  <text x="721.0" y="398" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#4f46e5">个性化交换</text>
+  <text x="721.0" y="426" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">4×4 矩阵转置</text>
+  <rect x="500" y="469" width="420" height="28" rx="6" fill="#f4f8f7" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="510" y="487" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#13201d">单卡: (p−1)B_local/p  (0.75 B_local)</text>
+  <text x="910" y="487" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">MoE EP · CP 转置</text>
+  <text x="480" y="527" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">恒等分解：AllReduce = AllGather ∘ ReduceScatter  ｜  线上发送量不含本地 self-copy；All-to-All 按每卡缓冲区 B_local 计（全局总输入 p·B_local）</text>
+</svg>

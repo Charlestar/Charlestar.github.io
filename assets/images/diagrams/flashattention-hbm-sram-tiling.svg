@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">
+  <defs>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="540" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">Standard Attention 与 FlashAttention：HBM 与片上 SRAM 数据流对比</text>
+  <text x="28" y="56" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">不改变精确注意力数学公式，通过分块（Tiling）与在线 Softmax 消除 N×N 中间矩阵的 HBM 往返</text>
+  <line x1="24" y1="70" x2="936" y2="70" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- ==================== LEFT PANEL: STANDARD ATTENTION ==================== -->
+  <rect x="24" y="84" width="406" height="390" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+
+  <!-- Left Panel Header -->
+  <rect x="34" y="94" width="386" height="28" rx="7" fill="#fee2e2" stroke="#fca5a5" stroke-width="1"/>
+  <text x="46" y="112" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13" font-weight="700" fill="#991b1b">标准注意力（Standard Attention）</text>
+  <rect x="304" y="98" width="108" height="20" rx="10" fill="#dc2626"/>
+  <text x="358" y="112" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#ffffff">O(N²) HBM 瓶颈</text>
+
+  <!-- Left HBM Band -->
+  <rect x="36" y="132" width="382" height="100" rx="10" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
+  <text x="48" y="150" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#92400e">GPU HBM（容量数十 GB · 带宽较低）</text>
+
+  <!-- HBM Tensors -->
+  <rect x="46" y="160" width="74" height="60" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="83" y="185" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#13201d">Q, K, V</text>
+  <text x="83" y="205" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#49615b">N × d</text>
+
+  <rect x="130" y="160" width="90" height="60" rx="7" fill="#fee2e2" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="175" y="185" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#991b1b">S (N×N)</text>
+  <text x="175" y="205" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">物化至 HBM</text>
+
+  <rect x="230" y="160" width="90" height="60" rx="7" fill="#fee2e2" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="275" y="185" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#991b1b">P (N×N)</text>
+  <text x="275" y="205" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">物化至 HBM</text>
+
+  <rect x="330" y="160" width="78" height="60" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="369" y="185" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="13" font-weight="700" fill="#13201d">O</text>
+  <text x="369" y="205" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#49615b">N × d</text>
+
+  <!-- Left SRAM Band -->
+  <rect x="36" y="302" width="382" height="102" rx="10" fill="#f3f6f5" stroke="#94a3b8" stroke-width="1.2"/>
+
+  <!-- 3 Kernels (top of SRAM band so incoming arrows never cross text) -->
+  <rect x="46" y="314" width="108" height="60" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="100" y="336" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">Kernel 1</text>
+  <text x="100" y="358" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">S = QKᵀ/√d</text>
+
+  <rect x="173" y="314" width="108" height="60" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="227" y="336" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">Kernel 2</text>
+  <text x="227" y="358" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">P = softmax</text>
+
+  <rect x="300" y="314" width="108" height="60" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="354" y="336" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">Kernel 3</text>
+  <text x="354" y="358" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">O = P · V</text>
+
+  <text x="227" y="394" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#334155">片上 SRAM / 计算单元（3 个独立 Kernel，无片上复用）</text>
+
+  <!-- Left Transfer Arrows (6 round-trips, cleanly ending at kernel top y=312) -->
+  <!-- 1: Read Q,K -->
+  <line x1="76" y1="222" x2="76" y2="310" stroke="#49615b" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <rect x="49" y="254" width="54" height="20" rx="10" fill="#ffffff" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="76" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#13201d">读 Q,K</text>
+
+  <!-- 2: Write S -->
+  <line x1="130" y1="312" x2="155" y2="224" stroke="#dc2626" stroke-width="1.7" marker-end="url(#arr-coral)"/>
+  <rect x="119" y="254" width="42" height="20" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="140" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">写 S</text>
+
+  <!-- 3: Read S -->
+  <line x1="194" y1="222" x2="205" y2="310" stroke="#dc2626" stroke-width="1.7" marker-end="url(#arr-coral)"/>
+  <rect x="178" y="254" width="42" height="20" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="199" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">读 S</text>
+
+  <!-- 4: Write P -->
+  <line x1="248" y1="312" x2="258" y2="224" stroke="#dc2626" stroke-width="1.7" marker-end="url(#arr-coral)"/>
+  <rect x="233" y="254" width="42" height="20" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="254" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">写 P</text>
+
+  <!-- 5: Read P,V -->
+  <line x1="296" y1="222" x2="322" y2="310" stroke="#dc2626" stroke-width="1.7" marker-end="url(#arr-coral)"/>
+  <rect x="284" y="254" width="54" height="20" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="311" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">读 P,V</text>
+
+  <!-- 6: Write O -->
+  <line x1="376" y1="312" x2="376" y2="224" stroke="#49615b" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <rect x="355" y="254" width="42" height="20" rx="10" fill="#ffffff" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="376" y="268" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#13201d">写 O</text>
+
+  <!-- Left Footer Callout -->
+  <rect x="36" y="416" width="382" height="48" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="48" y="435" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#991b1b">额外显存：O(N²)  ·  HBM 访存：Θ(Nd + N²)</text>
+  <text x="48" y="454" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#7f1d1d">N=4096、BF16 单头单矩阵即占 32 MiB，严重受带宽限制</text>
+
+  <!-- ==================== RIGHT PANEL: FLASHATTENTION ==================== -->
+  <rect x="448" y="84" width="488" height="390" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.5"/>
+
+  <!-- Right Panel Header -->
+  <rect x="458" y="94" width="468" height="28" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="470" y="112" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13" font-weight="700" fill="#0b5d57">FlashAttention（IO-aware 分块融合）</text>
+  <rect x="780" y="98" width="138" height="20" rx="10" fill="#0f766e"/>
+  <text x="849" y="112" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#ffffff">零 N×N 写回 · 融合核</text>
+
+  <!-- Right HBM Band -->
+  <rect x="460" y="132" width="464" height="86" rx="10" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="472" y="150" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">GPU HBM（仅保存 Q, K, V 与最终输出 O，不物化 S / P）</text>
+
+  <!-- Q tiled block -->
+  <rect x="470" y="159" width="68" height="50" rx="6" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <line x1="470" y1="175" x2="538" y2="175" stroke="#dbe5e1" stroke-width="1"/>
+  <line x1="470" y1="193" x2="538" y2="193" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="471" y="175" width="66" height="18" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="504" y="188" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#312e81">Qᵢ 块</text>
+  <text x="504" y="171" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">Q</text>
+
+  <!-- K tiled block -->
+  <rect x="548" y="159" width="68" height="50" rx="6" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <line x1="548" y1="175" x2="616" y2="175" stroke="#dbe5e1" stroke-width="1"/>
+  <line x1="548" y1="193" x2="616" y2="193" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="549" y="175" width="66" height="18" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="582" y="188" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">Kⱼ 块</text>
+  <text x="582" y="171" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">K</text>
+
+  <!-- V tiled block -->
+  <rect x="626" y="159" width="68" height="50" rx="6" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <line x1="626" y1="175" x2="694" y2="175" stroke="#dbe5e1" stroke-width="1"/>
+  <line x1="626" y1="193" x2="694" y2="193" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="627" y="175" width="66" height="18" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="660" y="188" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#0b5d57">Vⱼ 块</text>
+  <text x="660" y="171" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">V</text>
+
+  <!-- No S/P badge -->
+  <rect x="706" y="164" width="94" height="40" rx="7" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="753" y="181" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#365314">无 S, P 写回</text>
+  <text x="753" y="197" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#365314">省去 O(N²)</text>
+
+  <!-- O tiled block (generous width 104px for Oᵢ (+ m, ℓ)) -->
+  <rect x="812" y="159" width="104" height="50" rx="6" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <line x1="812" y1="175" x2="916" y2="175" stroke="#dbe5e1" stroke-width="1"/>
+  <line x1="812" y1="193" x2="916" y2="193" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="813" y="175" width="102" height="18" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="864" y="188" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">Oᵢ (+ m, ℓ)</text>
+  <text x="864" y="171" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">输出 O</text>
+
+  <!-- Right Transfer Arrows -->
+  <!-- Load Q_i -->
+  <line x1="504" y1="210" x2="504" y2="253" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arr-indigo)"/>
+  <rect x="460" y="224" width="96" height="20" rx="10" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="508" y="238" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#312e81">外循环载入 Qᵢ</text>
+
+  <!-- Load K_j, V_j -->
+  <path d="M 582 210 L 582 220 L 660 220 L 660 210" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+  <line x1="621" y1="220" x2="621" y2="253" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <rect x="568" y="224" width="132" height="20" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+  <text x="634" y="238" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">内循环流式读 Kⱼ, Vⱼ</text>
+
+  <!-- Write O_i -->
+  <line x1="864" y1="256" x2="864" y2="213" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+  <rect x="812" y="224" width="104" height="20" rx="10" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="864" y="238" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">一次性写回 Oᵢ</text>
+
+  <!-- Right On-Chip SRAM Fused Kernel Band -->
+  <rect x="460" y="256" width="464" height="150" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+  <!-- Dark chip header -->
+  <path d="M 460 266 Q 460 256 470 256 L 914 256 Q 924 256 924 266 L 924 281 L 460 281 Z" fill="#0d1d1a"/>
+  <text x="472" y="273" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#effff9">片上 SRAM（Shared Memory + 寄存器 · 带宽高出一个数量级）</text>
+
+  <!-- Step 1: Local Score -->
+  <rect x="470" y="288" width="116" height="76" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="528" y="307" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">1. 局部块得分</text>
+  <text x="528" y="330" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#13201d">s = QᵢKⱼᵀ/√d</text>
+  <text x="528" y="352" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">因果块可直接跳过</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="586" y1="326" x2="600" y2="326" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+
+  <!-- Step 2: Online Softmax -->
+  <rect x="603" y="288" width="194" height="76" rx="8" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+  <text x="700" y="306" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#365314">2. 在线 Softmax 增量更新</text>
+  <text x="700" y="324" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#13201d">m' = max(m, m_b)</text>
+  <text x="700" y="341" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#13201d">ℓ' = e^(m-m')ℓ + sum(p)</text>
+  <text x="700" y="358" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#13201d">õ' = e^(m-m')õ + p·Vⱼ</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="797" y1="326" x2="811" y2="326" stroke="#0f766e" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+
+  <!-- Step 3: Final Normalize -->
+  <rect x="814" y="288" width="100" height="76" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="864" y="308" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">3. 最终归一</text>
+  <text x="864" y="333" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#13201d">Oᵢ = õ / ℓ</text>
+  <text x="864" y="354" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">遍历完输出</text>
+
+  <!-- Loop-back indicator for K_j, V_j -->
+  <path d="M 790 364 L 790 388 L 528 388 L 528 368" fill="none" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-teal)"/>
+  <rect x="544" y="377" width="234" height="22" rx="11" fill="#ffffff" stroke="#0f766e" stroke-width="1"/>
+  <text x="661" y="392" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">内循环遍历 Kⱼ, Vⱼ：m, ℓ, õ 驻留片上</text>
+
+  <!-- Right Footer Callout -->
+  <rect x="460" y="416" width="464" height="48" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+  <text x="472" y="435" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#0b5d57">额外显存：O(N)  ·  HBM 访存：Θ(N² d² M⁻¹)</text>
+  <text x="472" y="454" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#13201d">S/P 片上即算即弃，数学输出与标准注意力严格恒等（算术复杂度仍为 O(N²d)）</text>
+
+  <!-- ==================== BOTTOM SUMMARY STRIP ==================== -->
+  <rect x="24" y="486" width="912" height="38" rx="8" fill="#ffffff" stroke="#dbe5e1" stroke-width="1.2"/>
+
+  <rect x="36" y="495" width="64" height="20" rx="10" fill="#d6f1eb"/>
+  <text x="68" y="509" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">精确恒等</text>
+  <text x="108" y="509" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">按公共基准 m' 重缩放，非近似算法</text>
+
+  <rect x="322" y="495" width="64" height="20" rx="10" fill="#e0e7ff"/>
+  <text x="354" y="509" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#312e81">反向重算</text>
+  <text x="394" y="509" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">前向仅存 O 与行统计量，反向按块重算</text>
+
+  <rect x="636" y="495" width="64" height="20" rx="10" fill="#ecfccb"/>
+  <text x="668" y="509" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#365314">循环顺序</text>
+  <text x="708" y="509" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">Q 块外循环（FA-2），Oᵢ 只写回一次</text>
+</svg>

@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 556" width="960" height="556" role="img" aria-labelledby="dualpath-title dualpath-desc">
+  <title id="dualpath-title">DualPath 双路径 KV Cache 加载与空闲 Decode 存储网卡借道架构</title>
+  <desc id="dualpath-desc">上部展示传统单路径架构中外部存储 3FS 仅经由 Prefill 节点存储网卡 SNIC 读取导致 100% 拥塞、Decode 存储网卡长期空转；下部展示 DualPath 同时启用 Path A（PE 直读）与 Path B（借道空闲 DE SNIC 读入 DE DRAM Buffer，再经高带宽东西向 CNIC RDMA 逐层流式拉取至 PE HBM，且仅回传不到 2% 的新增 miss KV），把集群全部 P+D 张存储网卡带宽池化聚合。</desc>
+
+  <defs>
+    <marker id="dp-arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+    <marker id="dp-arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0f766e"/>
+    </marker>
+    <marker id="dp-arrow-lime" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#65a30d"/>
+    </marker>
+    <marker id="dp-arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="dp-arrow-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="556" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="554" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <g font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+    <!-- Header -->
+    <text x="28" y="34" font-size="18" font-weight="700" fill="#13201d">DualPath 双路径 KV 加载：借道空闲 Decode 存储网卡，打破存储 I/O 墙</text>
+    <text x="28" y="55" font-size="12.5" fill="#576b66">多轮 Agent 98.7% 缓存命中下，聚合全集群 (P + D) 张存储网卡 SNIC，经东西向高带宽计算网 CNIC RDMA 逐层流式回传</text>
+    <line x1="24" y1="66" x2="936" y2="66" stroke="#dbe5e1" stroke-width="1"/>
+
+    <!-- ==================== TOP TIER: Single-Path Baseline ==================== -->
+    <rect x="24" y="77" width="912" height="168" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.3"/>
+    <rect x="38" y="87" width="494" height="26" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="50" y="104" font-size="12" font-weight="700" fill="#92400e">A. 传统单路径加载（Single-Path）：仅 PE 存储网卡满载拥塞，DE 存储网卡闲置空转</text>
+
+    <rect x="708" y="87" width="214" height="26" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+    <text x="815" y="104" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">聚合存储读带宽 = P·sB（受限）</text>
+
+    <!-- Shared Storage Box (Top) -->
+    <rect x="38" y="126" width="136" height="104" rx="10" fill="#f8fbfa"/>
+    <path d="M 38 136 Q 38 126 48 126 L 164 126 Q 174 126 174 136 L 174 152 L 38 152 Z" fill="#0d1d1a"/>
+    <rect x="38" y="126" width="136" height="104" rx="10" fill="none" stroke="#0f766e" stroke-width="1.3"/>
+    <text x="106" y="143" text-anchor="middle" font-size="11.5" font-weight="700" fill="#effff9">外部共享存储 3FS</text>
+    <text x="106" y="175" text-anchor="middle" font-size="11" font-weight="600" fill="#13201d">全闪分布式存储</text>
+    <text x="106" y="194" text-anchor="middle" font-size="11" fill="#49615b">98.7% 历史命中</text>
+    <text x="106" y="213" text-anchor="middle" font-size="11" fill="#49615b">KV Cache 落盘</text>
+
+    <!-- Storage -> PE SNIC (Red Bottleneck) -->
+    <path d="M 174 150 L 216 150" fill="none" stroke="#dc2626" stroke-width="2.6" marker-end="url(#dp-arrow-red)"/>
+    <rect x="220" y="126" width="142" height="48" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.7"/>
+    <text x="291" y="146" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">PE SNIC（1×400G）</text>
+    <text x="291" y="164" text-anchor="middle" font-size="11" font-weight="700" fill="#dc2626">100% 满载拥塞!</text>
+
+    <!-- Storage -> DE SNIC (Idle Dashed) -->
+    <path d="M 174 206 L 216 206" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#dp-arrow-gray)"/>
+    <rect x="220" y="182" width="142" height="48" rx="8" fill="#f8fbfa" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <text x="291" y="202" text-anchor="middle" font-size="11.5" font-weight="600" fill="#64748b">DE SNIC（1×400G）</text>
+    <text x="291" y="220" text-anchor="middle" font-size="11" fill="#64748b">几乎完全闲置（Idle）</text>
+
+    <!-- PE SNIC -> PE Node -->
+    <path d="M 362 150 L 402 150" fill="none" stroke="#dc2626" stroke-width="2.4" marker-end="url(#dp-arrow-red)"/>
+    <rect x="406" y="126" width="206" height="48" rx="8" fill="#ffffff" stroke="#d97706" stroke-width="1.4"/>
+    <text x="509" y="145" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Prefill 节点（PE DRAM → HBM）</text>
+    <text x="509" y="164" text-anchor="middle" font-size="11" fill="#92400e">8 张 GPU 算力空等磁盘读取</text>
+
+    <!-- Idle note on DE SNIC lane (stops cleanly at pill, no dangling right stub) -->
+    <path d="M 362 206 L 424 206" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <rect x="424" y="194" width="166" height="24" rx="6" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="507" y="210" text-anchor="middle" font-size="11" fill="#64748b">× Decode 读盘通路未启用</text>
+
+    <!-- PE Node -> DE Node via CNIC RDMA (cleanly connects to DE Node left edge at x=752!) -->
+    <path d="M 612 150 C 680 150, 686 206, 748 206" fill="none" stroke="#4f46e5" stroke-width="2.2" marker-end="url(#dp-arrow-indigo)"/>
+    <rect x="626" y="156" width="114" height="39" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+    <text x="683" y="172" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">CNIC RDMA</text>
+    <text x="683" y="189" text-anchor="middle" font-size="11" fill="#312e81">搬全部命中+新增</text>
+
+    <!-- DE Node (Top) -->
+    <rect x="752" y="182" width="170" height="48" rx="8" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="837" y="201" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Decode 节点（DE）</text>
+    <text x="837" y="220" text-anchor="middle" font-size="11" fill="#49615b">DE DRAM → HBM 解码</text>
+
+    <!-- ==================== BOTTOM TIER: DualPath Architecture ==================== -->
+    <rect x="24" y="257" width="912" height="238" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.6"/>
+    <rect x="38" y="267" width="546" height="26" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="50" y="284" font-size="12" font-weight="700" fill="#0b5d57">B. DualPath 双路径加载：跑满全部 (P + D) 存储网卡 + 东西向 CNIC RDMA 逐层流式回传</text>
+
+    <rect x="658" y="267" width="264" height="26" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+    <text x="790" y="284" text-anchor="middle" font-size="11.5" font-weight="700" fill="#365314">聚合读带宽 = (P+D)·sB（例 2P4D 达 3×）</text>
+
+    <!-- Shared Storage Box (Bottom) -->
+    <rect x="38" y="308" width="136" height="174" rx="10" fill="#f8fbfa"/>
+    <path d="M 38 318 Q 38 308 48 308 L 164 308 Q 174 308 174 318 L 174 334 L 38 334 Z" fill="#0d1d1a"/>
+    <rect x="38" y="308" width="136" height="174" rx="10" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="106" y="325" text-anchor="middle" font-size="11.5" font-weight="700" fill="#effff9">外部共享存储 3FS</text>
+    <text x="106" y="362" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">全局调度动态选路</text>
+    <text x="106" y="383" text-anchor="middle" font-size="11" fill="#49615b">对比 PE / DE 节点</text>
+    <text x="106" y="402" text-anchor="middle" font-size="11" fill="#49615b">磁盘读队列 read_q</text>
+    <rect x="48" y="420" width="116" height="46" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+    <text x="106" y="438" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">谁短队列谁读盘</text>
+    <text x="106" y="456" text-anchor="middle" font-size="11" fill="#0b5d57">Full → Layer Block</text>
+
+    <!-- Path A: Storage -> PE SNIC -> PE Node -->
+    <path d="M 174 336 L 216 336" fill="none" stroke="#0f766e" stroke-width="2.4" marker-end="url(#dp-arrow-teal)"/>
+    <rect x="220" y="308" width="142" height="56" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="291" y="330" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">路径 A · PE SNIC</text>
+    <text x="291" y="350" text-anchor="middle" font-size="11" fill="#0b5d57">PE 直读（1×400G）</text>
+    <path d="M 362 336 L 398 336" fill="none" stroke="#0f766e" stroke-width="2.4" marker-end="url(#dp-arrow-teal)"/>
+
+    <!-- Path B: Storage -> DE SNIC (Highlighted Lime) -> DE Node -->
+    <path d="M 174 454 L 216 454" fill="none" stroke="#65a30d" stroke-width="2.6" marker-end="url(#dp-arrow-lime)"/>
+    <rect x="220" y="426" width="142" height="56" rx="8" fill="#ecfccb" stroke="#65a30d" stroke-width="1.7"/>
+    <text x="291" y="448" text-anchor="middle" font-size="11.5" font-weight="700" fill="#365314">路径 B · DE SNIC</text>
+    <text x="291" y="468" text-anchor="middle" font-size="11" font-weight="600" fill="#365314">唤醒空闲网卡借道!</text>
+    <path d="M 362 454 L 398 454" fill="none" stroke="#65a30d" stroke-width="2.6" marker-end="url(#dp-arrow-lime)"/>
+
+    <!-- PE Node Container (Top Right inside DualPath: y=302..367) -->
+    <rect x="402" y="302" width="520" height="65" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="414" y="317" font-size="11" font-weight="700" fill="#0b5d57">Prefill 节点（PE · 每节点 8 GPU + 8×400G CNIC）</text>
+
+    <rect x="414" y="328" width="136" height="31" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.1"/>
+    <text x="482" y="348" text-anchor="middle" font-size="11" font-weight="600" fill="#13201d">PE DRAM Buffer</text>
+
+    <path d="M 550 344 L 594 344" fill="none" stroke="#0f766e" stroke-width="1.8" marker-end="url(#dp-arrow-teal)"/>
+    <text x="572" y="338" text-anchor="middle" font-size="11" fill="#0b5d57">逐层</text>
+
+    <rect x="598" y="328" width="194" height="31" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="695" y="348" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">PE HBM（算 &lt;2% 新增 Token）</text>
+
+    <rect x="802" y="328" width="108" height="31" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+    <text x="856" y="348" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">CNIC 硬件 QoS</text>
+
+    <!-- DE Node Container (Bottom Right inside DualPath: y=420..486) -->
+    <rect x="402" y="420" width="520" height="66" rx="10" fill="#f8fbfa" stroke="#0f766e" stroke-width="1.4"/>
+    <!-- Split DE Node title cleanly around arrows at x=616 & x=644 so ZERO arrow crosses text! -->
+    <text x="414" y="435" font-size="11" font-weight="700" fill="#0b5d57">Decode 节点（DE · 8 GPU）</text>
+    <text x="668" y="435" font-size="11" fill="#576b66">每节点 8×400G CNIC + 1×400G SNIC</text>
+
+    <rect x="414" y="447" width="248" height="31" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="538" y="467" text-anchor="middle" font-size="11" font-weight="700" fill="#365314">DE DRAM Buffer（接 Path B + 拼合新增）</text>
+
+    <path d="M 662 463 L 734 463" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#dp-arrow-teal)"/>
+    <text x="698" y="456" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">整批 H2D</text>
+
+    <rect x="738" y="447" width="172" height="31" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="824" y="467" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">DE HBM（释放 Buffer 解码）</text>
+
+    <!-- East-West CNIC RDMA Vertical Bridge between DE & PE (open channel y=367..420, h=53) -->
+    <!-- Up Arrow: Path B layerwise pull from DE DRAM Buffer -> PE HBM -->
+    <path d="M 616 447 L 616 363" fill="none" stroke="#4f46e5" stroke-width="2.6" marker-end="url(#dp-arrow-indigo)"/>
+    <rect x="404" y="374" width="202" height="40" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="505" y="390" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">Path B ↑ CNIC RDMA 逐层拉取</text>
+    <text x="505" y="408" text-anchor="middle" font-size="11" fill="#312e81">98.7% 命中 Layer Block 与计算重叠</text>
+
+    <!-- Down Arrow: Writeback miss KV (Path B <2% only) from PE HBM -> DE DRAM Buffer -->
+    <path d="M 644 359 L 644 443" fill="none" stroke="#0f766e" stroke-width="2.2" marker-end="url(#dp-arrow-teal)"/>
+    <rect x="656" y="374" width="266" height="40" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="789" y="390" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">↓ CNIC RDMA 回传至 DE Buffer 原地拼合</text>
+    <text x="789" y="408" text-anchor="middle" font-size="11" fill="#49615b">Path B 仅传 &lt;2% 新增 miss KV（省去重复搬运）</text>
+
+    <!-- ==================== FOOTER THEOREM & QOS BAR ==================== -->
+    <rect x="24" y="503" width="464" height="43" rx="9" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="38" y="521" font-size="11.5" font-weight="700" fill="#0b5d57">无瓶颈 P/D 节点配比定理（8 卡 Hopper：g=8, s=1）</text>
+    <text x="38" y="538" font-size="11" fill="#13201d" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">1/7 ≤ P/D ≤ 7/2 · 2P4D 聚合 300 GB/s（单路径仅 100 GB/s）</text>
+
+    <rect x="498" y="503" width="438" height="43" rx="9" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="512" y="521" font-size="11.5" font-weight="700" fill="#312e81">CNIC-Centric 流量隔离（含本机 H2D/D2H 绕道 CNIC）</text>
+    <text x="512" y="538" font-size="11" fill="#312e81">集合通信高优 VL (99%) · KV 搬运低优 VL (1%) · TPOT 零退化</text>
+  </g>
+</svg>

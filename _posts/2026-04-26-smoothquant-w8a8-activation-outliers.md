@@ -158,6 +158,10 @@ $$
 
 上述解析式默认统计值严格为正。在实际工程中，针对全零或极小通道，固定版本官方实现会对权重统计值及最终平滑因子施加 $$10^{-5}$$ 下限截断（clamp）以防除零；这些防护分支在零通道附近会偏离理想正值公式，不能混为一谈。[固定版本 smooth.py](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/smooth.py)
 
+![SmoothQuant 等价通道缩放迁移激活异常值至权重示意图](/assets/images/diagrams/smoothquant-outlier-migration.svg){: width="960" height="520" loading="lazy" decoding="async"}
+
+> **图注**：从左到右对照 SmoothQuant 平滑前后的输入通道幅值分布。通过在激活与权重之间沿归约维 $$K$$ 插入互逆对角阵 $$S^{-1}S=I$$（$$s_j=a_j^\alpha / b_j^{1-\alpha}$$），异常激活通道被压低（如 $$64\div 8=8$$），对应静态权重通道按同倍率放大（$$1\times 8=8$$），使浮点乘积严格等价且两侧分布同时适配 W8A8；下方展示了文中两通道算例在直接 per-tensor INT8 下的误差（$$2.0472$$）如何经平滑精确恢复为 $$2.0000$$。
+
 下面用纯 Python 标准库复算两通道算例与 $$\alpha$$ 端点性质。其中 `smoothing_factor` 遵循官方的 clamp 顺序，但运行在 Python 64 位浮点上（官方代码会将统计与因子转换到 FP16/BF16 等权重 dtype，因此生产落地时还需针对目标 dtype 检查乘除是否溢出或下溢）。`qdq_int8` 在浮点域模拟对称量化再反量化（全零向量按本文约定取 scale 1），用于透明核验数值关系。
 
 <!-- example: smoothquant-two-channel-int8 -->

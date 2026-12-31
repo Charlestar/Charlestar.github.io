@@ -206,6 +206,10 @@ Megatron-LM 原论文把这对前反向完全对称的通信边界抽象为一�
 | $$f$$ | Column Parallel 输入边界 | 恒等映射（Identity，无通信） | AllReduce Sum（合并局部输入梯度） |
 | $$g$$ | Row Parallel 输出边界 | AllReduce Sum（合并局部输出） | 恒等映射（Identity，无通信） |
 
+![Megatron-LM 两卡 Tensor Parallel MLP 架构与 f、g 共轭算子数据流](/assets/images/diagrams/megatron-tensor-parallel-mlp.svg){: width="960" height="520" loading="lazy" decoding="async"}
+
+> **图注**：两卡（$$p=2$$）Megatron-LM Tensor Parallel MLP 结构。第一层按列切分 $$A=[A_1, A_2]$$ 使中间特征 $$H_r$$ 在各卡独立完整，非线性激活 $$\phi$$（GeLU/SwiGLU）无需跨卡同步；第二层按行切分 $$B=[B_1; B_2]$$ 得到部分和 $$Y_r$$，在前向出口由共轭算子 $$g$$ 做 1 次 AllReduce 合并；反向时 $$g$$ 为恒等映射，仅在入口 $$f$$ 做 1 次 AllReduce 归约输入梯度 $$\partial L/\partial X$$。
+
 两者的前向与反向互为镜像：
 
 ```text

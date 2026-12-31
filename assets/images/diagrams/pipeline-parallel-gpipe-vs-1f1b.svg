@@ -1,0 +1,316 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 552" width="960" height="552" role="img" aria-label="4 阶段流水线并行调度时间轴对比图：上方为 GPipe 全前向后全反向调度，下方为同步 1F1B 预热、稳态交替与排空调度，对比气泡率与各阶段峰值在途激活数">
+  <title>4-Stage 流水线调度对比：GPipe 与同步 1F1B 时间轴</title>
+  <desc>相同参数（p = 4 Stages, m = 6 Micro-batches, t_F = 1, t_B = 2）下气泡率完全一致，1F1B 将峰值激活压至 ≤ p 份</desc>
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="960" height="552" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="550" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+  <text x="28" y="34" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">4-Stage 流水线调度对比：GPipe 与同步 1F1B 时间轴</text>
+  <text x="28" y="54" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">相同参数（p = 4 Stages, m = 6 Micro-batches, t_F = 1, t_B = 2）下气泡率完全一致，1F1B 将峰值激活压至 ≤ p 份</text>
+  <rect x="772" y="18" width="160" height="28" rx="8" fill="#0d1d1a"/>
+  <text x="852.0" y="36" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#effff9">总拍 27 · 气泡 33.3%</text>
+  <line x1="28" y1="68" x2="932" y2="68" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="28" y="79" width="18" height="14" rx="3" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="52" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">Fᵢ 前向 Forward (t_F = 1)</text>
+  <rect x="218" y="79" width="24" height="14" rx="3" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="248" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">Bᵢ 反向 Backward (t_B = 2)</text>
+  <rect x="424" y="79" width="18" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="448" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">Pipeline Bubble (空闲气泡)</text>
+  <line x1="636" y1="79" x2="636" y2="93" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3,2"/>
+  <text x="644" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#0b5d57">t = 27 排空并统一更新参数 (Flush)</text>
+  <rect x="28" y="104" width="904" height="172" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <text x="42" y="125" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#13201d">GPipe 调度（全 Forward 后全 Backward）</text>
+  <rect x="716" y="110" width="204" height="20" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="818" y="124" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">每 Stage 峰值激活 = m = 6 份</text>
+  <text x="54" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S0</text>
+  <rect x="80" y="138" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="353.0" y="153" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (9)</text>
+  <rect x="81" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="93.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="107" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="119.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="133" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="159" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="185" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="197.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="211" y="138.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="223.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="471" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="496.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="523" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="548.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="575" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="627" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="652.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="679" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="704.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="731" y="138.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="756.0" y="153" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="796" y="138" width="124" height="22" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="858" y="153" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">峰值 6 份 (m)</text>
+  <text x="54" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S1</text>
+  <rect x="80" y="166" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="340.0" y="181" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (6)</text>
+  <rect x="107" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="119.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="133" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="159" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="185" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="197.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="211" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="223.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="237" y="166.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="249.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="419" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="444.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="471" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="496.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="523" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="548.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="575" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="627" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="652.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="679" y="166.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="704.0" y="181" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="796" y="166" width="124" height="22" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="858" y="181" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">峰值 6 份 (m)</text>
+  <text x="54" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S2</text>
+  <rect x="80" y="194" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="730.0" y="209" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (4)</text>
+  <rect x="133" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="159" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="185" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="197.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="211" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="223.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="237" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="249.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="263" y="194.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="275.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="367" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="392.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="419" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="444.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="471" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="496.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="523" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="548.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="575" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="627" y="194.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="652.0" y="209" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="796" y="194" width="124" height="22" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="858" y="209" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">峰值 6 份 (m)</text>
+  <text x="54" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S3</text>
+  <rect x="80" y="222" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="704.0" y="237" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (6)</text>
+  <rect x="159" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="185" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="197.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="211" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="223.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="237" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="249.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="263" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="275.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="289" y="222.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="301.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="315" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="340.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="367" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="392.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="419" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="444.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="471" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="496.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="523" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="548.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="575" y="222.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="237" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="796" y="222" width="124" height="22" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+  <text x="858" y="237" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">峰值 6 份 (m)</text>
+  <line x1="782" y1="136" x2="782" y2="246" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <line x1="82" y1="260" x2="780" y2="260" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4,2" marker-start="url(#arr-coral)" marker-end="url(#arr-coral)"/>
+  <rect x="236" y="250" width="390" height="19" rx="4" fill="#ffffff"/>
+  <text x="431" y="264" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#991b1b">S0 的 F0 激活须存活完整 27 拍直至 B0 结束（全部 m 份同时驻留）</text>
+  <rect x="28" y="286" width="904" height="192" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="42" y="307" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#0b5d57">同步 1F1B 调度（Warmup → Steady 1F1B → Cooldown）</text>
+  <rect x="700" y="292" width="220" height="20" rx="10" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="810" y="306" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">峰值激活 = p−i ≤ 4 份（与 m 脱钩）</text>
+  <text x="54" y="330" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#576b66">S0 阶段</text>
+  <rect x="81" y="317" width="102" height="18" rx="4" fill="#eaf7f4" stroke="#0f766e" stroke-width="0.9"/>
+  <text x="132.0" y="330" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">Warmup (4F)</text>
+  <rect x="185" y="317" width="154" height="18" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="0.9"/>
+  <text x="262.0" y="330" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#92400e">等待首包 B0 返回</text>
+  <rect x="341" y="317" width="206" height="18" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="0.9"/>
+  <text x="444.0" y="330" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">Steady State (1F1B 交替)</text>
+  <rect x="549" y="317" width="232" height="18" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="0.9"/>
+  <text x="665.0" y="330" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#312e81">Cooldown (排空剩余 B)</text>
+  <text x="54" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S0</text>
+  <rect x="80" y="341" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="262.0" y="356" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (6)</text>
+  <rect x="81" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="93.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="107" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="119.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="133" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="159" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="341" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="366.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="393" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="405.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="419" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="444.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="471" y="341.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="483.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="497" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="522.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="575" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="653" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="678.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="731" y="341.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="756.0" y="356" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="796" y="341" width="124" height="22" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="858" y="356" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">峰值 4 份 (p)</text>
+  <text x="54" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S1</text>
+  <rect x="80" y="369" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="236.0" y="384" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (4)</text>
+  <rect x="107" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="119.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="133" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="159" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="289" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="314.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="341" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="353.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="367" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="392.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="419" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="431.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="445" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="470.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="497" y="369.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="509.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="523" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="548.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="601" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="626.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="679" y="369.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="704.0" y="384" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="796" y="369" width="124" height="22" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="858" y="384" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">峰值 3 份 (p−1)</text>
+  <text x="54" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S2</text>
+  <rect x="80" y="397" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="730.0" y="412" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (4)</text>
+  <rect x="133" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="145.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="159" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="237" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="262.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="289" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="301.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="315" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="340.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="367" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="379.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="393" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="418.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="445" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="457.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="471" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="496.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="523" y="397.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="535.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="549" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="574.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="627" y="397.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="652.0" y="412" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="796" y="397" width="124" height="22" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="858" y="412" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">峰值 2 份 (p−2)</text>
+  <text x="54" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">S3</text>
+  <rect x="80" y="425" width="702" height="22" rx="4" fill="#fef9e7" stroke="#eab308" stroke-width="0.8" stroke-dasharray="3,2"/>
+  <text x="704.0" y="440" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#b45309">Bubble (6)</text>
+  <rect x="159" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="171.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F0</text>
+  <rect x="185" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="210.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B0</text>
+  <rect x="237" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="249.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F1</text>
+  <rect x="263" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="288.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B1</text>
+  <rect x="315" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="327.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F2</text>
+  <rect x="341" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="366.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B2</text>
+  <rect x="393" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="405.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F3</text>
+  <rect x="419" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="444.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B3</text>
+  <rect x="471" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="483.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F4</text>
+  <rect x="497" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="522.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B4</text>
+  <rect x="549" y="425.5" width="24" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="561.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">F5</text>
+  <rect x="575" y="425.5" width="50" height="21" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="600.0" y="440" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">B5</text>
+  <rect x="796" y="425" width="124" height="22" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="858" y="440" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#365314">峰值 1 份 (p−3)</text>
+  <line x1="782" y1="339" x2="782" y2="452" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <line x1="80" y1="454" x2="782" y2="454" stroke="#c7d6d1" stroke-width="1"/>
+  <line x1="80" y1="454" x2="80" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="80" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">t=0</text>
+  <line x1="158" y1="454" x2="158" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="158" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">3</text>
+  <line x1="236" y1="454" x2="236" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="236" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">6</text>
+  <line x1="314" y1="454" x2="314" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="314" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">9</text>
+  <line x1="392" y1="454" x2="392" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="392" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">12</text>
+  <line x1="470" y1="454" x2="470" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="470" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">15</text>
+  <line x1="548" y1="454" x2="548" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="548" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">18</text>
+  <line x1="626" y1="454" x2="626" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="626" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">21</text>
+  <line x1="704" y1="454" x2="704" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="704" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">24</text>
+  <line x1="782" y1="454" x2="782" y2="459" stroke="#49615b" stroke-width="1"/>
+  <text x="782" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">27</text>
+  <text x="858" y="471" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#0b5d57">optimizer.step()</text>
+  <rect x="28" y="488" width="444" height="50" rx="8" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="42" y="508" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#13201d">气泡占比完全一致：f_bubble = (p−1)/(m+p−1) = 9/27 = 33.3%</text>
+  <text x="42" y="527" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#576b66">有效计算 18 拍 + 气泡 9 拍 = 27 拍；压低气泡需增大 m 或 Interleaved 1F1B</text>
+  <rect x="488" y="488" width="444" height="50" rx="8" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+  <text x="502" y="508" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#365314">激活显存与 m 脱钩：GPipe 峰值 O(m) → 1F1B 峰值 O(p)</text>
+  <text x="502" y="527" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#365314">如扩至 m = 32 压低气泡，S0 激活仍封顶 4 份（GPipe 暴涨至 32 份）</text>
+</svg>

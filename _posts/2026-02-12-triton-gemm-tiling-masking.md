@@ -143,6 +143,10 @@ $$
 - **读 $$B$$**：同时检查 `rk < K` 与 `rn < N`，越界位置填零（`other=0.0`）。
 - **写 $$C$$**：检查 `rm < M` 与 `rn < N`，只写回合法输出位置。
 
+![Triton 分块 GEMM 输出网格、K 维滑动累加与尾块三轴 Mask 示意图](/assets/images/diagrams/triton-gemm-tiling-masking.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：以文中 $$M=130, N=70, K=65$$ 与分块 $$B_M=64, B_N=32, B_K=32$$ 为例，展示 $$3\times 3$$ 输出网格中右下角尾块 program（$$p_m=2, p_n=2$$）的执行机制：它沿 $$K$$ 维循环 3 轮加载 $$A_q, B_q$$ 并累加进片上 FP32 累加器 `acc`，读取越界位置通过 `tl.load` 显式 mask 在片上寄存器补零（`other=0.0`），最终 `tl.store` 仅写回左上角 $$2\times 6=12$$ 个合法输出元素。
+
 有两点很容易踩坑：
 
 1. **只保护写回不够，且不能用 `tl.where` 替代加载掩码**。如果不在 `tl.load` 上加 mask，越界读本身就可能触发非法显存访问，或者把脏数据（如 `NaN`）带进合法输出的 $$K$$ 维累加里。也不能把加载写成 `tl.where(mask, tl.load(ptr), 0)` 指望短路求值——Triton v3.1.0 的 [`where` 接口](https://github.com/triton-lang/triton/blob/v3.1.0/python/triton/language/core.py)明确会对两个分支都求值，越界访存依然会发生。安全保护必须交给 `tl.load` 自身的 `mask` 参数。

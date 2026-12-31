@@ -105,6 +105,10 @@ rank 3 receives: e6:[t0,t5]  e7:[t1,t4]
 
 每个 rank 对本地 experts 运行 grouped GEMM。计算结果随后沿相反方向回到原 token 所在 rank，再用 router 权重合并两份输出。
 
+![Expert Parallel（EP）数据流：4 个 Rank、8 个 Experts 与 Top-2 路由的两次 All-to-All 跨卡交换](/assets/images/diagrams/moe-expert-parallel-dispatch-combine.svg){: width="960" height="545" loading="lazy" decoding="async"}
+
+> **图注**：沿左向右对应 MoE 层的完整数据路径：各 Rank 先经 Router 选出 Top-2 专家并完成 count/permute，通过 **All-to-All #1（Dispatch）** 将 assignment 派发到目标 owner 执行本地 Grouped GEMM，再通过 **All-to-All #2（Combine）** 依据共享 handle 沿原 token index 回传并加权求和。图中以高亮追踪 `t0`（本地命中 `e1`，跨卡发往 Rank 3 的 `e6` 后再回传 Rank 0）为例，直观展示单个 token 为什么必须两次穿过 GPU 互联网络。
+
 ## Dispatch 前为什么必须 count 和 permute
 
 router 的输出通常是形如 `[num_tokens, top_k]` 的 expert id 和权重。网络传输希望发往同一 destination 的数据连续，因此要先把散乱 assignment 变成分段布局。

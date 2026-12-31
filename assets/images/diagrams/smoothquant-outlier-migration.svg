@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-label="SmoothQuant 激活异常值向权重迁移的等价通道缩放示意图">
+  <title>SmoothQuant：通过等价通道缩放将激活异常值迁移到权重</title>
+  <desc>对比 SmoothQuant 平滑前后激活 X 与权重 W 在输入通道维 K 上的幅值分布，展示数学等价变换 (X·S^-1)(S·W) 与文中两通道 INT8 量化重建数值对比。</desc>
+  <defs>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="520" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">SmoothQuant：通过等价通道缩放将激活异常值迁移到权重</text>
+  <text x="28" y="60" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">沿输入通道 / 归约维 K 插入互逆对角阵 S⁻¹S = I，将激活侧“尖刺”平滑分摊给静态权重，浮点结果严格等价</text>
+  <line x1="28" y1="74" x2="932" y2="74" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- ==================== LEFT COLUMN: BEFORE SMOOTHING (x=28..338, w=310) ==================== -->
+  <rect x="28" y="88" width="310" height="304" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="28" y="88" width="310" height="30" rx="12" fill="#fee2e2"/>
+  <rect x="28" y="106" width="310" height="12" fill="#fee2e2"/>
+  <line x1="28" y1="118" x2="338" y2="118" stroke="#fca5a5" stroke-width="1"/>
+  <text x="183" y="108" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#991b1b">平滑前：激活异常通道主导量化尺子</text>
+
+  <!-- Subplot 1: Activation X (Before) -->
+  <text x="44" y="135" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">激活 X（M × K，各通道 max|X_j|）</text>
+  <line x1="46" y1="162" x2="322" y2="162" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="322" y="157" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#dc2626">per-tensor scale 被尖刺拉宽</text>
+
+  <!-- X axis baseline y=226; 8 bars pitch=32, w=20, x=58,90,122,154,186,218,250,282 -->
+  <line x1="46" y1="226" x2="322" y2="226" stroke="#94a8a2" stroke-width="1.2"/>
+  <rect x="58" y="216" width="20" height="10" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="90" y="214" width="20" height="12" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <!-- Outlier channel j=3 -->
+  <rect x="122" y="162" width="20" height="64" rx="2" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="132" y="157" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#dc2626">64</text>
+  <rect x="154" y="217" width="20" height="9" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="186" y="215" width="20" height="11" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <!-- Outlier channel j=6 -->
+  <rect x="218" y="178" width="20" height="48" rx="2" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="228" y="174" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#dc2626">36</text>
+  <rect x="250" y="218" width="20" height="8" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="282" y="214" width="20" height="12" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+
+  <text x="183" y="244" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">绝大多数普通值（~1–2）被挤进极少 INT8 格点</text>
+
+  <line x1="44" y1="254" x2="322" y2="254" stroke="#e4ece9" stroke-width="1"/>
+
+  <!-- Subplot 2: Weight W (Before) -->
+  <text x="44" y="274" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">权重 W（K × N，各输入通道 max|W_j|）</text>
+  <line x1="46" y1="346" x2="322" y2="346" stroke="#94a8a2" stroke-width="1.2"/>
+  <rect x="58" y="332" width="20" height="14" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="90" y="330" width="20" height="16" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="122" y="334" width="20" height="12" rx="2" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="132" y="328" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">1</text>
+  <rect x="154" y="331" width="20" height="15" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="186" y="329" width="20" height="17" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="218" y="334" width="20" height="12" rx="2" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+  <text x="228" y="328" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">1</text>
+  <rect x="250" y="333" width="20" height="13" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="282" y="331" width="20" height="15" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+
+  <text x="68" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">1</text>
+  <text x="100" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">2</text>
+  <text x="132" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#dc2626">3</text>
+  <text x="164" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">4</text>
+  <text x="196" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">5</text>
+  <text x="228" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#dc2626">6</text>
+  <text x="260" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">7</text>
+  <text x="292" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">8</text>
+  <text x="183" y="381" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">静态权重原本平坦，输入通道维 K 仍有充足余量</text>
+
+  <!-- Connecting Arrows: Left -> Center -->
+  <line x1="338" y1="190" x2="355" y2="190" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)"/>
+  <line x1="338" y1="316" x2="355" y2="316" stroke="#4f46e5" stroke-width="2" marker-end="url(#arr-indigo)"/>
+
+  <!-- ==================== CENTER COLUMN: EQUIVALENT TRANSFORM (x=358..602, w=244) ==================== -->
+  <rect x="358" y="88" width="244" height="304" rx="12" fill="#ffffff" stroke="#4f46e5" stroke-width="1.4"/>
+  <rect x="358" y="88" width="244" height="30" rx="12" fill="#0d1d1a"/>
+  <rect x="358" y="106" width="244" height="12" fill="#0d1d1a"/>
+  <text x="480" y="108" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#effff9">数学等价通道缩放</text>
+
+  <!-- Core Matrix Identity Box -->
+  <rect x="372" y="128" width="216" height="64" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="480" y="147" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#13201d">Y = X W</text>
+  <text x="480" y="165" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#312e81">= (X · S⁻¹)(S · W)</text>
+  <text x="480" y="183" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#0b5d57">= X' · W'</text>
+
+  <!-- Smoothing Factor Formula (Generous 216px width) -->
+  <rect x="372" y="201" width="216" height="60" rx="8" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="480" y="218" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#49615b">S = diag(s₁, …, s_K)</text>
+  <text x="480" y="236" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">s_j = a_j^α / b_j^(1−α)</text>
+  <text x="480" y="253" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#4f46e5">α=0.5: a'_j = b'_j = √(a_j·b_j)</text>
+
+  <!-- Two Channel Migration Pills -->
+  <rect x="372" y="270" width="216" height="28" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+  <text x="480" y="288" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">X'_j = X_j / s_j（如 64 ÷ 8 = 8）</text>
+
+  <rect x="372" y="305" width="216" height="28" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="480" y="323" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#312e81">W'_j = s_j · W_j（如 1 × 8 = 8）</text>
+
+  <!-- Offline Folding Box -->
+  <rect x="372" y="341" width="216" height="41" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="480" y="357" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#365314">离线折叠进前序 Norm（γ⊘s, β⊘s）</text>
+  <text x="480" y="374" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#365314">与权重 W，推理期零额外算子</text>
+
+  <!-- Connecting Arrows: Center -> Right -->
+  <line x1="602" y1="190" x2="619" y2="190" stroke="#0f766e" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <line x1="602" y1="316" x2="619" y2="316" stroke="#0f766e" stroke-width="2" marker-end="url(#arr-teal)"/>
+
+  <!-- ==================== RIGHT COLUMN: AFTER SMOOTHING (x=622..932, w=310) ==================== -->
+  <rect x="622" y="88" width="310" height="304" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="622" y="88" width="310" height="30" rx="12" fill="#eaf7f4"/>
+  <rect x="622" y="106" width="310" height="12" fill="#eaf7f4"/>
+  <line x1="622" y1="118" x2="932" y2="118" stroke="#b9e2d9" stroke-width="1"/>
+  <text x="777" y="108" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#0b5d57">平滑后：两侧幅值均衡，适合 W8A8</text>
+
+  <!-- Subplot 3: Activation X' (After) -->
+  <text x="638" y="135" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">平滑激活 X' = X S⁻¹</text>
+
+  <!-- Ghost dashed outline of old spikes j=3 (x=714), j=6 (x=810) + downward compression arrows -->
+  <rect x="714" y="162" width="20" height="64" rx="2" fill="none" stroke="#fca5a5" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <line x1="724" y1="166" x2="724" y2="189" stroke="#dc2626" stroke-width="1.3" marker-end="url(#arr-coral)"/>
+  <text x="740" y="179" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#dc2626">÷8</text>
+
+  <rect x="810" y="178" width="20" height="48" rx="2" fill="none" stroke="#fca5a5" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <line x1="820" y1="181" x2="820" y2="195" stroke="#dc2626" stroke-width="1.3" marker-end="url(#arr-coral)"/>
+
+  <!-- Tighter teal quant scale ceiling (Label cleanly right of j=6 ghost box x=830) -->
+  <line x1="638" y1="196" x2="918" y2="196" stroke="#0f766e" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="918" y="190" text-anchor="end" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">步长大幅收窄</text>
+
+  <!-- X' bars baseline y=226; 8 bars pitch=32, w=20, x=650,682,714,746,778,810,842,874 -->
+  <line x1="638" y1="226" x2="918" y2="226" stroke="#94a8a2" stroke-width="1.2"/>
+  <rect x="650" y="216" width="20" height="10" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="682" y="214" width="20" height="12" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="714" y="196" width="20" height="30" rx="2" fill="#ecfccb" stroke="#65a30d" stroke-width="1.6"/>
+  <text x="724" y="215" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">8</text>
+  <rect x="746" y="217" width="20" height="9" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="778" y="215" width="20" height="11" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="810" y="202" width="20" height="24" rx="2" fill="#ecfccb" stroke="#65a30d" stroke-width="1.6"/>
+  <text x="820" y="218" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#365314">6</text>
+  <rect x="842" y="218" width="20" height="8" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="874" y="214" width="20" height="12" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+
+  <text x="777" y="244" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#0b5d57">异常通道被压平，在线 per-tensor / per-token 精度跃升</text>
+
+  <line x1="638" y1="254" x2="918" y2="254" stroke="#e4ece9" stroke-width="1"/>
+
+  <!-- Subplot 4: Weight W' (After) -->
+  <text x="638" y="274" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">平滑权重 W' = S W</text>
+  <line x1="638" y1="346" x2="918" y2="346" stroke="#94a8a2" stroke-width="1.2"/>
+  <rect x="650" y="332" width="20" height="14" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="682" y="330" width="20" height="16" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="714" y="314" width="20" height="32" rx="2" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="724" y="308" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">8</text>
+  <text x="740" y="308" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#4f46e5">×8</text>
+  <rect x="746" y="331" width="20" height="15" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="778" y="329" width="20" height="17" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="810" y="320" width="20" height="26" rx="2" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="820" y="314" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">6</text>
+  <rect x="842" y="333" width="20" height="13" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <rect x="874" y="331" width="20" height="15" rx="2" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+
+  <text x="660" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">1</text>
+  <text x="692" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">2</text>
+  <text x="724" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#4f46e5">3</text>
+  <text x="756" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">4</text>
+  <text x="788" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">5</text>
+  <text x="820" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#4f46e5">6</text>
+  <text x="852" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">7</text>
+  <text x="884" y="361" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">8</text>
+  <text x="777" y="381" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#312e81">权重离线接住难度（静态打包，运行时零统计开销）</text>
+
+  <!-- ==================== BOTTOM STRIP: TWO-CHANNEL NUMERICAL EXAMPLE ==================== -->
+  <rect x="28" y="406" width="904" height="94" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+
+  <!-- Left intro -->
+  <rect x="44" y="420" width="166" height="22" rx="6" fill="#0d1d1a"/>
+  <text x="127" y="435" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#effff9">文中两通道手算算例（α=0.5）</text>
+  <text x="44" y="462" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#13201d">X = [10, 1], W = [0.1, 1]ᵀ</text>
+  <text x="44" y="483" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">真实点积 Y = 2.0 · S = diag(10, 1)</text>
+
+  <!-- Middle Before Box -->
+  <rect x="304" y="418" width="290" height="70" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2"/>
+  <text x="318" y="437" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#991b1b">平滑前（直接 per-tensor 对称 INT8）</text>
+  <text x="318" y="457" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#991b1b">q_x = [127, 13],  q_w = [13, 127]</text>
+  <text x="318" y="477" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#991b1b">重建 ŷ = 260/127 ≈ 2.0472（误差 +0.0472）</text>
+
+  <!-- Arrow Between Boxes -->
+  <line x1="600" y1="453" x2="624" y2="453" stroke="#0f766e" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+
+  <!-- Right After Box -->
+  <rect x="630" y="418" width="286" height="70" rx="8" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+  <text x="644" y="437" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#365314">平滑后（<tspan font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">X'=[1, 1], W'=[1, 1]ᵀ</tspan>）</text>
+  <text x="644" y="457" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#365314">q_x' = [127, 127], q_w' = [127, 127]</text>
+  <text x="644" y="477" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#365314">重建 ŷ = 2.0000（对齐满格点，精确恢复）</text>
+</svg>

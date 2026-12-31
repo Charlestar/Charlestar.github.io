@@ -313,6 +313,10 @@ $$
 
 以 DeepSeek-V2 的具体配置为例：$$d_h=128$$、$$d_c=4d_h=512$$、$$d_R=d_h/2=64$$，每 token 每层共缓存 $$d_c+d_R=576$$ 个元素；而 1 组 GQA（一对 K/V head）需缓存 $$2d_h=256$$ 个元素，两者之比恰好为 $$576/256=2.25$$，这就是论文称其缓存量“约等于 2.25 个 GQA groups”的由来。官方同时报告相对 DeepSeek 67B 的整体 KV Cache 减少 93.3%；该数字还受两代模型层数与配置差异影响，不应当成所有 MLA 相对任意 MHA 的固定压缩比。
 
+![MLA 联合低秩 KV 压缩、Decoupled RoPE 与 Decode 推理期矩阵吸收数据流](/assets/images/diagrams/mla-kv-compression-absorption.svg){: width="960" height="550" loading="lazy" decoding="async"}
+
+> **图注**：上方对比 MHA、GQA 与 MLA 每 token 每层的 KV Cache 元素占用（以 DeepSeek-V2 的 $$d_h=128, d_c=512, d_R=64$$ 为例，合计 576 元素约合 2.25 组 GQA）；下方左侧展示联合低秩压缩与 Decoupled RoPE 缓存槽位 $$[c_j^{KV}; k_j^R]$$，右侧展示 Decode 阶段（MQA Mode）如何把 $$W_i^{UK}$$ 吸收到当前 Query 侧并延后 $$W_i^{UV}$$ 投影，在同一份缓存 $$c_j^{KV}$$ 上以 $$O(1)$$ 次投影完成精确注意力计算。
+
 部署自己的模型时，应直接从 checkpoint config 读取 $$d_c$$、$$d_R$$、层数和 dtype，再加上：
 
 - page/block padding；

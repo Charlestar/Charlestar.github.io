@@ -130,6 +130,10 @@ $$
 
 这张表解释了权重复用，不能据此宣布整个 prefill 必然计算受限、整个 decode 必然带宽受限。它们还包含 attention、norm、采样、通信与主机调度，每一段可能面对另一种约束。
 
+![GPU Roofline 双对数模型与 M=1、32、128 GEMM 算例示意图](/assets/images/diagrams/gpu-roofline-model.svg){: width="960" height="520" loading="lazy" decoding="async"}
+
+> **图注**：在假想设备（$$C=120\ \mathrm{TFLOP/s}$$、$$B=2\ \mathrm{TB/s}$$、拐点 $$I^*=60\ \mathrm{FLOP/byte}$$）的双对数 Roofline 图中，横轴为算术强度 $$I=F/Q$$，纵轴为可达计算速率 $$P$$。拐点左侧为带宽受限斜坡（斜率恒为 1，如 $$M=1$$ 对应小 batch GEMV / Decode 线性层与 $$M=32$$ 过渡点），拐点右侧进入计算受限水平屋顶（如 $$M=128$$ 对应大 batch GEMM / Prefill 线性层）；实测点与屋顶之间的垂直落差提示需进一步排查并发度、访存延迟或布局退化。
+
 ## 在屋顶左边，不等于带宽已经跑满
 
 假设某个点的强度只有 1 FLOP/byte。在上述假想设备上，它的带宽上限是 2 TFLOP/s，比 120 TFLOP/s 的计算上限低得多。但这只说明两个候选上限中哪条更低，不证明真实 HBM 正在以 2 TB/s 工作。

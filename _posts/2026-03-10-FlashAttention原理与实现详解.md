@@ -125,6 +125,10 @@ $$
 - 当前指数和 $$\ell_i$$；
 - 尚未除以 $$\ell_i$$ 的输出累积 $$\tilde o_i$$。
 
+![Standard Attention 与 FlashAttention 的 HBM 和片上 SRAM 分块数据流对比](/assets/images/diagrams/flashattention-hbm-sram-tiling.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：左侧为标准注意力的三 kernel 流程，完整 $$N \times N$$ 矩阵 $$S, P$$ 反复往返 HBM，形成 $$\Theta(Nd + N^2)$$ 访存与 $$O(N^2)$$ 额外显存瓶颈；右侧为 FlashAttention（Q 块外循环顺序），将 $$Q_i$$ 与流式载入的 $$K_j, V_j$$ 留在片上 SRAM 完成局部得分与在线 Softmax（$$m, \ell, \tilde o$$）增量更新，遍历结束后一次性写回 $$O_i$$，彻底消除 $$N \times N$$ 矩阵写回。
+
 为了最直观地展示在线 Softmax 的合并过程，下面采用以 $$Q$$ 块为外层循环（Q-major）的伪代码（其中 `scale` $$= 1/\sqrt{d}$$）。在这种顺序下，每个 $$Q$$ 块在片上遍历完所有 $$K/V$$ 块后再一次性写出 $$O$$ 块，这也是 FlashAttention-2 采用的循环顺序；而原始 FlashAttention-1 论文的 Algorithm 1 以 $$K/V$$ 为外层循环、$$Q$$ 为内层循环，在切换不同 $$K/V$$ 块时仍需把中间的 $$O, m, \ell$$ 在 HBM 与片上之间反复读写，但两种顺序都彻底避免了将 $$O(N^2)$$ 注意力矩阵写入 HBM：
 
 ```text

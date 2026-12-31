@@ -111,6 +111,10 @@ colocated model instance
 
 DistServe 将模型权重分别部署到 P 与 D instance，使两个阶段可以拥有不同的 TP/PP、batch 策略与 replica 数。额外权重副本是成本，但解耦后的配置空间也因此打开。
 
+![Colocated 混部与 DistServe 分离式推理架构对比](/assets/images/diagrams/distserve-pd-disaggregation.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：左栏展示传统 Colocated 混部下，计算密集的 Prefill 与访存密集的 Decode 既被迫共用同一套 TP/PP 配置（资源耦合），又在同一 GPU 迭代中互相争抢，导致长 Prompt 插入时出现 TPOT 尖峰；右栏展示 DistServe 将 Prefill Pool 与 Decode Pool 物理分离，各自独立选择并行度与非对称实例配比，并以 Pull 方式按需交接 KV Cache（附带反压控制），最终最大化同时满足 TTFT 与 TPOT SLO 的 Per-GPU Goodput。
+
 ## Throughput 与 Goodput 不是同一个目标
 
 ### Throughput

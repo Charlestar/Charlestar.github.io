@@ -61,6 +61,10 @@ tags: [分布式推理, 分离式推理, KV Cache]
 - 该层算完后，Prefill **只需要把那不到 2% 的新增未命中 token 的 KV** 写回 `DE Buffer` 与命中部分原地拼合，省掉了路径 A 里把整段历史 KV 再从 PE 搬去 DE 的重复跨机流量！
 - 等整段 Prompt 准备就绪，Decode 引擎才分配 HBM 做一次整批 H2D 拷贝并立刻释放 DRAM Buffer，既压低了 Decode 侧宝贵的 HBM 占用时长，又把集群所有节点的 SNIC 带宽池化成了一个整体。
 
+![DualPath 双路径 KV Cache 加载与空闲 Decode 存储网卡借道架构对比](/assets/images/diagrams/dualpath-kv-storage-nic-bypass.svg){: width="960" height="556" loading="lazy" decoding="async"}
+
+> **图注**：上部为传统单路径架构，98.7% 历史命中 KV 全部挤过 Prefill 侧单张 SNIC 导致 100% 拥塞，而 Decode 节点存储网卡长期空转；下部为 DualPath 双路径架构，全局调度器按 `read_q` 动态分流至路径 A（PE 直读）与路径 B（启用空闲 DE SNIC 读入 `DE DRAM Buffer`，经高带宽东西向 CNIC RDMA 逐层流式拉取至 PE HBM，且 PE 仅需回传不到 2% 的新增 miss KV 原地拼合），在 `1/7 ≤ P/D ≤ 7/2` 无瓶颈窗口内把集群全部 `P + D` 张存储网卡的读带宽聚合成一体。
+
 ### 2. 借道会不会反过来挤爆计算网卡和内存带宽？
 
 一个严谨的系统工程师立刻会追问：**把原本不走计算网和 DE 内存的历史 KV 绕一圈，会不会把 CNIC（PCIe 侧）或者宿主机半双工 DRAM 带宽先撑爆？**

@@ -347,6 +347,10 @@ router output
 
 ## 六种 Collective 的 Ownership 对照
 
+![四类核心 Collective 原语在 4 个 Rank 上的张量所有权变换与单卡通信量对比](/assets/images/diagrams/gpu-collectives-overview.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：以 $$p = 4$$ 个 Ranks 为例对比四类核心 Collective 原语的张量放置（Placement）变换：AllReduce 将各卡 Partial 求和并复制到全员，等价于 ReduceScatter 接 AllGather；AllGather 只做分片拼接、不做求和；ReduceScatter 将归约结果直接保留为 $$1/p$$ 分片；All-to-All 按目的/源 Rank 完成 $$4\times 4$$ 个性化矩阵转置，通信量按每卡缓冲区 $$B_{\text{local}}$$ 计。
+
 | 操作 | 每 rank 输入 | 结束后的 owner | Ring / 理想化每 rank 线上发送量 |
 | --- | --- | --- | ---: |
 | Broadcast | root 有 $$B$$ | 所有 ranks 各有 $$B$$ | 取决于树/环拓扑；全局有效交付下界 $$(p-1)B$$，root 至少发出 $$B$$ |

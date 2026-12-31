@@ -155,6 +155,10 @@ $$
 
 因此 chunk size 不是越小越好，也不是只要“能装进显存”就越大越好。
 
+![Chunked Prefill 预算调度与完整 Prefill 阻塞对比图](/assets/images/diagrams/chunked-prefill-budget-scheduling.svg){: width="960" height="550" loading="lazy" decoding="async"}
+
+> **图注**：上方展示未分块 7000-token 长 Prompt 一次性独占 GPU 约 240 ms，导致在途 Decode 的词元间延迟（ITL）从稳态 20 ms 飙升至约 260 ms 的生成停顿；下方展示全局预算 $$B_{\text{token}} = 2048$$ 下的 4 轮 Chunked Prefill 调度——每轮先为 32 条在途 Decode 预留 32 token，再将剩余预算切块执行（2016 + 2016 + 2016 + 952）并跨块延续 KV Cache，实现无停顿平滑 ITL。
+
 ## Sarathi 的 Decode-Maximal Batching
 
 2023 年的 SARATHI 工作提出 chunked-prefill 与 decode-maximal batching。它不是简单地轮流运行一块 prefill、一轮 decode，而是构造混合批次：批次中包含一个 prefill chunk，并尽量装入等待执行的 decode token。

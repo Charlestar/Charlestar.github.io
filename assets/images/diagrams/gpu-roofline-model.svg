@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-label="GPU Roofline 性能模型双对数坐标图">
+  <title>GPU Roofline 模型：从算术强度到带宽与算力上限</title>
+  <desc>展示算术强度与可达计算吞吐的双对数 Roofline 曲线，标出内存带宽斜坡、计算峰值上限、拐点 I* 以及 M=1、32、128 三个 GEMM 算例和实测落差。</desc>
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="520" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="38" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="18" font-weight="700" fill="#13201d">GPU Roofline 模型：从算术强度到带宽与算力上限</text>
+  <text x="28" y="60" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" fill="#576b66">双对数坐标 P ≤ min(C, B·I) · 假想设备算例：C = 120 TFLOP/s，B = 2 TB/s，拐点 I* = 60 FLOP/byte（K = N = 4096, FP16）</text>
+  <line x1="28" y1="74" x2="932" y2="74" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- Left Main Chart Card -->
+  <rect x="28" y="88" width="636" height="408" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+
+  <!-- Shaded Performance Regions under Roofline -->
+  <!-- Plot area: x in [104, 636] (I: 0.5..1000 log10), y in [132, 428] (P: 1..350 log10) -->
+  <polygon points="104,428 439.1,186.1 439.1,428" fill="#fef3c7" fill-opacity="0.55"/>
+  <polygon points="439.1,186.1 636,186.1 636,428 439.1,428" fill="#d6f1eb" fill-opacity="0.48"/>
+
+  <!-- Subtle Log Gridlines -->
+  <line x1="152.5" y1="132" x2="152.5" y2="428" stroke="#e4ece9" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="313.7" y1="132" x2="313.7" y2="428" stroke="#e4ece9" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="474.8" y1="132" x2="474.8" y2="428" stroke="#e4ece9" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="104" y1="311.7" x2="636" y2="311.7" stroke="#e4ece9" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="104" y1="195.3" x2="636" y2="195.3" stroke="#e4ece9" stroke-width="1" stroke-dasharray="3,4"/>
+
+  <!-- Horizontal reference line extending C = 120 to left axis -->
+  <line x1="104" y1="186.1" x2="439.1" y2="186.1" stroke="#0f766e" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="4,4"/>
+
+  <!-- Vertical Ridge Point Dashed Line I* = 60 -->
+  <line x1="439.1" y1="126" x2="439.1" y2="428" stroke="#4f46e5" stroke-width="1.5" stroke-dasharray="5,4"/>
+
+  <!-- Axes -->
+  <line x1="104" y1="428" x2="642" y2="428" stroke="#49615b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="104" y1="428" x2="104" y2="122" stroke="#49615b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+
+  <!-- X-axis Ticks & Labels -->
+  <line x1="104" y1="428" x2="104" y2="434" stroke="#49615b" stroke-width="1.2"/>
+  <text x="104" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">0.5</text>
+
+  <line x1="152.5" y1="428" x2="152.5" y2="434" stroke="#49615b" stroke-width="1.2"/>
+  <text x="152.5" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">1</text>
+
+  <line x1="313.7" y1="428" x2="313.7" y2="434" stroke="#49615b" stroke-width="1.2"/>
+  <text x="313.7" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">10</text>
+
+  <line x1="439.1" y1="428" x2="439.1" y2="435" stroke="#4f46e5" stroke-width="1.6"/>
+  <text x="439.1" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#4f46e5">60</text>
+
+  <line x1="474.8" y1="428" x2="474.8" y2="434" stroke="#49615b" stroke-width="1.2"/>
+  <text x="478" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">100</text>
+
+  <line x1="636" y1="428" x2="636" y2="434" stroke="#49615b" stroke-width="1.2"/>
+  <text x="630" y="449" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">1000</text>
+
+  <!-- X-axis Title -->
+  <text x="370" y="476" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="600" fill="#13201d">算术强度 I = F / Q（FLOP/byte，对数刻度）</text>
+
+  <!-- Y-axis Ticks & Labels -->
+  <line x1="98" y1="428" x2="104" y2="428" stroke="#49615b" stroke-width="1.2"/>
+  <text x="92" y="432" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">1</text>
+
+  <line x1="98" y1="311.7" x2="104" y2="311.7" stroke="#49615b" stroke-width="1.2"/>
+  <text x="92" y="315.7" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">10</text>
+
+  <line x1="98" y1="195.3" x2="104" y2="195.3" stroke="#49615b" stroke-width="1.2"/>
+  <text x="92" y="203" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" fill="#49615b">100</text>
+
+  <line x1="98" y1="186.1" x2="104" y2="186.1" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="92" y="182" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0f766e">120</text>
+
+  <!-- Y-axis Title -->
+  <text x="48" y="276" text-anchor="middle" transform="rotate(-90 48 276)" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="600" fill="#13201d">可达计算速率 P（TFLOP/s，对数刻度）</text>
+
+  <!-- Bold Roofline Curve -->
+  <line x1="104" y1="428" x2="439.1" y2="186.1" stroke="#d97706" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="439.1" y1="186.1" x2="636" y2="186.1" stroke="#0f766e" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Slope Label -->
+  <g transform="translate(292, 314) rotate(-35.83)">
+    <text x="0" y="0" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#92400e">带宽斜坡 B·I（斜率 = 1，B = 2 TB/s）</text>
+  </g>
+
+  <!-- Ceiling Label -->
+  <text x="568" y="205" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">峰值上限 C = 120</text>
+
+  <!-- Region Bottom Labels -->
+  <text x="328" y="392" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#92400e">带宽受限区（Memory-Bound）</text>
+  <text x="328" y="410" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">I &lt; I*  ·  P ≤ B · I</text>
+
+  <text x="538" y="392" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#0b5d57">计算受限区（Compute-Bound）</text>
+  <text x="538" y="410" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#0b5d57">I ≥ I*  ·  P ≤ C</text>
+
+  <!-- Ridge Point Pill (Centered directly over x=439.1) -->
+  <rect x="383" y="100" width="112" height="24" rx="12" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="439" y="116" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#312e81">I* = C/B = 60</text>
+  <polygon points="439.1,179.6 445.6,186.1 439.1,192.6 432.6,186.1" fill="#4f46e5" stroke="#ffffff" stroke-width="1.5"/>
+
+  <!-- GEMM Point 1: M = 1 (Decode / small-batch GEMV) -->
+  <line x1="152.5" y1="286" x2="152.5" y2="385" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="3,3"/>
+  <circle cx="152.5" cy="393" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.8"/>
+  <rect x="114" y="226" width="166" height="60" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2"/>
+  <text x="124" y="244" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#991b1b">M = 1 · I ≈ 1.0</text>
+  <text x="124" y="262" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">小 batch GEMV / Decode</text>
+  <text x="124" y="278" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">带宽屋顶仅 2.0 TFLOP/s</text>
+
+  <!-- GEMM Point 2: M = 32 (Mid-batch transition) -->
+  <polyline points="354,172 374,172 390,211" fill="none" stroke="#d97706" stroke-width="1.2" stroke-dasharray="3,3"/>
+  <circle cx="394" cy="218.7" r="5.5" fill="#d97706" stroke="#ffffff" stroke-width="1.8"/>
+  <rect x="178" y="142" width="176" height="60" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="188" y="160" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#92400e">M = 32 · I = 31.5</text>
+  <text x="188" y="178" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#92400e">权重复用上升，仍处带宽区</text>
+  <text x="188" y="194" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#92400e">P_max ≈ 63.0 TFLOP/s</text>
+
+  <!-- GEMM Point 3: M = 128 (Prefill / large-batch GEMM) -->
+  <polyline points="502,150 487.9,150 487.9,178" fill="none" stroke="#0f766e" stroke-width="1.2" stroke-dasharray="3,3"/>
+  <circle cx="487.9" cy="186.1" r="5.5" fill="#0f766e" stroke="#ffffff" stroke-width="1.8"/>
+  <rect x="502" y="100" width="152" height="62" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="511" y="118" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">M=128 · I=120.5</text>
+  <text x="511" y="136" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#0b5d57">大 batch GEMM / Prefill</text>
+  <text x="511" y="153" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#0b5d57">触及峰值 120 TFLOP/s</text>
+
+  <!-- Measured Point Vertical Gap Example -->
+  <line x1="487.9" y1="194" x2="487.9" y2="294" stroke="#dc2626" stroke-width="1.4" stroke-dasharray="4,3" marker-start="url(#arrow-coral)" marker-end="url(#arrow-coral)"/>
+  <circle cx="487.9" cy="304" r="5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/>
+  <rect x="502" y="248" width="130" height="68" rx="8" fill="#ffffff" fill-opacity="0.94" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="511" y="266" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#991b1b">实测点垂直落差</text>
+  <text x="511" y="284" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">低于屋顶 ≠ 资源跑满</text>
+  <text x="511" y="301" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">需查并行度/延迟/布局</text>
+
+  <!-- Right Panel: Structured Reading Guide -->
+  <!-- Card 1: Memory-Bound / Decode -->
+  <rect x="680" y="88" width="252" height="126" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="680" y="88" width="252" height="30" rx="12" fill="#fef3c7"/>
+  <rect x="680" y="106" width="252" height="12" fill="#fef3c7"/>
+  <line x1="680" y1="118" x2="932" y2="118" stroke="#f5d08a" stroke-width="1"/>
+  <text x="696" y="108" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#92400e">1. 拐点左侧：带宽主导（I &lt; I*）</text>
+  <text x="696" y="138" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#13201d">小 batch GEMV（如 Decode 线性层）</text>
+  <text x="696" y="157" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">固定权重搬运占大头，M 增大时 F 随</text>
+  <text x="696" y="175" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">之增长而 Q 缓增，I 每翻倍屋顶翻倍。</text>
+  <text x="696" y="199" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#92400e">优化方向：batching · tiling · fusion</text>
+
+  <!-- Card 2: Compute-Bound / Prefill -->
+  <rect x="680" y="228" width="252" height="126" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="680" y="228" width="252" height="30" rx="12" fill="#eaf7f4"/>
+  <rect x="680" y="246" width="252" height="12" fill="#eaf7f4"/>
+  <line x1="680" y1="258" x2="932" y2="258" stroke="#b9e2d9" stroke-width="1"/>
+  <text x="696" y="248" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#0b5d57">2. 拐点右侧：算力主导（I ≥ I*）</text>
+  <text x="696" y="278" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#13201d">大 batch GEMM（如 Prefill 线性层）</text>
+  <text x="696" y="297" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">权重复用充分，继续提高 I 无法越过</text>
+  <text x="696" y="315" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">对应指令路径（如 Tensor Core）上限 C。</text>
+  <text x="696" y="339" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="600" fill="#0b5d57">优化方向：指令路径 · 波次均衡 · 低精度</text>
+
+  <!-- Card 3: Scope & Caveats -->
+  <rect x="680" y="368" width="252" height="128" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="680" y="368" width="252" height="30" rx="12" fill="#0d1d1a"/>
+  <rect x="680" y="386" width="252" height="12" fill="#0d1d1a"/>
+  <text x="696" y="388" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#effff9">3. 口径边界（勿过度外推）</text>
+  <text x="696" y="418" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">· 字节 Q 必须声明存储边界（HBM / L2）</text>
+  <text x="696" y="438" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">· 仅单 GEMM 口径，整段推理还含通信</text>
+  <text x="696" y="456" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" fill="#49615b">  与 attention 等多阶段串行依赖</text>
+  <text x="696" y="478" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#312e81">t ≥ max(F/C, Q/B)（理想完全重叠）</text>
+</svg>

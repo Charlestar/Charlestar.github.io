@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 545" width="960" height="545" role="img" aria-labelledby="moe-ep-title moe-ep-desc">
+  <title id="moe-ep-title">Expert Parallel（EP）数据流：MoE Token 两次穿过 GPU 网络</title>
+  <desc id="moe-ep-desc">展示 4 个 EP Rank、8 个 Experts、Top-2 路由下，本地 Token 经 Router 与 Permute、All-to-All #1 Dispatch、本地 Grouped GEMM、All-to-All #2 Combine、Unpermute 与加权求和的完整跨卡数据路径，并以 t0 为例追踪本地 e1 与跨卡 e6 路径。</desc>
+
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a5b4fc"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="545" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="543" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <g font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+    <!-- Header -->
+    <text x="28" y="34" font-size="18" font-weight="700" fill="#13201d">Expert Parallel（EP）数据流：MoE Token 为什么两次穿过 GPU 网络</text>
+    <text x="28" y="55" font-size="12.5" fill="#576b66">4 个 EP Rank · 8 个 Experts（E_local = 2）· Top-2 路由（N_t = 8 → N_a = 16）· 追踪示例：t0 → e1(本地) 与 e6(跨卡 R3)</text>
+    <line x1="24" y1="66" x2="936" y2="66" stroke="#dbe5e1" stroke-width="1"/>
+
+    <!-- Stage Header Row (y=75..117, h=42, line gap=18px) -->
+    <!-- Stage 1 -->
+    <rect x="24" y="75" width="186" height="42" rx="8" fill="#0d1d1a"/>
+    <text x="117" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#effff9">① Router + Permute</text>
+    <text x="117" y="110" text-anchor="middle" font-size="11" fill="#c7d6d1" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">route → count → permute</text>
+
+    <!-- Stage 2 -->
+    <rect x="218" y="75" width="128" height="42" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="282" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#312e81">② All-to-All #1</text>
+    <text x="282" y="110" text-anchor="middle" font-size="11" fill="#312e81">Dispatch 跨卡派发</text>
+
+    <!-- Stage 3 -->
+    <rect x="354" y="75" width="212" height="42" rx="8" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="460" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#0b5d57">③ Local Expert FFN</text>
+    <text x="460" y="110" text-anchor="middle" font-size="11" fill="#0b5d57">本地 Grouped GEMM 计算</text>
+
+    <!-- Stage 4 -->
+    <rect x="574" y="75" width="128" height="42" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="638" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#312e81">④ All-to-All #2</text>
+    <text x="638" y="110" text-anchor="middle" font-size="11" fill="#312e81">Combine 跨卡归并</text>
+
+    <!-- Stage 5 -->
+    <rect x="710" y="75" width="226" height="42" rx="8" fill="#0d1d1a"/>
+    <text x="823" y="92" text-anchor="middle" font-size="12" font-weight="700" fill="#effff9">⑤ Unpermute + 加权求和</text>
+    <text x="823" y="110" text-anchor="middle" font-size="11" fill="#c7d6d1">按原 index 归位 → 残差连接</text>
+
+    <!-- Column 2 & 4 Fabric Backgrounds -->
+    <rect x="218" y="128" width="128" height="332" rx="10" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <rect x="574" y="128" width="128" height="332" rx="10" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+    <!-- ==================== COLUMN 1: Local Tokens & Router Top-2 ==================== -->
+    <!-- Rank 0 (Highlighted Source) -->
+    <rect x="24" y="128" width="186" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 24 138 Q 24 128 34 128 L 200 128 Q 210 128 210 138 L 210 150 L 24 150 Z" fill="#eaf7f4"/>
+    <line x1="24" y1="150" x2="210" y2="150" stroke="#c7d6d1" stroke-width="1"/>
+    <rect x="24" y="128" width="186" height="74" rx="10" fill="none" stroke="#0f766e" stroke-width="1.6"/>
+    <text x="34" y="143" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 0 · 持有 e0, e1</text>
+    <rect x="31" y="155" width="172" height="20" rx="5" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+    <text x="38" y="169" font-size="11" font-weight="600" fill="#365314" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t0 → e1(本地), e6(R3)</text>
+    <text x="38" y="192" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t1 → e4(R2), e7(R3)</text>
+
+    <!-- Rank 1 -->
+    <rect x="24" y="214" width="186" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 24 224 Q 24 214 34 214 L 200 214 Q 210 214 210 224 L 210 236 L 24 236 Z" fill="#f1f6f4"/>
+    <line x1="24" y1="236" x2="210" y2="236" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="24" y="214" width="186" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="34" y="229" font-size="11.5" font-weight="700" fill="#13201d">Rank 1 · 持有 e2, e3</text>
+    <text x="38" y="256" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t2 → e1(R0), e5(R2)</text>
+    <text x="38" y="277" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t3 → e2(本地), e4(R2)</text>
+
+    <!-- Rank 2 -->
+    <rect x="24" y="300" width="186" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 24 310 Q 24 300 34 300 L 200 300 Q 210 300 210 310 L 210 322 L 24 322 Z" fill="#f1f6f4"/>
+    <line x1="24" y1="322" x2="210" y2="322" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="24" y="300" width="186" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="34" y="315" font-size="11.5" font-weight="700" fill="#13201d">Rank 2 · 持有 e4, e5</text>
+    <text x="38" y="342" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t4 → e0(R0), e7(R3)</text>
+    <text x="38" y="363" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t5 → e3(R1), e6(R3)</text>
+
+    <!-- Rank 3 -->
+    <rect x="24" y="386" width="186" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 24 396 Q 24 386 34 386 L 200 386 Q 210 386 210 396 L 210 408 L 24 408 Z" fill="#f1f6f4"/>
+    <line x1="24" y1="408" x2="210" y2="408" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="24" y="386" width="186" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="34" y="401" font-size="11.5" font-weight="700" fill="#13201d">Rank 3 · 持有 e6, e7</text>
+    <text x="38" y="428" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t6 → e2(R1), e5(R2)</text>
+    <text x="38" y="449" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t7 → e0(R0), e3(R1)</text>
+
+    <!-- ==================== COLUMN 2: All-to-All #1 (Dispatch) ==================== -->
+    <g fill="none" stroke="#a5b4fc" stroke-width="1.3" opacity="0.72" marker-end="url(#arrow-muted)">
+      <!-- R0 -> R2, R3 (t1) -->
+      <path d="M 210 187 C 268 187, 294 332, 350 332"/>
+      <path d="M 210 192 C 278 192, 286 440, 350 440"/>
+      <!-- R1 -> R0, R1, R2 -->
+      <path d="M 210 246 C 268 246, 292 179, 350 179"/>
+      <path d="M 210 260 L 350 260"/>
+      <path d="M 210 272 C 268 272, 294 346, 350 346"/>
+      <!-- R2 -> R0, R1, R3 -->
+      <path d="M 210 328 C 272 328, 290 186, 350 186"/>
+      <path d="M 210 342 C 270 342, 292 272, 350 272"/>
+      <path d="M 210 358 C 268 358, 294 446, 350 446"/>
+      <!-- R3 -> R0, R1, R2 -->
+      <path d="M 210 420 C 274 420, 288 193, 350 193"/>
+      <path d="M 210 432 C 272 432, 290 280, 350 280"/>
+      <path d="M 210 446 C 268 446, 294 360, 350 360"/>
+    </g>
+
+    <!-- Highlighted t0 Dispatch Routes -->
+    <path d="M 210 160 L 350 160" fill="none" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arrow-teal)"/>
+    <rect x="234" y="135" width="96" height="20" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="282" y="149" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">t0→e1 本地</text>
+
+    <path d="M 210 170 C 272 170, 284 416, 350 416" fill="none" stroke="#4f46e5" stroke-width="2.5" marker-end="url(#arrow-indigo)"/>
+    <rect x="230" y="284" width="104" height="21" rx="6" fill="#ffffff" stroke="#4f46e5" stroke-width="1.3"/>
+    <text x="282" y="298" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">t0→e6 跨卡</text>
+
+    <!-- ==================== COLUMN 3: Local Expert FFN (Grouped GEMM) ==================== -->
+    <!-- Rank 0 Experts -->
+    <rect x="354" y="128" width="212" height="74" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="366" y="145" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 0 · 本地 Experts</text>
+    <rect x="364" y="152" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="410" y="169" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e0</text>
+    <text x="410" y="186" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t4, t7]</text>
+    <rect x="464" y="152" width="92" height="42" rx="7" fill="#ecfccb" stroke="#65a30d" stroke-width="1.5"/>
+    <text x="510" y="169" text-anchor="middle" font-size="11.5" font-weight="700" fill="#365314">Expert e1</text>
+    <text x="510" y="186" text-anchor="middle" font-size="11" font-weight="700" fill="#365314" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t0, t2]</text>
+
+    <!-- Rank 1 Experts -->
+    <rect x="354" y="214" width="212" height="74" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="231" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 1 · 本地 Experts</text>
+    <rect x="364" y="238" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="410" y="255" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e2</text>
+    <text x="410" y="272" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t3, t6]</text>
+    <rect x="464" y="238" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="510" y="255" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e3</text>
+    <text x="510" y="272" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t5, t7]</text>
+
+    <!-- Rank 2 Experts -->
+    <rect x="354" y="300" width="212" height="74" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="366" y="317" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 2 · 本地 Experts</text>
+    <rect x="364" y="324" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="410" y="341" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e4</text>
+    <text x="410" y="358" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t1, t3]</text>
+    <rect x="464" y="324" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="510" y="341" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e5</text>
+    <text x="510" y="358" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t2, t6]</text>
+
+    <!-- Rank 3 Experts -->
+    <rect x="354" y="386" width="212" height="74" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="366" y="403" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 3 · 本地 Experts</text>
+    <rect x="364" y="410" width="92" height="42" rx="7" fill="#ecfccb" stroke="#65a30d" stroke-width="1.5"/>
+    <text x="410" y="427" text-anchor="middle" font-size="11.5" font-weight="700" fill="#365314">Expert e6</text>
+    <text x="410" y="444" text-anchor="middle" font-size="11" font-weight="700" fill="#365314" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t0, t5]</text>
+    <rect x="464" y="410" width="92" height="42" rx="7" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="510" y="427" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Expert e7</text>
+    <text x="510" y="444" text-anchor="middle" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">[t1, t4]</text>
+
+    <!-- ==================== COLUMN 4: All-to-All #2 (Combine) ==================== -->
+    <g fill="none" stroke="#a5b4fc" stroke-width="1.3" opacity="0.72" marker-end="url(#arrow-muted)">
+      <!-- R0 -> R1, R2, R3 -->
+      <path d="M 566 179 C 624 179, 650 246, 706 246"/>
+      <path d="M 566 186 C 626 186, 646 328, 706 328"/>
+      <path d="M 566 193 C 628 193, 644 420, 706 420"/>
+      <!-- R1 -> R1, R2, R3 -->
+      <path d="M 566 260 L 706 260"/>
+      <path d="M 566 272 C 624 272, 650 342, 706 342"/>
+      <path d="M 566 280 C 626 280, 646 432, 706 432"/>
+      <!-- R2 -> R0, R1, R3 -->
+      <path d="M 566 332 C 624 332, 650 187, 706 187"/>
+      <path d="M 566 346 C 624 346, 650 272, 706 272"/>
+      <path d="M 566 360 C 624 360, 650 446, 706 446"/>
+      <!-- R3 -> R0, R2 -->
+      <path d="M 566 440 C 632 440, 640 192, 706 192"/>
+      <path d="M 566 446 C 624 446, 650 358, 706 358"/>
+    </g>
+
+    <!-- Highlighted t0 Combine Return Routes -->
+    <path d="M 566 160 L 706 160" fill="none" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arrow-teal)"/>
+    <rect x="586" y="135" width="104" height="20" rx="6" fill="#ffffff" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="638" y="149" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">E1(x0) 本地</text>
+
+    <path d="M 566 416 C 632 416, 642 171, 706 171" fill="none" stroke="#4f46e5" stroke-width="2.5" marker-end="url(#arrow-indigo)"/>
+    <rect x="580" y="284" width="116" height="21" rx="6" fill="#ffffff" stroke="#4f46e5" stroke-width="1.3"/>
+    <text x="638" y="298" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">E6(x0) 回传 R0</text>
+
+    <!-- ==================== COLUMN 5: Unpermute + Weighted Sum ==================== -->
+    <!-- Rank 0 Output (Highlighted) -->
+    <rect x="710" y="128" width="226" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 710 138 Q 710 128 720 128 L 926 128 Q 936 128 936 138 L 936 150 L 710 150 Z" fill="#eaf7f4"/>
+    <line x1="710" y1="150" x2="936" y2="150" stroke="#c7d6d1" stroke-width="1"/>
+    <rect x="710" y="128" width="226" height="74" rx="10" fill="none" stroke="#0f766e" stroke-width="1.6"/>
+    <text x="720" y="143" font-size="11.5" font-weight="700" fill="#0b5d57">Rank 0 · 归位与加权求和</text>
+    <rect x="718" y="155" width="210" height="20" rx="5" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+    <text x="726" y="169" font-size="11" font-weight="600" fill="#365314" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t0: p1·E1(x0) + p2·E6(x0)</text>
+    <text x="726" y="192" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t1: p1·E4(x1) + p2·E7(x1)</text>
+
+    <!-- Rank 1 Output -->
+    <rect x="710" y="214" width="226" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 710 224 Q 710 214 720 214 L 926 214 Q 936 214 936 224 L 936 236 L 710 236 Z" fill="#f1f6f4"/>
+    <line x1="710" y1="236" x2="936" y2="236" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="710" y="214" width="226" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="720" y="229" font-size="11.5" font-weight="700" fill="#13201d">Rank 1 · 归位与加权求和</text>
+    <text x="726" y="256" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t2: p1·E1(x2) + p2·E5(x2)</text>
+    <text x="726" y="277" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t3: p1·E2(x3) + p2·E4(x3)</text>
+
+    <!-- Rank 2 Output -->
+    <rect x="710" y="300" width="226" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 710 310 Q 710 300 720 300 L 926 300 Q 936 300 936 310 L 936 322 L 710 322 Z" fill="#f1f6f4"/>
+    <line x1="710" y1="322" x2="936" y2="322" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="710" y="300" width="226" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="720" y="315" font-size="11.5" font-weight="700" fill="#13201d">Rank 2 · 归位与加权求和</text>
+    <text x="726" y="342" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t4: p1·E0(x4) + p2·E7(x4)</text>
+    <text x="726" y="363" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t5: p1·E3(x5) + p2·E6(x5)</text>
+
+    <!-- Rank 3 Output -->
+    <rect x="710" y="386" width="226" height="74" rx="10" fill="#ffffff"/>
+    <path d="M 710 396 Q 710 386 720 386 L 926 386 Q 936 386 936 396 L 936 408 L 710 408 Z" fill="#f1f6f4"/>
+    <line x1="710" y1="408" x2="936" y2="408" stroke="#dbe5e1" stroke-width="1"/>
+    <rect x="710" y="386" width="226" height="74" rx="10" fill="none" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="720" y="401" font-size="11.5" font-weight="700" fill="#13201d">Rank 3 · 归位与加权求和</text>
+    <text x="726" y="428" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t6: p1·E2(x6) + p2·E5(x6)</text>
+    <text x="726" y="449" font-size="11" fill="#49615b" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">t7: p1·E0(x7) + p2·E3(x7)</text>
+
+    <!-- ==================== FOOTER KEY FORMULAS ==================== -->
+    <rect x="24" y="472" width="294" height="58" rx="10" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="38" y="494" font-size="11.5" font-weight="700" fill="#0b5d57">跨卡逻辑流量（往返两次 All-to-All-v）</text>
+    <text x="38" y="516" font-size="11" fill="#13201d" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">V_net ≈ 2·N_t·k·H·b·(1 - 1/P_e)</text>
+
+    <rect x="330" y="472" width="300" height="58" rx="10" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+    <text x="344" y="494" font-size="11.5" font-weight="700" fill="#92400e">动态变长与热点瓶颈（Count Matrix C_ij）</text>
+    <text x="344" y="516" font-size="11" fill="#92400e">最热 Rank 拖慢全组：I_r = max L_r / (N_a/P_e)</text>
+
+    <rect x="642" y="472" width="294" height="58" rx="10" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="656" y="494" font-size="11.5" font-weight="700" fill="#0b5d57">Combine 正确性（共享 Dispatch Handle）</text>
+    <text x="656" y="516" font-size="11" fill="#0b5d57">按稳定 index 归位：y_t = Σ p_t,j · E(x_t)</text>
+  </g>
+</svg>

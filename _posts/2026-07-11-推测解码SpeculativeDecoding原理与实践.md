@@ -105,6 +105,10 @@ $$
 
 若 $$k$$ 个候选全部通过，并且尚未触发 EOS（结束符，End-of-Sequence）、stop 条件或最大长度，再从目标模型已经算出的 $$p_{k+1}$$ 采样一个额外 token。若已满足停止条件，就按正式输出边界结束，不再追加 token。于是一次目标验证最多可以推进 $$k+1$$ 个 token。
 
+![一轮推测解码（Speculative Decoding）串行起草、并行验证与无损拒绝采样流程](/assets/images/diagrams/speculative-decoding-draft-verify.svg){: width="960" height="552" loading="lazy" decoding="async"}
+
+> **图注**：沿纵向三阶段阅读一轮 $$k=4$$ 的推测解码：Stage 1 由小模型 $$q$$ 串行生成 4 个候选并保留草稿分布；Stage 2 将边界词与候选拼成 $$k+1=5$$ 个输入，目标模型 $$p$$ 仅执行一次前向即并行产出 $$p_1 \dots p_5$$；Stage 3 按 $$u_i < \min(1, p_i/q_i)$$ 逐位校验——前两位通过并提交 KV，第 3 位首次拒绝后从正残差分布补采修正词 $$x_3^*$$ 并回滚后续临时 KV（若全部通过则额外从 $$p_5$$ 采样 Bonus token），严格保持输出分布与 $$p$$ 无损一致。
+
 ## 用一个三词词表手算接受过程
 
 假设当前位置只有 `{A, B, C}` 三个 token：

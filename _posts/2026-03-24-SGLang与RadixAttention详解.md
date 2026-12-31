@@ -190,6 +190,10 @@ KV Cache 有限，radix tree 不能无限增长。一个路径通常会经历以
 
 当然，实际版本还可能结合节点热度、前缀长度或层级缓存（如卸载到 CPU 内存）对淘汰顺序做扩展，具体细节以对应 SGLang 版本实现为准。这也揭示了前缀缓存的基本权衡：留存更多未引用路径可以提高未来命中率，但会挤压当前可接纳的新请求容量；过早淘汰又会导致昂贵的 prefill 反复重算。
 
+![SGLang RadixAttention 压缩前缀树、GPU KV Pages 映射与自底向上叶子 LRU 淘汰机制](/assets/images/diagrams/radixattention-prefix-tree-lru.svg){: width="960" height="550" loading="lazy" decoding="async"}
+
+> **图注**：左侧为压缩前缀树（Radix Tree），右侧上方为对应的 GPU HBM Paged KV Pages，下方总结自底向上的淘汰不变量。并发请求 B 经最长前缀匹配复用 `[System Prompt]` 与 `[Few-Shot / 文档 A]` 的已算 KV（`#0–#5`）并锁住整条祖先路径（`ref=2`），仅对未命中后缀 `Q2` 增量 prefill；显存紧张时只能从 `ref=0` 的叶子节点按 LRU 回收（如先释放 `Q4` 对应的 `#11`），严禁在子节点存活时提前删除父节点 `[文档 B]`。
+
 ## RadixAttention 与 PagedAttention 的关系
 
 两者经常同时出现，却解决不同问题。

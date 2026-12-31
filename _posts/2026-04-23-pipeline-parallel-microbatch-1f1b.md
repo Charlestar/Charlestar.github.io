@@ -131,6 +131,10 @@ S2: .. .. F0 F1 .. .. B0 B0 F2 B1 B1 F3 B2 B2 F4 B3 B3 F5 B4 B4 .. B5 B5 .. .. .
 S3: .. .. .. F0 B0 B0 F1 B1 B1 F2 B2 B2 F3 B3 B3 F4 B4 B4 F5 B5 B5 .. .. .. .. .. ..
 ```
 
+![4-Stage 流水线并行下 GPipe 与同步 1F1B 的调度时间轴与峰值激活对比](/assets/images/diagrams/pipeline-parallel-gpipe-vs-1f1b.svg){: width="960" height="552" loading="lazy" decoding="async"}
+
+> **图注**：在相同配置（$$p=4$$ 个 Stages、$$m=6$$ 个 Micro-batches、$$t_F=1, t_B=2$$）下对比 GPipe 与同步 1F1B 时间轴。两种调度的总耗时均为 27 拍、气泡率均为 $$9/27 = 33.3\%$$；但 GPipe 须同时驻留全部 $$m=6$$ 份在途激活，而 1F1B 在 Warmup 后尽快启动最早 micro-batch 的反向并进入稳态交替，将第 $$i$$ 个 Stage 的峰值激活封顶于 $$p-i \le p$$ 份，使显存上限与 $$m$$ 彻底脱钩。
+
 注意稳态里交替执行的是**不同 micro-batch**（例如 Stage 0 稳态为 `F3 → B0 → F4 → B1 → F5 → B2`），而不是同一张 GPU 并行跑前向和反向。对比上面两张图可以直接得出两条核心结论：
 
 1. **气泡率完全相同**：总耗时同样是 27、有效计算同样是 18、气泡占比同样是 $$9/27 = 33.3\%$$。在理想等时模型中，同步 1F1B 不会凭空消除 flush bubble；

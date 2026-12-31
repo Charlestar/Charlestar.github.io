@@ -208,6 +208,10 @@ After Branch 1 writes X and Branch 2 writes K (Copy-on-Write on physical block 3
 
 具体触发细节会随引擎版本与解码路径演进，但核心不变量始终不变：任何分支的写入都不能污染其他序列看到的历史 K/V。
 
+![PagedAttention 逻辑 KV 块、Block Table 映射、GPU HBM 物理块池与写时复制机制](/assets/images/diagrams/pagedattention-block-table.svg){: width="960" height="540" loading="lazy" decoding="async"}
+
+> **图注**：左、中、右三列对应 PagedAttention 的虚拟分页映射链路（$$B_s=4$$）。请求 A 与请求 B 共享相同 System Prompt 前缀，其逻辑块 `L0, L1` 通过各自 Block Table 共同指向只读物理块 `#7, #19`（`ref=2`，零拷贝共享）；当两分支在原共享尾块 `#3` 分别写入 `X` 与 `K` 时，仅对尾块触发 Copy-on-Write 为请求 B 分配新物理块 `#25` 并拷入已有前缀 `I, J`，既隔离写入又消除外部碎片。
+
 ## Block size 是一组折中
 
 block 越大：

@@ -227,6 +227,10 @@ Wrap granularity（模块封装粒度）、prefetch depth（预取深度）、�
 
 令 $$P=7\text{B}$$、$$N=8$$，沿用 16 bytes/parameter 的经典 FP16/BF16 mixed-precision Adam 口径（Ring 拓扑下 $$\frac{N-1}{N}=\frac{7}{8}=0.875$$）：
 
+![DDP 与 ZeRO-1、ZeRO-2、ZeRO-3/FSDP 单卡模型状态显存切分与通信量对比](/assets/images/diagrams/zero-fsdp-memory-sharding.svg){: width="960" height="544" loading="lazy" decoding="async"}
+
+> **图注**：以参数量 $$P$$（ZeRO 原论文记作 $$\Psi$$）的经典混合精度 Adam（$$16P$$ bytes）在 $$N=8$$ 卡、7B 模型下等比例拆解单卡稳态模型显存：ZeRO-1 分片占比最高的 $$12P$$ 优化器状态即砍掉 $$65.6\%$$ 显存，ZeRO-2 再分片梯度，两者单卡通信量均维持与 DDP 同量级的 $$\approx 2P$$ 元素；ZeRO-3 / FSDP（`FULL_SHARD`）进一步分片参数使稳态降至 $$16P/N$$，代价是前反向按需执行两次参数 AllGather 与一次梯度 ReduceScatter（总通信 $$\approx 3P$$ 元素，为 DDP 的 $$1.5\times$$），且实际峰值显存仍须叠加临时完整模块、预取窗口与 Activations。
+
 | 策略 | 理想 model-state bytes/rank | 7B 近似显存 | 单卡通信量（参数元素数 / BF16 字节） |
 | --- | ---: | ---: | ---: |
 | DDP | $$16P$$ | 112 GB | $$\approx 2P$$（约 $$4P$$ bytes，严格 $$\frac{7}{8}\times 4P$$） |

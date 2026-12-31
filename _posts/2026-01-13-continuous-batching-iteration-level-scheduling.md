@@ -97,6 +97,10 @@ next step: [B C + 新到请求的 prefill] -> 在预算允许时加入
 
 两者都包含“动态”，但动态发生的边界不同。Continuous Batching 也常被称为 iteration-level batching 或 in-flight batching；这些术语在具体系统中的功能范围略有差异，核心都是在在途请求尚未全部完成时重新形成后续批次。
 
+![Static Batching 与 Continuous Batching（Iteration-Level Scheduling）执行时间轴对比](/assets/images/diagrams/continuous-batching-timeline.svg){: width="960" height="550" loading="lazy" decoding="async"}
+
+> **图注**：对比 3 槽位下的执行时间轴。上方固定批次受最长请求 B 队头阻塞至 Iter 7，提前完成的 A、C 留下 6 格红色 GPU 空转气泡，新到达的 D、E、F 只能排队等到 Batch 2；下方 Continuous Batching 在每轮迭代边界回收已完成请求的槽位与 KV Blocks，D、E、F 在紧邻下一迭代直接补位，彻底消除空转气泡。
+
 ## Orca 把调度边界从请求降到迭代
 
 2022 年 OSDI 论文 Orca 系统化提出了 **iteration-level scheduling**。在传统接口中，服务层把一批请求交给执行引擎，引擎负责把每个请求完整生成完；服务层只有在整个 batch 结束时才重新获得调度权。
