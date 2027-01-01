@@ -1,0 +1,240 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="title desc">
+  <title id="title">混合线性注意力与前缀缓存：RadixAttention 失效与 SuffixReplay 破局</title>
+  <desc id="desc">上半部分对比纯 Full Attention 的 Token 索引连续 KV 切片与 Gated DeltaNet 线性层原地覆写循环状态导致的离散检查点困境；下半部分展示 SuffixReplay 通过层间组入口锚点与页尾稠密稀疏采样、Radix Tree 关联的独立 Host Anchor Sidecar，以及基于遗忘衰减的有界后缀重放流水线，恢复 64-token 页级连续前缀复用。</desc>
+
+  <defs>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-lime" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#65a30d"/>
+    </marker>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#dc2626"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#d97706"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="520" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="24" y="31" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="17.5" font-weight="700" fill="#13201d">混合线性注意力与前缀缓存：RadixAttention 失效与 SuffixReplay 破局</text>
+  <text x="24" y="51" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" fill="#576b66">对比纯 Full Attention 连续 KV 切片、Gated DeltaNet 原地状态离散检查点，以及稀疏锚点 Sidecar + 有界后缀重放</text>
+  <line x1="24" y1="62" x2="936" y2="62" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- ==================== TOP LEFT: FULL ATTENTION CONTINUOUS PREFIX CACHING ==================== -->
+  <rect x="24" y="72" width="444" height="132" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.3"/>
+  <path d="M 25 84 Q 25 73 36 73 L 456 73 Q 467 73 467 84 L 467 98 L 25 98 Z" fill="#eaf7f4"/>
+  <line x1="24" y1="98" x2="468" y2="98" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="36" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#0b5d57">1. 纯 Full Attention：Token 索引 KV（连续复用）</text>
+  <rect x="364" y="77" width="92" height="17" rx="8.5" fill="#d6f1eb" stroke="#0f766e" stroke-width="0.9"/>
+  <text x="410" y="89" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#0b5d57">任意页边界命中</text>
+
+  <!-- KV Pages P0..P5 -->
+  <rect x="38" y="109" width="54" height="28" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="65" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">KV P0</text>
+
+  <rect x="100" y="109" width="54" height="28" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="127" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">KV P1</text>
+
+  <rect x="162" y="109" width="54" height="28" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="189" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">KV P2</text>
+
+  <rect x="224" y="109" width="54" height="28" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="251" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">KV P3</text>
+
+  <!-- Branch cut line at j -->
+  <line x1="286" y1="104" x2="286" y2="142" stroke="#65a30d" stroke-width="1.8" stroke-dasharray="3,2"/>
+  <rect x="252" y="143" width="68" height="17" rx="8.5" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+  <text x="286" y="155" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#365314">分支点 j</text>
+
+  <rect x="294" y="109" width="54" height="28" rx="5" fill="#f8fbfa" stroke="#9fb3ad" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="321" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">KV P4</text>
+
+  <rect x="356" y="109" width="54" height="28" rx="5" fill="#f8fbfa" stroke="#9fb3ad" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="383" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" fill="#576b66">KV P5</text>
+
+  <text x="430" y="127" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12" fill="#576b66">...</text>
+
+  <!-- Reusable prefix bracket -->
+  <path d="M 38 142 L 38 148 L 242 148 L 242 142" fill="none" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="140" y="162" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="600" fill="#0b5d57">直接切片复用 KV[0..j]</text>
+
+  <text x="38" y="180" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">• 历史逐 Token 独立编址：新分支仅增量计算后缀，单 Token 约 32 KiB</text>
+  <text x="38" y="196" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#0b5d57">• RadixAttention 在任意 KV 页边界实现零浪费连续前缀命中</text>
+
+  <!-- ==================== TOP RIGHT: HYBRID GDN IN-PLACE STATE DISCRETIZATION ==================== -->
+  <rect x="486" y="72" width="450" height="132" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+  <path d="M 487 84 Q 487 73 498 73 L 924 73 Q 935 73 935 84 L 935 98 L 487 98 Z" fill="#fef3c7"/>
+  <line x1="486" y1="98" x2="936" y2="98" stroke="#e5c88c" stroke-width="1"/>
+  <text x="498" y="90" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#92400e">2. Hybrid 线性层（Gated DeltaNet）：原地覆写（离散化）</text>
+  <rect x="836" y="77" width="88" height="17" rx="8.5" fill="#fee2e2" stroke="#dc2626" stroke-width="0.9"/>
+  <text x="880" y="89" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#991b1b">无法代数回滚</text>
+
+  <!-- Recurrent state in-place chain -->
+  <rect x="500" y="107" width="42" height="24" rx="5" fill="#f8fbfa" stroke="#94a3b8" stroke-width="1.1"/>
+  <text x="521" y="123" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#475569">S₀</text>
+  <line x1="544" y1="119" x2="564" y2="119" stroke="#4f46e5" stroke-width="1.5" marker-end="url(#arr-indigo)"/>
+
+  <rect x="568" y="107" width="102" height="24" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1" stroke-dasharray="3,2"/>
+  <text x="619" y="123" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="600" fill="#991b1b">S_j（已被覆写）</text>
+  <line x1="672" y1="119" x2="692" y2="119" stroke="#4f46e5" stroke-width="1.5" marker-end="url(#arr-indigo)"/>
+
+  <rect x="696" y="107" width="94" height="24" rx="5" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="743" y="123" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#312e81">S_n (最新)</text>
+
+  <rect x="800" y="107" width="124" height="24" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1"/>
+  <text x="862" y="123" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#991b1b">✕ S_n ⇏ S_j 不可逆</text>
+
+  <!-- Discrete Checkpoint Grid Bar (SGLang@8192) -->
+  <rect x="500" y="143" width="424" height="22" rx="4" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1"/>
+  <!-- Wasted recompute segment from Ckpt 0 to branch j -->
+  <rect x="556" y="144" width="176" height="20" rx="2" fill="#fee2e2" stroke="#dc2626" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="644" y="158" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#991b1b">回退至 Ckpt 0 重算尾部</text>
+  <!-- Checkpoint 0 pin -->
+  <rect x="500" y="143" width="54" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="527" y="158" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#92400e">Ckpt 0</text>
+  <!-- Branch j marker -->
+  <line x1="734" y1="139" x2="734" y2="169" stroke="#dc2626" stroke-width="1.8"/>
+  <text x="760" y="158" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#991b1b">分支 j</text>
+  <!-- Checkpoint 8192 pin -->
+  <rect x="848" y="143" width="76" height="22" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="886" y="158" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#92400e">Ckpt 8192</text>
+
+  <text x="500" y="180" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#78350f">• 单个线性状态快照约 49 MiB（约 1,500× 单 Token KV），被迫稀疏打点</text>
+  <text x="500" y="196" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#991b1b">• 网格间分支即使 FA 层全命中，也只能退回上一个检查点重做 Prefill</text>
+
+  <!-- ==================== BOTTOM MAIN PANEL: SUFFIXREPLAY ARCHITECTURE ==================== -->
+  <rect x="24" y="216" width="912" height="250" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <path d="M 25 228 Q 25 217 36 217 L 924 217 Q 935 217 935 228 L 935 244 L 25 244 Z" fill="#0d1d1a"/>
+  <text x="38" y="235" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12.5" font-weight="700" fill="#effff9">3. SuffixReplay 破局：两级稀疏锚点 Sidecar + 有界后缀重放（“让线性状态遗忘遥远过去”）</text>
+  <rect x="760" y="221" width="162" height="19" rx="9.5" fill="#0f766e"/>
+  <text x="841" y="234" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#ffffff">恢复 64-tok 页级连续复用</text>
+
+  <!-- ========== COL A: LAYER-WISE + TOKEN-WISE SPARSE ANCHORS (x=38..324, w=286) ========== -->
+  <rect x="38" y="254" width="286" height="202" rx="9" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="50" y="273" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">A. 两级稀疏锚点（取代全量检查点）</text>
+
+  <!-- Sub-box A1: Layer-wise Group-Entry Anchor -->
+  <rect x="48" y="282" width="266" height="72" rx="7" fill="#ffffff" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="58" y="298" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#13201d">层间稀疏：按 3:1 组入口存 1 份输入 h</text>
+
+  <!-- 3 GDN + 1 FA layer chain -->
+  <rect x="56" y="306" width="36" height="22" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+  <text x="74" y="321" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#365314">锚 h</text>
+  <line x1="93" y1="317" x2="103" y2="317" stroke="#65a30d" stroke-width="1.3" marker-end="url(#arr-lime)"/>
+
+  <rect x="106" y="306" width="42" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="127" y="321" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#312e81">GDN 1</text>
+
+  <rect x="152" y="306" width="42" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="173" y="321" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#312e81">GDN 2</text>
+
+  <rect x="198" y="306" width="42" height="22" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+  <text x="219" y="321" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#312e81">GDN 3</text>
+
+  <rect x="248" y="306" width="58" height="22" rx="4" fill="#f8fbfa" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="277" y="321" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#64748b">FA 跳过</text>
+
+  <text x="58" y="345" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#576b66">各线性组独立重放，误差被截断在组内不跨层累积</text>
+
+  <!-- Sub-box A2: Token-wise Dense Sampling -->
+  <rect x="48" y="362" width="266" height="84" rx="7" fill="#ffffff" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="58" y="378" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#13201d">词间稀疏：64-tok 页尾稠密采样（ρ = 1/16）</text>
+
+  <!-- 16 visual slots (12 skipped gray, 4 retained lime at page boundary) -->
+  <rect x="58" y="387" width="182" height="18" rx="3" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="149" y="400" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#64748b">页内前 60 Token（不存锚点）</text>
+  <rect x="242" y="387" width="64" height="18" rx="3" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+  <text x="274" y="400" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="700" fill="#365314">末尾 4 锚</text>
+
+  <text x="58" y="421" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#576b66">公式：A · d · 2ρ B/tok，与 64-tok 页边界自然对齐</text>
+  <text x="58" y="438" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#0b5d57">Qwen3.5-4B: 2.2 KiB/tok (0.36× SGLang)</text>
+
+  <!-- Arrow A -> B -->
+  <line x1="326" y1="355" x2="342" y2="355" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+
+  <!-- ========== COL B: RADIX TREE + DECOUPLED ANCHOR SIDECAR (x=346..618, w=272) ========== -->
+  <rect x="346" y="254" width="272" height="202" rx="9" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="358" y="273" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">B. Radix Tree + 独立 Anchor Sidecar</text>
+
+  <!-- Mini Radix Tree Box -->
+  <rect x="356" y="282" width="252" height="72" rx="7" fill="#ffffff" stroke="#dbe5e1" stroke-width="1"/>
+  <rect x="454" y="288" width="56" height="18" rx="9" fill="#0d1d1a"/>
+  <text x="482" y="301" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#effff9">Radix</text>
+  <line x1="482" y1="306" x2="482" y2="316" stroke="#0f766e" stroke-width="1.4"/>
+  <rect x="382" y="316" width="200" height="22" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="482" y="331" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#0b5d57">共享页节点 P0..P3（绑定 KV + 锚点）</text>
+  <text x="482" y="349" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#576b66">同生命周期准入 / LRU 淘汰 · 物理放置彻底解耦</text>
+
+  <!-- Two decoupled arrows -->
+  <line x1="422" y1="354" x2="422" y2="365" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+  <line x1="542" y1="354" x2="542" y2="365" stroke="#4f46e5" stroke-width="1.4" marker-end="url(#arr-indigo)"/>
+
+  <!-- Decoupled Pool 1: GPU HBM KV Pool -->
+  <rect x="356" y="368" width="122" height="78" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="417" y="385" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#0b5d57">GPU HBM KV 池</text>
+  <text x="417" y="403" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#13201d">FA 层 KV 页常驻</text>
+  <text x="417" y="419" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#13201d">续写全程持续读取</text>
+  <text x="417" y="436" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#0b5d57">无固定检查点槽锁死</text>
+
+  <!-- Decoupled Pool 2: Host DRAM Anchor Sidecar -->
+  <rect x="486" y="368" width="122" height="78" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="547" y="385" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#312e81">Host 锚点 Sidecar</text>
+  <text x="547" y="403" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#1e1b4b">图内直写 · 页满刷盘</text>
+  <text x="547" y="419" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#1e1b4b">每页仅传 ~140 KB</text>
+  <text x="547" y="436" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#312e81">命中仅取近尾 k 锚点</text>
+
+  <!-- Arrow B -> C -->
+  <line x1="620" y1="355" x2="636" y2="355" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+
+  <!-- ========== COL C: BOUNDED SUFFIX REPLAY & PIPELINED HANDOFF (x=640..922, w=282) ========== -->
+  <rect x="640" y="254" width="282" height="202" rx="9" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="652" y="273" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="700" fill="#0b5d57">C. 有界后缀重放与逐组流水交接</text>
+
+  <!-- Formula highlight badge -->
+  <rect x="650" y="282" width="262" height="44" rx="7" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+  <text x="781" y="299" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#365314">S'_j = f(h_{j-k+1}, ..., h_j)</text>
+  <text x="781" y="317" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.8" font-weight="600" fill="#365314">k = min(0.05n, k_max) · 借衰减门 α_t 逼近真态 S_j</text>
+
+  <!-- 3-stream pipeline diagram -->
+  <rect x="650" y="334" width="262" height="74" rx="7" fill="#ffffff" stroke="#dbe5e1" stroke-width="1"/>
+
+  <text x="658" y="352" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#4f46e5">Copy</text>
+  <rect x="698" y="340" width="94" height="17" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="745" y="352" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#312e81">异步预取 k 锚点</text>
+
+  <text x="658" y="375" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#d97706">Replay</text>
+  <rect x="746" y="363" width="52" height="17" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="772" y="375" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#92400e">组1重放</text>
+  <rect x="802" y="363" width="52" height="17" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="828" y="375" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#92400e">组2重放</text>
+  <rect x="858" y="363" width="46" height="17" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="881" y="375" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#92400e">...</text>
+
+  <text x="658" y="398" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#0b5d57">Extend</text>
+  <rect x="798" y="386" width="54" height="17" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="825" y="398" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#0b5d57">组1前向</text>
+  <rect x="856" y="386" width="48" height="17" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+  <text x="880" y="398" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="600" fill="#0b5d57">组2...</text>
+
+  <!-- Crisp Handoff Arrows -->
+  <path d="M 745 357 L 758 362" fill="none" stroke="#4f46e5" stroke-width="1.3"/>
+  <path d="M 796 380 L 802 385" fill="none" stroke="#65a30d" stroke-width="1.4"/>
+  <path d="M 852 380 L 858 385" fill="none" stroke="#65a30d" stroke-width="1.4"/>
+
+  <!-- Bottom summary bullets in Col C -->
+  <text x="652" y="427" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" fill="#13201d">• 批打包重放图（Batched Replay Graph）与前向掩盖</text>
+  <text x="652" y="445" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="600" fill="#0b5d57">• Qwen3.5 达 &gt;99% 精度 (k=128) · 多轮热态免重放</text>
+
+  <!-- ==================== FOOTER SUMMARY BAR ==================== -->
+  <rect x="24" y="476" width="912" height="32" rx="8" fill="#eaf7f4" stroke="#c7d6d1" stroke-width="1"/>
+  <text x="480" y="496" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11.5" font-weight="600" fill="#13201d">核心收益（SuffixReplay 集成 SGLang）：64-tok 页级连续命中 · 存储仅 SGLang@8192 的 0.36–0.51× · 分支 TTFT 降 15–70% · 超显存吞吐 2.3–4.3×</text>
+</svg>

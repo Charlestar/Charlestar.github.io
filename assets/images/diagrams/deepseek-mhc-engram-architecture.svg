@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="DeepSeek mHC 流形约束超连接与 Engram 条件记忆双架构对比及协同图">
+  <title>DeepSeek 底层架构双探：mHC 流形约束超连接 vs Engram 条件记忆</title>
+  <desc>左侧展示 mHC 如何通过 Sinkhorn-Knopp 迭代将 n=4 宽残差混合矩阵投影至 Birkhoff 双随机流形，保持谱范数上界与跨层组合封闭性；右侧展示 Engram 如何通过词表压缩、多头 N-gram 哈希、CPU DRAM 异步预取与上下文门控将静态记忆剥离出 MoE 动态计算；底部展示二者多分支原生融合机制。</desc>
+  <defs>
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0f766e"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#d97706"/>
+    </marker>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#49615b"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="540" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="538" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="36" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="17.5" font-weight="700" fill="#13201d">DeepSeek 底层架构双探：mHC 流形约束超连接 vs Engram 条件记忆</text>
+  <text x="28" y="58" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" fill="#576b66">左侧用 Birkhoff 双随机流形驯服宽残差流的跨层信号爆炸，右侧用 O(1) 确定性哈希查表将静态记忆剥离出 MoE 计算</text>
+  <line x1="28" y1="72" x2="932" y2="72" stroke="#dbe5e1" stroke-width="1"/>
+
+  <!-- ==================== LEFT CARD: mHC (x=28..470, w=442, y=84..426, h=342) ==================== -->
+  <rect x="28" y="84" width="442" height="342" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="28" y="84" width="442" height="34" rx="12" fill="#e0e7ff"/>
+  <rect x="28" y="104" width="442" height="14" fill="#e0e7ff"/>
+  <line x1="28" y1="118" x2="470" y2="118" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="44" y="106" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#312e81">mHC：流形约束超连接</text>
+  <rect x="310" y="91" width="146" height="20" rx="10" fill="#ffffff" stroke="#4f46e5" stroke-width="1"/>
+  <text x="383" y="105" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#312e81">宽残差流 n = 4 · t = 20</text>
+
+  <!-- mHC Input Stream Bar (y=128..164) -->
+  <rect x="44" y="128" width="410" height="36" rx="8" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="56" y="150" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#13201d">输入残差流 x_l ∈ ℝ^(n×C)</text>
+  <g fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1">
+    <rect x="220" y="135" width="50" height="22" rx="4"/>
+    <rect x="278" y="135" width="50" height="22" rx="4"/>
+    <rect x="336" y="135" width="50" height="22" rx="4"/>
+    <rect x="394" y="135" width="50" height="22" rx="4"/>
+  </g>
+  <text x="245" y="150" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#312e81">流 S₀</text>
+  <text x="303" y="150" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#312e81">流 S₁</text>
+  <text x="361" y="150" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#312e81">流 S₂</text>
+  <text x="419" y="150" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#312e81">流 S₃</text>
+
+  <!-- Split Connectors -->
+  <line x1="249" y1="164" x2="249" y2="171" stroke="#49615b" stroke-width="1.3"/>
+  <line x1="146" y1="171" x2="359" y2="171" stroke="#49615b" stroke-width="1.3"/>
+  <line x1="146" y1="171" x2="146" y2="178" stroke="#4f46e5" stroke-width="1.4" marker-end="url(#arr-indigo)"/>
+  <line x1="359" y1="171" x2="359" y2="178" stroke="#d97706" stroke-width="1.4" marker-end="url(#arr-amber)"/>
+
+  <!-- Left Branch: Residual Mixing & Sinkhorn-Knopp (x=44..248, w=204) -->
+  <rect x="44" y="180" width="204" height="44" rx="7" fill="#ffffff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="146" y="198" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#312e81">残差混合 logits H̃_l^res</text>
+  <text x="146" y="216" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#576b66">α·mat(RMS(vec(x_l))φ) + b</text>
+
+  <line x1="146" y1="224" x2="146" y2="236" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <rect x="44" y="238" width="204" height="64" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="146" y="256" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">Sinkhorn-Knopp 流形投影</text>
+  <text x="146" y="274" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10" fill="#0b5d57">M^(0)=exp(H̃) → 20 步行列归一</text>
+  <text x="146" y="292" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#0b5d57">Birkhoff 多面体：行和=列和=1, ≥0</text>
+
+  <!-- Right Branch: Layer Function F (x=264..454, w=190) -->
+  <rect x="264" y="179" width="190" height="29" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="359" y="198" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#92400e">H_l^pre = σ(H̃) : n×C → C</text>
+
+  <line x1="359" y1="208" x2="359" y2="217" stroke="#49615b" stroke-width="1.4" marker-end="url(#arr-slate)"/>
+
+  <rect x="264" y="219" width="190" height="42" rx="7" fill="#ffffff" stroke="#49615b" stroke-width="1.2"/>
+  <text x="359" y="235" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#13201d">层计算单元 F(·, W_l)</text>
+  <text x="359" y="253" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#576b66">MLA Attention / DeepSeekMoE</text>
+
+  <line x1="359" y1="261" x2="359" y2="270" stroke="#d97706" stroke-width="1.4" marker-end="url(#arr-amber)"/>
+
+  <rect x="264" y="272" width="190" height="30" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
+  <text x="359" y="291" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#92400e">H_l^post = 2σ(H̃) : C → n×C</text>
+
+  <!-- Merge Arrows to Output Equation -->
+  <line x1="146" y1="302" x2="146" y2="313" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+  <line x1="359" y1="302" x2="359" y2="313" stroke="#d97706" stroke-width="1.5" marker-end="url(#arr-amber)"/>
+
+  <rect x="44" y="315" width="410" height="28" rx="7" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="249" y="333" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#0b5d57">x_(l+1) = H_l^res · x_l + (H_l^post)ᵀ · F(H_l^pre · x_l)</text>
+
+  <!-- Left Card Summary Box -->
+  <rect x="44" y="351" width="410" height="65" rx="8" fill="#f8fbfa" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="56" y="369" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#13201d">· 范数守恒与封闭性：谱范数上界 ≤ 1，L 层连乘仍封闭于双随机流形</text>
+  <text x="56" y="388" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">· 27B 复合增益峰值：无约束 HC ~3000× → mHC 压至 ~1.6×</text>
+  <text x="56" y="407" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">· TileLang 融合 + 块重算 + DualPipe：n=4 时间开销仅 +6.7%</text>
+
+  <!-- ==================== RIGHT CARD: Engram (x=490..932, w=442, y=84..426, h=342) ==================== -->
+  <rect x="490" y="84" width="442" height="342" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+  <rect x="490" y="84" width="442" height="34" rx="12" fill="#eaf7f4"/>
+  <rect x="490" y="104" width="442" height="14" fill="#eaf7f4"/>
+  <line x1="490" y1="118" x2="932" y2="118" stroke="#b9e2d9" stroke-width="1"/>
+  <text x="506" y="106" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="13.5" font-weight="700" fill="#0b5d57">Engram：可扩展条件记忆</text>
+  <rect x="774" y="91" width="144" height="20" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="1"/>
+  <text x="846" y="105" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#0b5d57">O(1) 哈希 · 确定性预取</text>
+
+  <!-- Top Row: Tokenizer Compression & Multi-Head Hashing (y=128..168) -->
+  <rect x="506" y="128" width="112" height="40" rx="7" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="562" y="145" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#13201d">输入 Token ID</text>
+  <text x="562" y="161" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#576b66">纯静态序列确定寻址</text>
+
+  <line x1="618" y1="148" x2="629" y2="148" stroke="#4f46e5" stroke-width="1.4" marker-end="url(#arr-indigo)"/>
+
+  <rect x="631" y="128" width="132" height="40" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="697" y="145" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#312e81">词表压缩 P: V→V′</text>
+  <text x="697" y="161" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#312e81">NFKC/小写（缩减 23%）</text>
+
+  <line x1="763" y1="148" x2="774" y2="148" stroke="#0f766e" stroke-width="1.4" marker-end="url(#arr-teal)"/>
+
+  <rect x="776" y="128" width="140" height="40" rx="7" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="846" y="145" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#0b5d57">K=8 多头哈希 φ_(n,k)</text>
+  <text x="846" y="161" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#0b5d57">2/3-gram 乘异或 mod 素数</text>
+
+  <!-- Routing Arrow from Hash down to Host DRAM -->
+  <path d="M 846 168 L 846 176 L 589 176 L 589 183" fill="none" stroke="#d97706" stroke-width="1.4" marker-end="url(#arr-amber)"/>
+
+  <!-- Left Column: Host DRAM Offload & Prefetch (x=506..672, w=166) -->
+  <rect x="506" y="185" width="166" height="104" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="1.3" stroke-dasharray="5,3"/>
+  <text x="589" y="202" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#92400e">CPU Host DRAM 卸载</text>
+  <text x="589" y="219" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" fill="#92400e">百亿级素数表 E_(n,k)</text>
+  <text x="589" y="236" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#92400e">Zipf 分层: HBM/DRAM/SSD</text>
+  <rect x="516" y="245" width="146" height="36" rx="5" fill="#ffffff" stroke="#f5d08a" stroke-width="1"/>
+  <text x="589" y="260" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" font-weight="700" fill="#92400e">异步 PCIe 预取重叠</text>
+  <text x="589" y="275" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9" fill="#576b66">掩盖在 GPU 前序层计算内</text>
+
+  <rect x="506" y="296" width="166" height="47" rx="7" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+  <text x="589" y="315" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10" font-weight="700" fill="#13201d">与 MoE 的系统本质差异</text>
+  <text x="589" y="332" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#576b66">不依赖隐状态，推理前已知索引</text>
+
+  <!-- Async PCIe Arrow from Host DRAM to GPU Gating -->
+  <line x1="672" y1="208" x2="698" y2="208" stroke="#d97706" stroke-width="1.6" stroke-dasharray="4,2" marker-end="url(#arr-amber)"/>
+
+  <!-- Right Column: Context-Aware Gating, Conv1D, Residual Injection (x=700..916, w=216) -->
+  <rect x="700" y="184" width="216" height="46" rx="7" fill="#ffffff" stroke="#0f766e" stroke-width="1.3"/>
+  <text x="808" y="202" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">拼接 e_t + 上下文感知门控</text>
+  <text x="808" y="220" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" fill="#49615b">α_t = σ(RMS(h_t)ᵀRMS(W_K e_t)/√d)</text>
+
+  <line x1="808" y1="230" x2="808" y2="240" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr-teal)"/>
+
+  <rect x="700" y="242" width="216" height="44" rx="7" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="808" y="260" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="10.5" font-weight="700" fill="#0b5d57">因果 Conv1D (w=4, δ=N) + SiLU</text>
+  <text x="808" y="277" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#49615b">零初始化卷积 · 滤除冲突与多义噪声</text>
+
+  <line x1="808" y1="286" x2="808" y2="296" stroke="#4f46e5" stroke-width="1.5" marker-end="url(#arr-indigo)"/>
+
+  <rect x="700" y="298" width="216" height="45" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+  <text x="808" y="316" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#312e81">H^(ℓ) ← H^(ℓ) + Y（残差注入）</text>
+  <text x="808" y="334" text-anchor="middle" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="9.5" fill="#312e81">仅插早/中层 (L2, L15) → Attn + MoE</text>
+
+  <!-- Right Card Summary Box -->
+  <rect x="506" y="351" width="410" height="65" rx="8" fill="#f8fbfa" stroke="#dbe5e1" stroke-width="1"/>
+  <text x="518" y="369" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#13201d">· 稀疏分配 U 型律：MoE 占 75%–80%、Engram 占 20%–25% 最优</text>
+  <text x="518" y="388" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">· 等参等算力 27B：BBH +5.0 · MMLU +3.0 · MQ-NIAH 84.2→97.0</text>
+  <text x="518" y="407" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">· 100B 记忆表卸载 CPU DRAM：推理吞吐开销仅 1.9%–2.8% (&lt;3%)</text>
+
+  <!-- ==================== BOTTOM SYNERGY STRIP (x=28..932, y=438..524, h=86) ==================== -->
+  <rect x="28" y="438" width="904" height="86" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.2"/>
+
+  <!-- Left Half: Multi-branch Native Fusion -->
+  <text x="44" y="460" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">原生融合：Engram × mHC（M = 4 分支参数共享）</text>
+  <text x="44" y="483" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">· 4 条残差分支共享 1 套稀疏记忆表与 W_V，各配独立键投影 W_K^(m)</text>
+  <text x="44" y="505" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#0b5d57">· 5 组线性投影合并为单次密集 FP8 GEMM，兼顾分支门控与算力利用</text>
+
+  <!-- Vertical Divider -->
+  <line x1="478" y1="450" x2="478" y2="512" stroke="#dbe5e1" stroke-width="1.2"/>
+
+  <!-- Right Half: Architectural Division of Labor -->
+  <text x="494" y="460" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="12" font-weight="700" fill="#13201d">系统分工：卸除静态重组 + 稳态拓宽信息通道</text>
+  <text x="494" y="483" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" fill="#49615b">· Engram 接管早期局部模式查表（CKA 显示 L5 ≈ MoE L12），深化网络</text>
+  <text x="494" y="505" font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="11" font-weight="700" fill="#312e81">· mHC 守住宽残差跨层范数守恒，把 Attention 与 MoE 算力留给长程推理</text>
+</svg>

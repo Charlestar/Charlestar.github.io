@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="uec-title uec-desc">
+  <title id="uec-title">RoCEv2 无损以太网与 Ultra Ethernet（UET）逐包喷洒架构对比</title>
+  <desc id="uec-desc">上部展示传统 RoCEv2 在 ECMP 流级哈希下多流冲突于单一 Spine 路径、其他路径空闲、拥塞触发 PFC PAUSE 逐跳反压与队头阻塞，且接收端严格保序遇到乱序即触发 Go-Back-N 重传；下部展示 Ultra Ethernet UET 通过每包改写 UDP Entropy Value 实现全路径逐包喷洒，接收端 SES/PDS 按包头目标地址乱序直写 GPU HBM 无需重排缓冲，并用高优 TC-High 通道回传 ECN、RTT、Packet Trimming 与 RCCC 信用实现无 PFC 高效拥塞控制。</desc>
+
+  <defs>
+    <marker id="uec-arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+    <marker id="uec-arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0f766e"/>
+    </marker>
+    <marker id="uec-arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="uec-arrow-lime" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#65a30d"/>
+    </marker>
+    <marker id="uec-arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="uec-arrow-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="520" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <g font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+    <!-- Header -->
+    <text x="26" y="31" font-size="17.5" font-weight="700" fill="#13201d">RoCEv2 无损以太网 vs Ultra Ethernet（UET）：摆脱 PFC 与 ECMP 路径锁定</text>
+    <text x="26" y="50" font-size="12" fill="#576b66">从“静态 QP + 流级哈希碰撞 + PFC 逐跳反压”转向“动态 PDC + 逐包喷洒 + 乱序直写 HBM + NSCC/RCCC 端侧控拥”</text>
+    <line x1="24" y1="60" x2="936" y2="60" stroke="#dbe5e1" stroke-width="1"/>
+
+    <!-- ==================== TIER A: RoCEv2 Baseline (y=69..239) ==================== -->
+    <rect x="24" y="69" width="912" height="170" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.3"/>
+    <rect x="36" y="77" width="496" height="24" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="48" y="93" font-size="11.5" font-weight="700" fill="#92400e">A. 传统 RoCEv2（无损以太网 + ECMP 流级哈希）：哈希冲突与 PFC 反压连锁</text>
+
+    <rect x="684" y="77" width="240" height="24" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+    <text x="804" y="93" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">严格保序：乱序即判丢包 → Go-Back-N</text>
+
+    <!-- Source NIC (RoCEv2) -->
+    <rect x="36" y="108" width="146" height="96" rx="9" fill="#f8fbfa"/>
+    <path d="M 36 117 Q 36 108 45 108 L 173 108 Q 182 108 182 117 L 182 131 L 36 131 Z" fill="#0d1d1a"/>
+    <rect x="36" y="108" width="146" height="96" rx="9" fill="none" stroke="#c7d6d1" stroke-width="1.3"/>
+    <text x="109" y="123" text-anchor="middle" font-size="11" font-weight="700" fill="#effff9">源端 GPU / RoCEv2 网卡</text>
+    <text x="109" y="149" text-anchor="middle" font-size="11" font-weight="600" fill="#13201d">静态 QP 建链 O(P²N)</text>
+    <text x="109" y="167" text-anchor="middle" font-size="10.5" fill="#49615b">Flow 1/2 各自固定 5 元组</text>
+    <text x="109" y="185" text-anchor="middle" font-size="10.5" font-weight="600" fill="#991b1b">单流锁定单一路径</text>
+
+    <!-- Source -> Leaf A -->
+    <path d="M 182 144 L 210 144" fill="none" stroke="#dc2626" stroke-width="2" marker-end="url(#uec-arrow-red)"/>
+    <path d="M 182 162 L 210 162" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#uec-arrow-amber)"/>
+
+    <!-- Leaf A (Top) -->
+    <rect x="214" y="122" width="74" height="64" rx="8" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+    <text x="251" y="149" text-anchor="middle" font-size="11.5" font-weight="700" fill="#13201d">Leaf A</text>
+    <text x="251" y="167" text-anchor="middle" font-size="10.5" fill="#92400e">流级 ECMP</text>
+
+    <!-- Leaf A -> Spines (Top) -->
+    <path d="M 288 136 L 341 118" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <path d="M 288 148 L 341 141" fill="none" stroke="#dc2626" stroke-width="2.2" marker-end="url(#uec-arrow-red)"/>
+    <path d="M 288 156 L 341 149" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#uec-arrow-amber)"/>
+    <path d="M 288 166 L 341 170" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <path d="M 288 175 L 341 194" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+
+    <!-- Spines (Top): Spine 1 congested, others idle -->
+    <rect x="345" y="108" width="170" height="20" rx="5" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1.1" stroke-dasharray="4 3"/>
+    <text x="430" y="122" text-anchor="middle" font-size="10.5" fill="#64748b">Spine 0 · 空闲（0%）</text>
+
+    <rect x="345" y="132" width="170" height="24" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+    <text x="430" y="148" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">Spine 1 · 哈希碰撞拥塞!</text>
+
+    <rect x="345" y="160" width="170" height="20" rx="5" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1.1" stroke-dasharray="4 3"/>
+    <text x="430" y="174" text-anchor="middle" font-size="10.5" fill="#64748b">Spine 2 · 空闲（0%）</text>
+
+    <rect x="345" y="184" width="170" height="20" rx="5" fill="#f8fbfa" stroke="#cbd5e1" stroke-width="1.1" stroke-dasharray="4 3"/>
+    <text x="430" y="198" text-anchor="middle" font-size="10.5" fill="#64748b">Spine 3 · 空闲（0%）</text>
+
+    <!-- Spines -> Leaf B (Top) -->
+    <path d="M 515 118 L 568 136" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <path d="M 515 141 L 568 148" fill="none" stroke="#dc2626" stroke-width="2.2" marker-end="url(#uec-arrow-red)"/>
+    <path d="M 515 149 L 568 156" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#uec-arrow-amber)"/>
+    <path d="M 515 170 L 568 166" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+    <path d="M 515 194 L 568 175" fill="none" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="4 3"/>
+
+    <!-- Leaf B (Top) -->
+    <rect x="572" y="121" width="76" height="66" rx="8" fill="#fee2e2" stroke="#dc2626" stroke-width="1.4"/>
+    <text x="610" y="142" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">Leaf B</text>
+    <text x="610" y="160" text-anchor="middle" font-size="10.5" fill="#991b1b">队列满载</text>
+    <text x="610" y="176" text-anchor="middle" font-size="10" fill="#dc2626">高 Headroom</text>
+
+    <!-- Leaf B -> Target NIC (Top) -->
+    <path d="M 648 154 L 676 154" fill="none" stroke="#dc2626" stroke-width="2.2" marker-end="url(#uec-arrow-red)"/>
+
+    <!-- Target NIC + HBM (Top) -->
+    <rect x="680" y="108" width="112" height="96" rx="8" fill="#ffffff" stroke="#d97706" stroke-width="1.3"/>
+    <text x="736" y="129" text-anchor="middle" font-size="11" font-weight="700" fill="#13201d">目标 RoCEv2</text>
+    <text x="736" y="149" text-anchor="middle" font-size="10.5" fill="#92400e">严格按 PSN 保序</text>
+    <text x="736" y="167" text-anchor="middle" font-size="10.5" fill="#991b1b">单包丢/乱序即</text>
+    <text x="736" y="185" text-anchor="middle" font-size="10.5" font-weight="700" fill="#dc2626">回退重传整窗</text>
+
+    <path d="M 792 154 L 806 154" fill="none" stroke="#d97706" stroke-width="1.8" marker-end="url(#uec-arrow-amber)"/>
+
+    <rect x="810" y="108" width="114" height="96" rx="8" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.2"/>
+    <text x="867" y="129" text-anchor="middle" font-size="11" font-weight="700" fill="#13201d">目标 GPU HBM</text>
+    <rect x="822" y="140" width="90" height="19" rx="4" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+    <text x="867" y="153" text-anchor="middle" font-size="10" font-weight="600" fill="#991b1b">单流带宽腰斩</text>
+    <rect x="822" y="166" width="90" height="26" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="867" y="183" text-anchor="middle" font-size="10" fill="#92400e">集合通信拖尾</text>
+
+    <!-- PFC Backpressure Reverse Path (cleanly in y=209..233 corridor) -->
+    <path d="M 610 187 L 610 221 L 109 221 L 109 208" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#uec-arrow-red)"/>
+    <path d="M 251 221 L 251 190" fill="none" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#uec-arrow-red)"/>
+    <rect x="272" y="210" width="320" height="22" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1.1"/>
+    <text x="432" y="225" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991b1b">← PFC PAUSE 逐跳反压：队头阻塞（HoL）与死锁风暴风险</text>
+
+    <!-- ==================== TIER B: Ultra Ethernet UET (y=248..466) ==================== -->
+    <rect x="24" y="248" width="912" height="218" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.6"/>
+    <rect x="36" y="256" width="516" height="24" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="48" y="272" font-size="11.5" font-weight="700" fill="#0b5d57">B. Ultra Ethernet（UET 有损以太网）：逐包喷洒 + 乱序直写 HBM + 端侧遥测控拥</text>
+
+    <rect x="658" y="256" width="266" height="24" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+    <text x="791" y="272" text-anchor="middle" font-size="11" font-weight="700" fill="#365314">摆脱 PFC 无损 · RUD 乱序直写 + SACK 选择重传</text>
+
+    <!-- Source FEP (UET) -->
+    <rect x="36" y="288" width="146" height="114" rx="9" fill="#eaf7f4"/>
+    <path d="M 36 297 Q 36 288 45 288 L 173 288 Q 182 288 182 297 L 182 311 L 36 311 Z" fill="#0d1d1a"/>
+    <rect x="36" y="288" width="146" height="114" rx="9" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="109" y="303" text-anchor="middle" font-size="11" font-weight="700" fill="#effff9">源端 FEP（UET 网卡）</text>
+    <text x="109" y="328" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">动态 PDC（0-RTT 建链）</text>
+    <text x="109" y="347" text-anchor="middle" font-size="10.5" fill="#13201d">逐包改写 UDP Src Port</text>
+    <text x="109" y="365" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0b5d57">熵值 EV 喷洒 P0..P3</text>
+    <text x="109" y="384" text-anchor="middle" font-size="10" fill="#49615b">单流吃满全部上行链</text>
+
+    <!-- Source FEP -> Leaf A -->
+    <path d="M 182 330 L 210 330" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 182 345 L 210 345" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 182 360 L 210 360" fill="none" stroke="#65a30d" stroke-width="2" marker-end="url(#uec-arrow-lime)"/>
+
+    <!-- Leaf A (Bottom) -->
+    <rect x="214" y="314" width="74" height="62" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="251" y="340" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">Leaf A</text>
+    <text x="251" y="358" text-anchor="middle" font-size="10.5" fill="#0b5d57">标准 ECMP</text>
+
+    <!-- Leaf A -> All 4 Spines (Spraying!) -->
+    <path d="M 288 326 L 341 300" fill="none" stroke="#0f766e" stroke-width="2.1" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 288 338 L 341 329" fill="none" stroke="#0f766e" stroke-width="2.1" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 288 352 L 341 359" fill="none" stroke="#d97706" stroke-width="2.1" marker-end="url(#uec-arrow-amber)"/>
+    <path d="M 288 364 L 341 390" fill="none" stroke="#65a30d" stroke-width="2.3" marker-end="url(#uec-arrow-lime)"/>
+
+    <!-- Spines (Bottom): All 4 utilized! -->
+    <rect x="345" y="288" width="170" height="24" rx="5" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="430" y="304" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0b5d57">Spine 0 · P0 (EV#1) 畅通</text>
+
+    <rect x="345" y="317" width="170" height="24" rx="5" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="430" y="333" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0b5d57">Spine 1 · P1 (EV#2) 畅通</text>
+
+    <rect x="345" y="346" width="170" height="26" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.3"/>
+    <text x="430" y="363" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">Spine 2 · P2 瞬拥→ECN/裁剪</text>
+
+    <rect x="345" y="378" width="170" height="24" rx="5" fill="#ecfccb" stroke="#65a30d" stroke-width="1.3"/>
+    <text x="430" y="394" text-anchor="middle" font-size="10.5" font-weight="700" fill="#365314">Spine 3 · P3 (EV#4) REPS避障</text>
+
+    <!-- All 4 Spines -> Leaf B -->
+    <path d="M 515 300 L 568 326" fill="none" stroke="#0f766e" stroke-width="2.1" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 515 329 L 568 338" fill="none" stroke="#0f766e" stroke-width="2.1" marker-end="url(#uec-arrow-teal)"/>
+    <path d="M 515 359 L 568 352" fill="none" stroke="#d97706" stroke-width="2.1" stroke-dasharray="4 2" marker-end="url(#uec-arrow-amber)"/>
+    <path d="M 515 390 L 568 364" fill="none" stroke="#65a30d" stroke-width="2.3" marker-end="url(#uec-arrow-lime)"/>
+
+    <!-- Leaf B (Bottom) -->
+    <rect x="572" y="313" width="76" height="64" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="610" y="335" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">Leaf B</text>
+    <text x="610" y="353" text-anchor="middle" font-size="10.5" fill="#0b5d57">出口 ECN</text>
+    <text x="610" y="369" text-anchor="middle" font-size="10" fill="#49615b">可选包裁剪</text>
+
+    <!-- Leaf B -> Target FEP -->
+    <path d="M 648 345 L 676 345" fill="none" stroke="#0f766e" stroke-width="2.3" marker-end="url(#uec-arrow-teal)"/>
+
+    <!-- Target FEP (SES + PDS) -->
+    <rect x="680" y="288" width="112" height="114" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="736" y="308" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">目标 FEP</text>
+    <text x="736" y="325" text-anchor="middle" font-size="10" font-weight="600" fill="#49615b">SES + PDS 子层</text>
+    <rect x="690" y="334" width="92" height="26" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1"/>
+    <text x="736" y="351" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0b5d57">RUD 乱序直写</text>
+    <rect x="690" y="366" width="92" height="26" rx="5" fill="#ffffff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="736" y="383" text-anchor="middle" font-size="10.5" font-weight="600" fill="#312e81">64b SACK 位图</text>
+
+    <!-- Target FEP -> HBM direct placement -->
+    <path d="M 792 345 L 806 345" fill="none" stroke="#0f766e" stroke-width="2.2" marker-end="url(#uec-arrow-teal)"/>
+
+    <!-- Target GPU HBM (Direct Out-of-Order Placement) -->
+    <rect x="810" y="288" width="114" height="114" rx="8" fill="#f8fbfa"/>
+    <path d="M 810 296 Q 810 288 818 288 L 916 288 Q 924 288 924 296 L 924 309 L 810 309 Z" fill="#0d1d1a"/>
+    <rect x="810" y="288" width="114" height="114" rx="8" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="867" y="302" text-anchor="middle" font-size="10.5" font-weight="700" fill="#effff9">GPU HBM 直写</text>
+    <text x="867" y="324" text-anchor="middle" font-size="9.5" fill="#49615b">按包内 RI+offset</text>
+    <!-- 4 memory slots showing OOO direct placement -->
+    <rect x="822" y="332" width="42" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="843" y="346" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">P0</text>
+    <rect x="870" y="332" width="42" height="21" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="891" y="346" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">P1</text>
+    <rect x="822" y="359" width="42" height="21" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="843" y="373" text-anchor="middle" font-size="10" font-weight="700" fill="#92400e">P2*</text>
+    <rect x="870" y="359" width="42" height="21" rx="4" fill="#ecfccb" stroke="#65a30d" stroke-width="1"/>
+    <text x="891" y="373" text-anchor="middle" font-size="10" font-weight="700" fill="#365314">P3</text>
+    <text x="867" y="395" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0b5d57">零重排 · 仅补传 P2</text>
+
+    <!-- Bottom Telemetry & Congestion Control Loop (cleanly in y=412..458 corridor) -->
+    <path d="M 736 402 L 736 435 L 109 435 L 109 406" fill="none" stroke="#4f46e5" stroke-width="2.1" marker-end="url(#uec-arrow-indigo)"/>
+
+    <rect x="144" y="415" width="292" height="40" rx="7" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="290" y="431" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0b5d57">CMS 拥塞控制：NSCC（SMaRTT）+ 可选 RCCC</text>
+    <text x="290" y="447" text-anchor="middle" font-size="10" fill="#13201d">ECN×RTT 四象限调窗 · QuickAdapt 速降 · REPS 切路</text>
+
+    <rect x="456" y="415" width="262" height="40" rx="7" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="587" y="431" text-anchor="middle" font-size="10.5" font-weight="700" fill="#312e81">← TC-High 高优控制通道（ACK_CC）</text>
+    <text x="587" y="447" text-anchor="middle" font-size="10" fill="#312e81">回传 ECN / RTT / 接收信用 / 0.5–1 RTT 裁剪速报</text>
+
+    <!-- ==================== FOOTER SUMMARY PILLS (y=474..510) ==================== -->
+    <rect x="24" y="474" width="450" height="36" rx="8" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="249" y="490" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">交换机极简兼容：仅需标准 ECMP + 出口 ECN 标记</text>
+    <text x="249" y="504" text-anchor="middle" font-size="10" fill="#49615b">Packet Trimming、L2 链路级重传 LLR 与信用流控 CBFC 均为可选增益</text>
+
+    <rect x="486" y="474" width="450" height="36" rx="8" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="711" y="490" text-anchor="middle" font-size="11" font-weight="700" fill="#312e81">端侧架构升级：无连接寻址（JobID + PIDonFEP + RI）</text>
+    <text x="711" y="504" text-anchor="middle" font-size="10" fill="#312e81">告别静态 QP 内存墙，开放多厂商互操作覆盖 AI Base / AI Full / HPC 三档</text>
+  </g>
+</svg>

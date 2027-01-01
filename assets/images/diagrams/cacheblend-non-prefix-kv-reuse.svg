@@ -1,0 +1,211 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" aria-labelledby="cb-title cb-desc">
+  <title id="cb-title">LMCache 与 CacheBlend：打破前缀限制的非前缀 KV Cache 复用架构</title>
+  <desc id="cb-desc">上部展示传统 Prefix Caching 在 RAG 检索文档重排时从首个变化块起全部失效、退化为全量 Prefill；下部展示 LMCache 多级存储层按块哈希异步预取 KV Cache，经 RoPE 相对位置校正、Layer-1 偏差检测与跨层渐进筛滤选出 Top 15% 高偏差 HKVD Token 执行选择性重算，并通过双流层间流水线重叠 I/O 加载与计算。</desc>
+
+  <defs>
+    <marker id="cb-arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626"/>
+    </marker>
+    <marker id="cb-arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0f766e"/>
+    </marker>
+    <marker id="cb-arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#d97706"/>
+    </marker>
+    <marker id="cb-arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4f46e5"/>
+    </marker>
+  </defs>
+
+  <!-- Opaque Light Canvas -->
+  <rect x="0" y="0" width="960" height="520" rx="16" fill="#f8fbfa"/>
+  <rect x="1" y="1" width="958" height="518" rx="15" fill="none" stroke="#dbe5e1" stroke-width="1.5"/>
+
+  <g font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif">
+    <!-- Header -->
+    <text x="26" y="32" font-size="17.5" font-weight="700" fill="#13201d">LMCache + CacheBlend：打破前缀限制的非前缀 KV Cache 复用与分层预取</text>
+    <text x="26" y="52" font-size="12" fill="#576b66">对比传统 Prefix Caching 因 RAG 文档重排触发全量重算，与 CacheBlend 选择性重算 + LMCache 多级存储层间流水线</text>
+    <line x1="24" y1="63" x2="936" y2="63" stroke="#dbe5e1" stroke-width="1"/>
+
+    <!-- ==================== TOP SECTION: Prefix Caching Miss ==================== -->
+    <rect x="24" y="73" width="912" height="122" rx="12" fill="#ffffff" stroke="#c7d6d1" stroke-width="1.3"/>
+    <rect x="36" y="82" width="538" height="24" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="48" y="98" font-size="11.5" font-weight="700" fill="#92400e">A. 传统 Prefix Caching：要求位置 0 起严格一致，RAG 文档重排立刻击穿前缀命中</text>
+
+    <rect x="700" y="82" width="224" height="24" rx="6" fill="#fee2e2" stroke="#dc2626" stroke-width="1"/>
+    <text x="812" y="98" text-anchor="middle" font-size="11" font-weight="700" fill="#991b1b">首块变化即全段 Miss · 退化全量 Prefill</text>
+
+    <!-- Historical Cached Prompt -->
+    <rect x="36" y="114" width="276" height="70" rx="8" fill="#f8fbfa" stroke="#c7d6d1" stroke-width="1.1"/>
+    <text x="174" y="131" text-anchor="middle" font-size="11" font-weight="700" fill="#13201d">历史请求已缓存顺序（前缀树路径）</text>
+    <rect x="44" y="141" width="48" height="32" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="68" y="161" text-anchor="middle" font-size="11" font-weight="700" fill="#0b5d57">Sys</text>
+    <rect x="98" y="141" width="66" height="32" rx="5" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+    <text x="131" y="161" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">Doc A</text>
+    <rect x="170" y="141" width="66" height="32" rx="5" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+    <text x="203" y="161" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">Doc B</text>
+    <rect x="242" y="141" width="62" height="32" rx="5" fill="#eaf7f4" stroke="#0f766e" stroke-width="1"/>
+    <text x="273" y="161" text-anchor="middle" font-size="11" font-weight="600" fill="#0b5d57">Doc C</text>
+
+    <!-- Arrow: RAG reorder -->
+    <path d="M 312 149 L 366 149" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#cb-arrow-amber)"/>
+    <text x="339" y="141" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">新查询</text>
+    <text x="339" y="165" text-anchor="middle" font-size="10.5" fill="#92400e">文档重排</text>
+
+    <!-- New RAG Request -->
+    <rect x="370" y="114" width="320" height="70" rx="8" fill="#ffffff" stroke="#d97706" stroke-width="1.2"/>
+    <text x="530" y="131" text-anchor="middle" font-size="11" font-weight="700" fill="#13201d">新 RAG 请求（仅 Sys 命中，Doc B 起前缀分叉）</text>
+    <rect x="378" y="141" width="44" height="32" rx="5" fill="#d6f1eb" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="400" y="155" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0b5d57">Sys</text>
+    <text x="400" y="168" text-anchor="middle" font-size="9.5" fill="#0b5d57">Hit</text>
+
+    <rect x="428" y="141" width="66" height="32" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="461" y="155" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991b1b">Doc B</text>
+    <text x="461" y="168" text-anchor="middle" font-size="9.5" fill="#dc2626">Miss</text>
+
+    <rect x="500" y="141" width="66" height="32" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="533" y="155" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991b1b">Doc A</text>
+    <text x="533" y="168" text-anchor="middle" font-size="9.5" fill="#dc2626">Miss</text>
+
+    <rect x="572" y="141" width="64" height="32" rx="5" fill="#fee2e2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="604" y="155" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991b1b">Doc C</text>
+    <text x="604" y="168" text-anchor="middle" font-size="9.5" fill="#dc2626">Miss</text>
+
+    <rect x="642" y="141" width="40" height="32" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+    <text x="662" y="155" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">Q</text>
+    <text x="662" y="168" text-anchor="middle" font-size="9.5" fill="#92400e">New</text>
+
+    <!-- Arrow -> Penalty Box -->
+    <path d="M 690 149 L 722 149" fill="none" stroke="#dc2626" stroke-width="2.2" marker-end="url(#cb-arrow-red)"/>
+    <rect x="726" y="114" width="198" height="70" rx="8" fill="#fef2f2" stroke="#dc2626" stroke-width="1.3"/>
+    <text x="825" y="133" text-anchor="middle" font-size="11.5" font-weight="700" fill="#991b1b">两难困境（重算 vs 失真）</text>
+    <text x="825" y="152" text-anchor="middle" font-size="10.5" fill="#7f1d1d">· 重算全段：TTFT 居高不下</text>
+    <text x="825" y="170" text-anchor="middle" font-size="10.5" fill="#7f1d1d">· 直接拼接 KV：丢失跨块注意力</text>
+
+    <!-- ==================== BOTTOM SECTION: LMCache + CacheBlend ==================== -->
+    <rect x="24" y="205" width="912" height="247" rx="12" fill="#ffffff" stroke="#0f766e" stroke-width="1.6"/>
+    <rect x="36" y="214" width="612" height="24" rx="6" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="48" y="230" font-size="11.5" font-weight="700" fill="#0b5d57">B. LMCache 多级存储 + CacheBlend：非前缀块复用 → RoPE 校正 → Layer-1 偏差筛滤 Top-r% 选择性重算</text>
+
+    <rect x="676" y="214" width="248" height="24" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.2"/>
+    <text x="800" y="230" text-anchor="middle" font-size="11" font-weight="700" fill="#365314">仅重算 ~15% HKVD · 加载与计算层间掩蔽</text>
+
+    <!-- Left Column: LMCache Multi-Tier KV Store -->
+    <rect x="36" y="248" width="208" height="192" rx="10" fill="#f8fbfa"/>
+    <path d="M 36 258 Q 36 248 46 248 L 234 248 Q 244 248 244 258 L 244 274 L 36 274 Z" fill="#0d1d1a"/>
+    <rect x="36" y="248" width="208" height="192" rx="10" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="140" y="265" text-anchor="middle" font-size="11.5" font-weight="700" fill="#effff9">LMCache 多级持久化 KV 存储</text>
+
+    <!-- Tier 1: GPU HBM / Streaming Buffer -->
+    <rect x="45" y="282" width="190" height="40" rx="6" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.1"/>
+    <text x="140" y="299" text-anchor="middle" font-size="10.8" font-weight="700" fill="#0b5d57">L0 GPU HBM / 单层流式缓冲</text>
+    <text x="140" y="315" text-anchor="middle" font-size="9.5" fill="#49615b">256-token 块聚合 · 消除 16-token 碎页</text>
+
+    <!-- Tier 2: CPU DRAM -->
+    <rect x="45" y="329" width="190" height="40" rx="6" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+    <text x="140" y="346" text-anchor="middle" font-size="10.8" font-weight="700" fill="#365314">L1 CPU Pinned DRAM 池</text>
+    <text x="140" y="362" text-anchor="middle" font-size="9.5" fill="#365314">零拷贝引用计数 · 三指针动态卸载</text>
+
+    <!-- Tier 3: NVMe SSD / Remote -->
+    <rect x="45" y="376" width="190" height="40" rx="6" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.1"/>
+    <text x="140" y="393" text-anchor="middle" font-size="10.8" font-weight="700" fill="#312e81">L2 NVMe SSD / 远端存储 / P2P</text>
+    <text x="140" y="409" text-anchor="middle" font-size="9.5" fill="#312e81">KV Connector + NIXL / RDMA 异步预取</text>
+
+    <text x="140" y="432" text-anchor="middle" font-size="9.6" font-weight="600" fill="#0b5d57">按独立块哈希命中：Doc B / A / C 均复用</text>
+
+    <!-- Arrow from LMCache to Step 1 -->
+    <path d="M 244 312 L 298 312" fill="none" stroke="#4f46e5" stroke-width="2.2" marker-end="url(#cb-arrow-indigo)"/>
+    <text x="271" y="299" text-anchor="middle" font-size="10" font-weight="700" fill="#312e81">逐层拉取</text>
+    <text x="271" y="328" text-anchor="middle" font-size="9.5" fill="#4f46e5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">fetch_kv</text>
+
+    <!-- Step 1: RoPE Position Recovery -->
+    <rect x="302" y="248" width="180" height="126" rx="9" fill="#f8fbfa" stroke="#0f766e" stroke-width="1.3"/>
+    <text x="392" y="267" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">1. 块拼接与 RoPE 校正</text>
+    <rect x="312" y="277" width="48" height="24" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="336" y="293" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">Doc B</text>
+    <rect x="366" y="277" width="48" height="24" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="390" y="293" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">Doc A</text>
+    <rect x="420" y="277" width="52" height="24" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="446" y="293" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">Doc C</text>
+
+    <rect x="312" y="309" width="160" height="24" rx="5" fill="#ffffff" stroke="#c7d6d1" stroke-width="1"/>
+    <text x="392" y="325" text-anchor="middle" font-size="10.5" font-weight="700" fill="#13201d" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">K_rot = R(Δp) · K_pre</text>
+    <text x="392" y="349" text-anchor="middle" font-size="10" fill="#49615b">O(d) 旋转对齐新相对位置</text>
+    <text x="392" y="365" text-anchor="middle" font-size="10" fill="#92400e">此时仍缺跨块 Cross-Attention</text>
+
+    <!-- Arrow Step 1 -> Step 2 -->
+    <path d="M 482 312 L 508 312" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#cb-arrow-teal)"/>
+
+    <!-- Step 2: Layer-1 Probe & HKVD Selection -->
+    <rect x="512" y="248" width="200" height="126" rx="9" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+    <text x="612" y="267" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">2. Layer-1 偏差检出与筛滤</text>
+    <text x="612" y="284" text-anchor="middle" font-size="9.8" fill="#78350f" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">Δ_kv[j] = |KV_1 - KV_1^pre|</text>
+
+    <!-- Mini Token Deviation Bar Chart (8 tokens, 2 HKVD highlighted) -->
+    <rect x="526" y="293" width="172" height="44" rx="5" fill="#ffffff" stroke="#fde68a" stroke-width="1"/>
+    <!-- Baseline axis -->
+    <line x1="536" y1="331" x2="688" y2="331" stroke="#cbd5e1" stroke-width="1"/>
+    <!-- 8 bars: indices 0,3 are tall HKVD (red/amber), others short gray -->
+    <rect x="542" y="301" width="12" height="30" rx="2" fill="#dc2626"/>
+    <rect x="560" y="323" width="12" height="8" rx="2" fill="#94a3b8"/>
+    <rect x="578" y="325" width="12" height="6" rx="2" fill="#94a3b8"/>
+    <rect x="596" y="304" width="12" height="27" rx="2" fill="#d97706"/>
+    <rect x="614" y="324" width="12" height="7" rx="2" fill="#94a3b8"/>
+    <rect x="632" y="322" width="12" height="9" rx="2" fill="#94a3b8"/>
+    <rect x="650" y="326" width="12" height="5" rx="2" fill="#94a3b8"/>
+    <rect x="668" y="321" width="12" height="10" rx="2" fill="#94a3b8"/>
+    <!-- Threshold dashed line -->
+    <line x1="536" y1="313" x2="688" y2="313" stroke="#dc2626" stroke-width="1" stroke-dasharray="3 2"/>
+
+    <text x="612" y="351" text-anchor="middle" font-size="10" font-weight="700" fill="#991b1b">选中高偏差 HKVD（Top r% ≈ 15%）</text>
+    <text x="612" y="366" text-anchor="middle" font-size="10" fill="#78350f">跨层秩相关 → 逐层渐进收窄</text>
+
+    <!-- Arrow Step 2 -> Step 3 -->
+    <path d="M 712 312 L 736 312" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#cb-arrow-teal)"/>
+
+    <!-- Step 3: Selective Recomputation (Fusor) -->
+    <rect x="740" y="248" width="184" height="126" rx="9" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.4"/>
+    <text x="832" y="267" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0b5d57">3. 后续层选择性重算</text>
+    <rect x="752" y="277" width="160" height="28" rx="5" fill="#ecfccb" stroke="#65a30d" stroke-width="1.1"/>
+    <text x="832" y="295" text-anchor="middle" font-size="10.5" font-weight="700" fill="#365314">仅 15% HKVD 算 Q/K/V + FFN</text>
+    <rect x="752" y="311" width="160" height="28" rx="5" fill="#ffffff" stroke="#0f766e" stroke-width="1"/>
+    <text x="832" y="329" text-anchor="middle" font-size="10" font-weight="600" fill="#0b5d57">其余 85% 直接复用校准 KV</text>
+    <text x="832" y="354" text-anchor="middle" font-size="10" fill="#0b5d57">选中 Q 仍对全量 K/V 做注意力</text>
+    <text x="832" y="368" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">恢复跨块语义 · 省 ~85% 算力</text>
+
+    <!-- Bottom Pipeline Overlap Strip inside Section B -->
+    <rect x="302" y="384" width="622" height="56" rx="8" fill="#f8fbfa" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="312" y="405" font-size="10.5" font-weight="700" fill="#0b5d57">计算流 (Compute)</text>
+    <text x="312" y="428" font-size="10.5" font-weight="700" fill="#312e81">加载流 (KV I/O)</text>
+
+    <!-- Compute stream blocks -->
+    <rect x="424" y="391" width="96" height="19" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+    <text x="472" y="404" text-anchor="middle" font-size="10" font-weight="700" fill="#92400e">L1 偏差检出</text>
+    <rect x="526" y="391" width="96" height="19" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="574" y="404" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">L2 重算 15%</text>
+    <rect x="628" y="391" width="96" height="19" rx="4" fill="#d6f1eb" stroke="#0f766e" stroke-width="1"/>
+    <text x="676" y="404" text-anchor="middle" font-size="10" font-weight="700" fill="#0b5d57">L3 重算 15%</text>
+
+    <!-- I/O stream blocks overlapped below -->
+    <rect x="424" y="415" width="96" height="19" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="472" y="428" text-anchor="middle" font-size="10" font-weight="600" fill="#312e81">异步加载 L2 KV</text>
+    <rect x="526" y="415" width="96" height="19" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="574" y="428" text-anchor="middle" font-size="10" font-weight="600" fill="#312e81">异步加载 L3 KV</text>
+    <rect x="628" y="415" width="96" height="19" rx="4" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1"/>
+    <text x="676" y="428" text-anchor="middle" font-size="10" font-weight="600" fill="#312e81">异步加载 L4 KV</text>
+
+    <!-- Right-side pipeline formula box -->
+    <rect x="734" y="391" width="180" height="43" rx="6" fill="#ffffff" stroke="#c7d6d1" stroke-width="1"/>
+    <text x="824" y="408" text-anchor="middle" font-size="10" font-weight="700" fill="#13201d">单层步进耗时（双流重叠）</text>
+    <text x="824" y="425" text-anchor="middle" font-size="10" font-weight="700" fill="#4f46e5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace">max(T_recomp(r%), T_load)</text>
+
+    <!-- ==================== FOOTER SUMMARY BAR ==================== -->
+    <rect x="24" y="462" width="450" height="44" rx="9" fill="#eaf7f4" stroke="#0f766e" stroke-width="1.2"/>
+    <text x="38" y="480" font-size="11.5" font-weight="700" fill="#0b5d57">CacheBlend（EuroSys ’25）核心收益</text>
+    <text x="38" y="497" font-size="10.5" fill="#13201d">打破前缀限制 · TTFT 降 2.2–3.3× · 吞吐提 2.8–5× · F1/Rouge-L 损失 ≤ 0.01–0.03</text>
+
+    <rect x="486" y="462" width="450" height="44" rx="9" fill="#e0e7ff" stroke="#4f46e5" stroke-width="1.2"/>
+    <text x="500" y="480" font-size="11.5" font-weight="700" fill="#312e81">LMCache（跨引擎 KV 数据面）核心价值</text>
+    <text x="500" y="497" font-size="10.5" fill="#312e81">标准化 KV Connector + Controller API · 解耦 vLLM/SGLang · 吞吐最高提 15×</text>
+  </g>
+</svg>
